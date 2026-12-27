@@ -28,13 +28,12 @@ from .oracle_policy_propfind import (
 from .oracle_policy_propfind import (
     PropnameRestrictedPropMode as PropnameRestrictedPropMode,
 )
-
-
-class IdenticalPutEtagMode(StrEnum):
-    """RFC 4918 §8.6 (SHOULD NOT): whether an in-place identical-byte PUT keeps ETag stable."""
-
-    STABLE = "STABLE"
-    MAY_ROTATE = "MAY_ROTATE"
+from .oracle_policy_validators import (
+    IdenticalPutEtagMode as IdenticalPutEtagMode,
+)
+from .oracle_policy_validators import (
+    IdenticalPutLastModifiedMode as IdenticalPutLastModifiedMode,
+)
 
 
 class PutEtagMode(StrEnum):
@@ -770,6 +769,9 @@ class PolicyConfig:
     )
     expand_value_date_mode: ExpandValueDateMode = (
         ExpandValueDateMode.PRESERVE_VALUE_DATE
+    )
+    identical_put_last_modified_mode: IdenticalPutLastModifiedMode = (
+        IdenticalPutLastModifiedMode.STABLE
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

@@ -28,6 +28,9 @@ from icaldav.webdav.protocol import (
     decode_wire_path_segments,
     format_etag,
 )
+from icaldav.webdav.server.conditional_dates import (
+    is_unmodified_since_violated,
+)
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -526,12 +529,24 @@ def if_none_match_matches(
     return tags is not None and _etag_matches_weak(tags, existing.etag)
 
 
+def evaluate_if_unmodified_since(
+    request: web.Request,
+    existing: ResourceMeta | CollectionMeta | None,
+) -> None:
+    """Evaluate HTTP `If-Unmodified-Since` when `If-Match` is absent (RFC 9110 §13.1.4, §13.2.2)."""
+    if is_unmodified_since_violated(request, existing):
+        raise DavHttpError(
+            412, "Precondition Failed: Resource modified since If-Unmodified-Since"
+        )
+
+
 def evaluate_preconditions(
     request: web.Request,
     existing: ResourceMeta | CollectionMeta | None,
 ) -> None:
-    """Evaluate HTTP `If-Match` and `If-None-Match` preconditions (RFC 9110 §13.1)."""
+    """Evaluate HTTP `If-Match`, `If-Unmodified-Since`, and `If-None-Match` (RFC 9110 §13.1, §13.2.2)."""
     evaluate_if_match(request, existing)
+    evaluate_if_unmodified_since(request, existing)
     tags = _parse_header_tags(request, HttpHeader.IF_NONE_MATCH)
     if tags is None or existing is None:
         return

@@ -1,0 +1,147 @@
+{
+  "id": "I-PRECOND-007",
+  "title": "Last-Modified Validator Advancement and Unchanged PUT Stability",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "8.8",
+      "line_start": 1911,
+      "line_end": 1913,
+      "quote": "For any given URL, the \"Last-Modified\" value MUST increment every time the representation returned upon GET changes (within the limits of timestamp resolution)."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.6",
+      "line_start": 1876,
+      "line_end": 1878,
+      "quote": "a WebDAV server SHOULD NOT change the ETag (or the Last-Modified time) for a resource that has an unchanged body and location."
+    }
+  ],
+  "statement": "For any given URL, the IMF-fixdate Last-Modified validator MUST advance whenever the representation returned by GET changes across distinct seconds (including via PUT, COPY, MOVE, or DELETE followed by PUT). For an in-place PUT with an unchanged body, Last-Modified stability is governed by IdenticalPutLastModifiedMode.",
+  "rationale": "Clients using If-Modified-Since or If-Unmodified-Since rely on Last-Modified advancing when representations change and avoiding spurious invalidation when an in-place PUT writes identical content.",
+  "check": "precond_last_modified_validator_lifecycle",
+  "positive_examples": [
+    {
+      "name": "last-modified-advances-on-body-change",
+      "before": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:01 GMT"
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "ICS-2",
+        "last_modified": "Wed, 15 Jul 2026 10:00:02 GMT"
+      }
+    },
+    {
+      "name": "last-modified-preserved-on-identical-in-place-put",
+      "before": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:01 GMT"
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:01 GMT"
+      }
+    },
+    {
+      "name": "last-modified-may-advance-on-identical-put-under-may-advance-policy",
+      "policy_modes": {
+        "identical_put_last_modified_mode": "MAY_ADVANCE"
+      },
+      "before": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:01 GMT"
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      }
+    },
+    {
+      "name": "last-modified-advances-across-delete-and-recreate",
+      "before": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:01 GMT"
+      },
+      "operation": {
+        "in_place": false
+      },
+      "after": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:03 GMT"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "invalid-before-last-modified-rejected",
+      "before": {
+        "body": "ICS-1",
+        "last_modified": "not-a-date"
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "ICS-2",
+        "last_modified": "Wed, 15 Jul 2026 10:00:02 GMT"
+      }
+    },
+    {
+      "name": "invalid-after-last-modified-rejected",
+      "before": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:01 GMT"
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "ICS-2",
+        "last_modified": null
+      }
+    },
+    {
+      "name": "last-modified-not-advanced-on-body-change",
+      "before": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:02 GMT"
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "ICS-2",
+        "last_modified": "Wed, 15 Jul 2026 10:00:02 GMT"
+      }
+    },
+    {
+      "name": "last-modified-changed-on-identical-put-under-stable-policy",
+      "policy_modes": {
+        "identical_put_last_modified_mode": "STABLE"
+      },
+      "before": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:01 GMT"
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "ICS-1",
+        "last_modified": "Wed, 15 Jul 2026 10:00:02 GMT"
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-PRECOND-001` .. `I-PRECOND-005`.
+"""Live wire compliance suite for `I-PRECOND-001` .. `I-PRECOND-007`.
 
 Runs clean-room RFC precondition invariants against `CalDavRouter` over real HTTP
 via the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -6,9 +6,15 @@ via the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
 
 from __future__ import annotations
 
+import asyncio
+from datetime import timedelta
+from email.utils import format_datetime, parsedate_to_datetime
+from pathlib import Path
+
 import pytest
 
 from icaldav.server.router import create_app
+from icaldav.store.filesystem import FilesystemStore
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CollectionKind
@@ -1066,5 +1072,592 @@ async def test_i_precond_005_copymove_rejects_seeded_nested_component(
             assert src_probe.status == 200
             assert src_probe.body == bad_ics
             assert src_probe.header("ETag") == '"seed-nest-etag"'
+    finally:
+        await store.close()
+
+
+@pytest.mark.spec_invariant("I-PRECOND-006")
+@pytest.mark.parametrize(
+    (
+        "method",
+        "if_match_kind",
+        "if_none_match_kind",
+        "ius_offset",
+        "ims_offset",
+        "range_header",
+    ),
+    [
+        ("PUT", None, None, -1, None, None),
+        ("PUT", None, None, 0, None, None),
+        ("PUT", None, None, 1, None, None),
+        ("PUT", "match", None, -10, None, None),
+        ("PUT", "stale", None, 10, None, None),
+        ("PUT", None, None, None, 365 * 86400, None),
+        ("PUT", None, None, "invalid", None, None),
+        ("DELETE", None, None, -1, None, None),
+        ("DELETE", None, None, 0, None, None),
+        ("DELETE", None, None, None, 365 * 86400, None),
+        ("GET", None, None, -1, None, None),
+        ("GET", None, "match", -1, None, None),
+        ("GET", "match", None, -10, None, None),
+        ("GET", None, None, None, -1, None),
+        ("GET", None, None, None, 0, None),
+        ("GET", None, None, None, 365 * 86400, None),
+        ("GET", None, None, None, 0, "bytes=0-4"),
+        ("GET", None, "miss", None, 365 * 86400, None),
+        ("GET", None, "match", None, -1, None),
+        ("GET", None, None, None, "invalid", None),
+        ("HEAD", None, None, -1, None, None),
+        ("HEAD", None, None, None, -1, None),
+        ("HEAD", None, None, None, 0, None),
+        ("HEAD", None, None, None, 365 * 86400, None),
+    ],
+    ids=[
+        "put-ius-stale-412",
+        "put-ius-equal-204",
+        "put-ius-newer-204",
+        "put-if-match-overrides-stale-ius",
+        "put-stale-if-match-overrides-fresh-ius",
+        "put-ignores-ims",
+        "put-ignores-invalid-ius",
+        "delete-ius-stale-412",
+        "delete-ius-equal-204",
+        "delete-ignores-ims",
+        "get-ius-stale-412",
+        "get-ius-stale-before-matching-inm-412",
+        "get-if-match-overrides-stale-ius",
+        "get-ims-older-200",
+        "get-ims-equal-304",
+        "get-ims-future-304",
+        "get-ims-equal-with-range-304",
+        "get-inm-miss-overrides-future-ims-200",
+        "get-inm-match-overrides-older-ims-304",
+        "get-ignores-invalid-ims",
+        "head-ius-stale-412",
+        "head-ims-older-200",
+        "head-ims-equal-304",
+        "head-ims-future-304",
+    ],
+)
+async def test_i_precond_006_conditional_date_matrix(
+    bridge: CalDavWireBridge,
+    method: str,
+    if_match_kind: str | None,
+    if_none_match_kind: str | None,
+    ius_offset: int | str | None,
+    ims_offset: int | str | None,
+    range_header: str | None,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PRECOND-006: live RFC 9110 §13.1.3/§13.1.4/§13.2.2 conditional-date matrix."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 201
+    before_get = await bridge.request("GET", "/work/e1.ics")
+    assert before_get.status == 200
+    etag = before_get.header("ETag")
+    lm = before_get.header("Last-Modified")
+    assert etag is not None and lm is not None
+    lm_dt = parsedate_to_datetime(lm)
+    before_tok = await _get_sync_token(bridge, "/work/")
+
+    tag_map = {"match": etag, "stale": '"stale"', "miss": '"other"', None: None}
+    if_match = tag_map[if_match_kind]
+    if_none_match = tag_map[if_none_match_kind]
+    date_map = {
+        "If-Unmodified-Since": (
+            ius_offset
+            if isinstance(ius_offset, str)
+            else (
+                format_datetime(lm_dt + timedelta(seconds=ius_offset), usegmt=True)
+                if ius_offset is not None
+                else None
+            )
+        ),
+        "If-Modified-Since": (
+            ims_offset
+            if isinstance(ims_offset, str)
+            else (
+                format_datetime(lm_dt + timedelta(seconds=ims_offset), usegmt=True)
+                if ims_offset is not None
+                else None
+            )
+        ),
+    }
+    optional_headers = {
+        "If-Match": if_match,
+        "If-None-Match": if_none_match,
+        **date_map,
+        "Range": range_header,
+    }
+    headers = {k: v for k, v in optional_headers.items() if v is not None}
+    if method == "PUT":
+        headers = {**ICS_HEADERS, **headers}
+
+    resp = await bridge.request(
+        method,
+        "/work/e1.ics",
+        headers=headers,
+        body=ICS_V2 if method == "PUT" else None,
+    )
+    after_get = await bridge.request("GET", "/work/e1.ics")
+    assert after_get.status in (200, 404)
+    after_tok = await _get_sync_token(bridge, "/work/")
+    assert (
+        evaluate_raw(
+            "precond_conditional_date_evaluation",
+            policy=spec_policy,
+            before={
+                "exists": True,
+                "body": before_get.body,
+                "etag": etag,
+                "last_modified": lm,
+                "sync_token": before_tok,
+            },
+            operation={
+                "method": method,
+                "if_match": if_match,
+                "if_none_match": if_none_match,
+                "if_unmodified_since": date_map["If-Unmodified-Since"],
+                "if_modified_since": date_map["If-Modified-Since"],
+            },
+            response={
+                "status": resp.status,
+                "body_len": len(resp.body),
+                "etag": resp.header("ETag"),
+                "last_modified": resp.header("Last-Modified"),
+                "cache_control": resp.header("Cache-Control"),
+            },
+            after={
+                "exists": after_get.status == 200,
+                "body": None if after_get.status == 404 else after_get.body,
+                "etag": after_get.header("ETag"),
+                "sync_token": after_tok,
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-PRECOND-006")
+@pytest.mark.parametrize("method", ["GET", "HEAD", "DELETE", "PUT"])
+async def test_i_precond_006_unmapped_targets(
+    bridge: CalDavWireBridge,
+    method: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PRECOND-006: unmapped GET/HEAD/DELETE return 404; unmapped PUT ignores stale date."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    ius = "Wed, 15 Jul 2020 10:00:00 GMT"
+    ims = "Wed, 15 Jul 2030 10:00:00 GMT"
+    headers = {"If-Unmodified-Since": ius, "If-Modified-Since": ims}
+    if method == "PUT":
+        headers = {**ICS_HEADERS, **headers}
+    resp = await bridge.request(
+        method,
+        "/work/missing.ics",
+        headers=headers,
+        body=ICS_V1 if method == "PUT" else None,
+    )
+    after_get = await bridge.request("GET", "/work/missing.ics")
+    assert after_get.status in (200, 404)
+    assert (
+        evaluate_raw(
+            "precond_conditional_date_evaluation",
+            policy=spec_policy,
+            before={
+                "exists": False,
+                "body": None,
+                "etag": None,
+                "last_modified": None,
+            },
+            operation={
+                "method": method,
+                "if_match": None,
+                "if_none_match": None,
+                "if_unmodified_since": ius,
+                "if_modified_since": ims,
+            },
+            response={
+                "status": resp.status,
+                "body_len": len(resp.body),
+                "etag": resp.header("ETag"),
+                "last_modified": resp.header("Last-Modified"),
+                "cache_control": resp.header("Cache-Control"),
+            },
+            after={
+                "exists": after_get.status == 200,
+                "body": None if after_get.status == 404 else after_get.body,
+                "etag": after_get.header("ETag"),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-PRECOND-006")
+async def test_i_precond_006_obsolete_dates_and_duplicate_headers(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PRECOND-006: obsolete HTTP-date formats yield 304; duplicate date headers are ignored."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 201
+    before_get = await bridge.request("GET", "/work/e1.ics")
+    assert before_get.status == 200
+    lm = before_get.header("Last-Modified")
+    etag = before_get.header("ETag")
+    assert lm is not None and etag is not None
+    lm_dt = parsedate_to_datetime(lm)
+
+    rfc850 = lm_dt.strftime("%A, %d-%b-%y %H:%M:%S GMT")
+    asctime = (
+        f"{lm_dt.strftime('%a %b')} {lm_dt.day:2d} {lm_dt.strftime('%H:%M:%S %Y')}"
+    )
+    stale_rfc850 = (lm_dt - timedelta(seconds=1)).strftime("%A, %d-%b-%y %H:%M:%S GMT")
+    for method, header_name, hdr_val in (
+        ("GET", "If-Modified-Since", rfc850),
+        ("GET", "If-Modified-Since", asctime),
+        ("PUT", "If-Unmodified-Since", stale_rfc850),
+    ):
+        req_headers = (
+            {**ICS_HEADERS, header_name: hdr_val}
+            if method == "PUT"
+            else {header_name: hdr_val}
+        )
+        resp = await bridge.request(
+            method,
+            "/work/e1.ics",
+            headers=req_headers,
+            body=ICS_V2 if method == "PUT" else None,
+        )
+        assert (
+            evaluate_raw(
+                "precond_conditional_date_evaluation",
+                policy=spec_policy,
+                before={
+                    "exists": True,
+                    "body": before_get.body,
+                    "etag": etag,
+                    "last_modified": lm,
+                },
+                operation={
+                    "method": method,
+                    "if_match": None,
+                    "if_none_match": None,
+                    "if_unmodified_since": (
+                        hdr_val if header_name == "If-Unmodified-Since" else None
+                    ),
+                    "if_modified_since": (
+                        hdr_val if header_name == "If-Modified-Since" else None
+                    ),
+                },
+                response={
+                    "status": resp.status,
+                    "body_len": len(resp.body),
+                    "etag": resp.header("ETag"),
+                    "last_modified": resp.header("Last-Modified"),
+                    "cache_control": resp.header("Cache-Control"),
+                },
+                after={"exists": True, "body": before_get.body, "etag": etag},
+            )
+            == []
+        )
+
+    dup_ims = await bridge.request(
+        "GET",
+        "/work/e1.ics",
+        headers=[("If-Modified-Since", lm), ("If-Modified-Since", lm)],
+    )
+    assert dup_ims.status == 200
+    comma_ims = await bridge.request(
+        "GET", "/work/e1.ics", headers={"If-Modified-Since": f"{lm}, {lm}"}
+    )
+    assert comma_ims.status == 200
+    dup_ius = await bridge.request(
+        "PUT",
+        "/work/e1.ics",
+        headers=[
+            *ICS_HEADERS.items(),
+            ("If-Unmodified-Since", stale_rfc850),
+            ("If-Unmodified-Since", stale_rfc850),
+        ],
+        body=ICS_V1,
+    )
+    assert dup_ius.status in (200, 204)
+
+
+@pytest.mark.spec_invariant("I-PRECOND-006")
+@pytest.mark.parametrize("method", ["GET", "HEAD", "PUT", "DELETE"])
+@pytest.mark.parametrize("caller_kind", ["anonymous", "bob"])
+@pytest.mark.parametrize("target", ["/work/e1.ics", "/work/missing.ics"])
+async def test_i_precond_006_acl_before_conditional_dates(
+    multi_user_bridge: CalDavWireBridge,
+    method: str,
+    caller_kind: str,
+    target: str,
+) -> None:
+    """RFC 4918 §8.5: unauthorized callers get 403 on mapped and unmapped targets alike."""
+    alice = user_headers("alice")
+    caller = {} if caller_kind == "anonymous" else user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/work/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT", "/work/e1.ics", headers={**ICS_HEADERS, **alice}, body=ICS_V1
+        )
+    ).status == 201
+    headers = {
+        **caller,
+        "If-Unmodified-Since": "Wed, 15 Jul 2020 10:00:00 GMT",
+        "If-Modified-Since": "Wed, 15 Jul 2030 10:00:00 GMT",
+    }
+    if method == "PUT":
+        headers = {**ICS_HEADERS, **headers}
+    resp = await multi_user_bridge.request(
+        method,
+        target,
+        headers=headers,
+        body=ICS_V2 if method == "PUT" else None,
+    )
+    assert resp.status == 403
+    assert resp.header("ETag") is None
+    assert resp.header("Last-Modified") is None
+
+
+@pytest.mark.spec_invariant("I-PRECOND-006")
+async def test_i_precond_006_copymove_and_proppatch_dates(
+    bridge: CalDavWireBridge,
+) -> None:
+    """COPY, MOVE, and PROPPATCH enforce If-Unmodified-Since without mutation and ignore If-Modified-Since."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/dst/")).status == 201
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 201
+    stale = "Wed, 15 Jul 2020 10:00:00 GMT"
+    future = "Wed, 15 Jul 2030 10:00:00 GMT"
+    proppatch_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:test:">'
+        b"<D:set><D:prop><X:note>hi</X:note></D:prop></D:set>"
+        b"</D:propertyupdate>"
+    )
+    propfind_note = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:X="urn:test:">'
+        b"<D:prop><X:note/></D:prop></D:propfind>"
+    )
+
+    assert (
+        await bridge.request(
+            "COPY",
+            "/work/e1.ics",
+            headers={"Destination": "/work/c1.ics", "If-Unmodified-Since": stale},
+        )
+    ).status == 412
+    assert (await bridge.request("GET", "/work/c1.ics")).status == 404
+    assert (
+        await bridge.request(
+            "MOVE",
+            "/work/e1.ics",
+            headers={"Destination": "/work/m1.ics", "If-Unmodified-Since": stale},
+        )
+    ).status == 412
+    assert (await bridge.request("GET", "/work/m1.ics")).status == 404
+    assert (await bridge.request("GET", "/work/e1.ics")).body == ICS_V1
+    assert (
+        await bridge.request(
+            "PROPPATCH",
+            "/work/e1.ics",
+            headers={**XML_HEADERS, "If-Unmodified-Since": stale},
+            body=proppatch_body,
+        )
+    ).status == 412
+    pf_before = await bridge.request(
+        "PROPFIND",
+        "/work/e1.ics",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=propfind_note,
+    )
+    assert (
+        _extract_200_prop(
+            parse_multistatus_verbatim(pf_before.body).entries[0], "{urn:test:}note"
+        )
+        is None
+    )
+    assert (
+        await bridge.request(
+            "PROPPATCH",
+            "/work/e1.ics",
+            headers={**XML_HEADERS, "If-Modified-Since": future},
+            body=proppatch_body,
+        )
+    ).status == 207
+    pf_after = await bridge.request(
+        "PROPFIND",
+        "/work/e1.ics",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=propfind_note,
+    )
+    assert (
+        _extract_200_prop(
+            parse_multistatus_verbatim(pf_after.body).entries[0], "{urn:test:}note"
+        )
+        == "hi"
+    )
+    assert (
+        await bridge.request(
+            "COPY",
+            "/work/e1.ics",
+            headers={"Destination": "/dst/c2.ics", "If-Modified-Since": future},
+        )
+    ).status == 201
+    assert (
+        await bridge.request(
+            "MOVE",
+            "/work/e1.ics",
+            headers={"Destination": "/work/m2.ics", "If-Modified-Since": future},
+        )
+    ).status == 201
+
+
+def _ics(uid: str, summary: str) -> bytes:
+    return (
+        f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        f"BEGIN:VEVENT\r\nUID:{uid}\r\n"
+        f"DTSTAMP:20260715T000000Z\r\n"
+        f"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        f"SUMMARY:{summary}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode()
+
+
+_VALIDATOR_STORES = {
+    "memory": lambda _tmp: MemoryStore(),
+    "sqlite": lambda _tmp: SQLiteStore(":memory:"),
+    "filesystem": lambda tmp: FilesystemStore(tmp / "caldav"),
+}
+
+
+@pytest.mark.spec_invariant("I-PRECOND-007")
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "filesystem"])
+async def test_i_precond_007_last_modified_validator_lifecycle(
+    backend: str,
+    tmp_path: Path,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PRECOND-007: Last-Modified advances on PUT/DELETE+PUT/COPY/MOVE changes and stays stable on unchanged PUT."""
+    store = _VALIDATOR_STORES[backend](tmp_path)
+    app = create_app(store, default_user="user")
+    unchanged_v1 = _ics("lm-unchanged@example.com", "Unchanged V1")
+    changed_v1 = _ics("lm-changed@example.com", "Changed V1")
+    changed_v2 = _ics("lm-changed@example.com", "Changed V2")
+    recreate_v1 = _ics("lm-recreate@example.com", "Recreate V1")
+    copy_dst_v1 = _ics("lm-copy@example.com", "Copy V1")
+    copy_src_v2 = _ics("lm-copy@example.com", "Copy V2")
+    move_dst_v1 = _ics("lm-move@example.com", "Move V1")
+    move_src_v2 = _ics("lm-move@example.com", "Move V2")
+    try:
+        async with CalDavWireBridge(app=app) as wire_bridge:
+            assert (await wire_bridge.request("MKCALENDAR", "/work/")).status == 201
+            assert (await wire_bridge.request("MKCALENDAR", "/src/")).status == 201
+            initial: dict[str, tuple[bytes, str]] = {}
+            for path, payload in (
+                ("/work/unchanged.ics", unchanged_v1),
+                ("/work/changed.ics", changed_v1),
+                ("/work/recreate.ics", recreate_v1),
+                ("/work/copy-dst.ics", copy_dst_v1),
+                ("/work/move-dst.ics", move_dst_v1),
+                ("/src/copy-src.ics", copy_src_v2),
+                ("/src/move-src.ics", move_src_v2),
+            ):
+                assert (
+                    await wire_bridge.request(
+                        "PUT", path, headers=ICS_HEADERS, body=payload
+                    )
+                ).status == 201
+                g = await wire_bridge.request("GET", path)
+                assert g.status == 200
+                lm = g.header("Last-Modified")
+                assert lm is not None
+                initial[path] = (g.body, lm)
+
+            await asyncio.sleep(1.1)
+
+            assert (
+                await wire_bridge.request(
+                    "PUT", "/work/unchanged.ics", headers=ICS_HEADERS, body=unchanged_v1
+                )
+            ).status in (200, 204)
+            assert (
+                await wire_bridge.request(
+                    "PUT", "/work/changed.ics", headers=ICS_HEADERS, body=changed_v2
+                )
+            ).status in (200, 204)
+            assert (
+                await wire_bridge.request("DELETE", "/work/recreate.ics")
+            ).status == 204
+            assert (
+                await wire_bridge.request(
+                    "PUT", "/work/recreate.ics", headers=ICS_HEADERS, body=recreate_v1
+                )
+            ).status == 201
+            assert (
+                await wire_bridge.request(
+                    "COPY",
+                    "/src/copy-src.ics",
+                    headers={"Destination": "/work/copy-dst.ics", "Overwrite": "T"},
+                )
+            ).status == 204
+            assert (
+                await wire_bridge.request(
+                    "MOVE",
+                    "/src/move-src.ics",
+                    headers={"Destination": "/work/move-dst.ics", "Overwrite": "T"},
+                )
+            ).status == 204
+
+            for path, in_place in (
+                ("/work/unchanged.ics", True),
+                ("/work/changed.ics", True),
+                ("/work/recreate.ics", False),
+                ("/work/copy-dst.ics", False),
+                ("/work/move-dst.ics", False),
+            ):
+                after_get = await wire_bridge.request("GET", path)
+                assert after_get.status == 200
+                after_lm = after_get.header("Last-Modified")
+                pf = await wire_bridge.request(
+                    "PROPFIND",
+                    path,
+                    headers={"Depth": "0", **XML_HEADERS},
+                    body=(
+                        b'<?xml version="1.0" encoding="utf-8"?>'
+                        b'<D:propfind xmlns:D="DAV:"><D:prop><D:getlastmodified/></D:prop></D:propfind>'
+                    ),
+                )
+                assert pf.status == 207
+                assert (
+                    _extract_200_prop(
+                        parse_multistatus_verbatim(pf.body).entries[0],
+                        "{DAV:}getlastmodified",
+                    )
+                    == after_lm
+                )
+                before_body, before_lm = initial[path]
+                assert (
+                    evaluate_raw(
+                        "precond_last_modified_validator_lifecycle",
+                        policy=spec_policy,
+                        before={"body": before_body, "last_modified": before_lm},
+                        operation={"in_place": in_place},
+                        after={"body": after_get.body, "last_modified": after_lm},
+                    )
+                    == []
+                )
     finally:
         await store.close()

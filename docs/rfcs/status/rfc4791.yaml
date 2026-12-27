@@ -150,10 +150,12 @@ sections:
         summary: "Must validate iCalendar content, preserve non-standard properties, emit strong ETags, and evaluate ETag/If-Match preconditions."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-PRECOND-001", "I-PRECOND-002", "I-PRECOND-003", "I-PRECOND-004"]
+        invariants: ["I-PRECOND-001", "I-PRECOND-002", "I-PRECOND-003", "I-PRECOND-004", "I-PRECOND-006", "I-PRECOND-007"]
         cross_rfc_invariants:
           I-PRECOND-002: "RFC 4791 §2 builds on WebDAV (RFC 2518 / rfc2518bis, finalized as RFC 4918) and HTTP ETag requirements; ETag stability and non-reuse across representations are specified in RFC 4918 §8.6 and §8.8."
-        details: "PUT validates iCalendar syntax, preserves raw non-standard components/properties/parameters (§5.3.3), emits strong SHA-256 ETags (§5.3.4), and verifies If-Match/If-None-Match preconditions."
+          I-PRECOND-006: "RFC 4791 §5.3.2 layers on HTTP/WebDAV conditional requests; date-based preconditions (If-Modified-Since / If-Unmodified-Since) and §13.2.2 precedence inherit validator semantics from RFC 4918 §8.6 and §8.8."
+          I-PRECOND-007: "RFC 4791 §5.3.2 layers on WebDAV cache validators; Last-Modified incrementation on URL representation changes and stability on unchanged PUT are specified in RFC 4918 §8.8 and §8.6."
+        details: "PUT validates iCalendar syntax, preserves raw non-standard components/properties/parameters (§5.3.3), emits strong SHA-256 ETags (§5.3.4), enforces If-Match/If-None-Match/If-Unmodified-Since/If-Modified-Since with RFC 9110 §13.2.2 precedence, and maintains Last-Modified validators across mutations."
 
   - id: "5.3.2.1"
     title: "Additional Preconditions for PUT, COPY, and MOVE"

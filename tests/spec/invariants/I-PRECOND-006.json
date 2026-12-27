@@ -1,0 +1,585 @@
+{
+  "id": "I-PRECOND-006",
+  "title": "RFC 9110 Date-Based Conditional Precondition Evaluation and Precedence",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "8.8",
+      "line_start": 1911,
+      "line_end": 1913,
+      "quote": "For any given URL, the \"Last-Modified\" value MUST increment every time the representation returned upon GET changes (within the limits of timestamp resolution)."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.6",
+      "line_start": 1876,
+      "line_end": 1878,
+      "quote": "a WebDAV server SHOULD NOT change the ETag (or the Last-Modified time) for a resource that has an unchanged body and location."
+    }
+  ],
+  "statement": "Servers evaluating resource GET, HEAD, PUT, and DELETE requests MUST apply RFC 9110 date-based conditional headers using 1-second UTC granularity and §13.2.2 precedence: If-Unmodified-Since is ignored when If-Match is present, when the resource or modification timestamp is absent, or when the header is not a valid HTTP-date, and otherwise returns 412 Precondition Failed if Last-Modified > header timestamp; If-Modified-Since applies only to GET and HEAD, is ignored when If-None-Match is present, when the modification timestamp is absent, or when the header is not a valid HTTP-date, and otherwise returns 304 Not Modified (empty body with matching ETag, Last-Modified, and Cache-Control) if Last-Modified <= header timestamp. Unmapped GET/HEAD/DELETE return 404, unmapped PUT ignores date headers and returns 201 (unless If-Match fails with 412), and 304/412 responses leave resource state and (per policy) DAV:sync-token unchanged.",
+  "rationale": "Consistent ETag-over-date precedence and strict HTTP-date parsing prevent spurious lost-update rejections and stale 304 cache validations across clients.",
+  "check": "precond_conditional_date_evaluation",
+  "positive_examples": [
+    {
+      "name": "put-stale-if-unmodified-since-412",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT",
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "method": "PUT",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:04 GMT"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "sync_token": "tok-1"
+      }
+    },
+    {
+      "name": "put-if-match-overrides-stale-if-unmodified-since",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "PUT",
+        "if_match": "\"e1\"",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:00 GMT"
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-2",
+        "etag": "\"e2\""
+      }
+    },
+    {
+      "name": "get-equal-if-modified-since-304",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT",
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "response": {
+        "status": 304,
+        "body_len": 0,
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT",
+        "cache_control": "private, no-cache"
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "sync_token": "tok-1"
+      }
+    },
+    {
+      "name": "head-future-if-modified-since-304",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "HEAD",
+        "if_modified_since": "Wed, 15 Jul 2027 10:00:05 GMT"
+      },
+      "response": {
+        "status": 304,
+        "body_len": 0,
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT",
+        "cache_control": "private, no-cache"
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "get-if-none-match-overrides-future-if-modified-since",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_none_match": "\"other\"",
+        "if_modified_since": "Wed, 15 Jul 2027 10:00:05 GMT"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "get-stale-if-unmodified-since-before-matching-if-none-match-412",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:04 GMT",
+        "if_none_match": "\"e1\""
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "put-ignores-if-modified-since",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "PUT",
+        "if_modified_since": "Wed, 15 Jul 2027 10:00:05 GMT"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "get-invalid-date-ignored-200",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "not-a-valid-http-date"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "delete-missing-ignores-date-404",
+      "before": {
+        "exists": false,
+        "body": null,
+        "etag": null,
+        "last_modified": null
+      },
+      "operation": {
+        "method": "DELETE",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:00 GMT"
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "put-missing-ignores-date-201",
+      "before": {
+        "exists": false,
+        "body": null,
+        "etag": null,
+        "last_modified": null
+      },
+      "operation": {
+        "method": "PUT",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:00 GMT"
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "get-asctime-date-304",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Sun, 06 Nov 1994 08:49:37 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "Sun Nov  6 08:49:37 1994"
+      },
+      "response": {
+        "status": 304,
+        "body_len": 0,
+        "etag": "\"e1\"",
+        "last_modified": "Sun, 06 Nov 1994 08:49:37 GMT",
+        "cache_control": "private, no-cache"
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "get-missing-last-modified-ignores-date-200",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": null
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "Wed, 15 Jul 2027 10:00:05 GMT"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "get-rfc850-date-304",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Sun, 06 Nov 1994 08:49:37 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "Sunday, 06-Nov-94 08:49:37 GMT"
+      },
+      "response": {
+        "status": 304,
+        "body_len": 0,
+        "etag": "\"e1\"",
+        "last_modified": "Sun, 06 Nov 1994 08:49:37 GMT",
+        "cache_control": "private, no-cache"
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "put-stale-if-match-overrides-fresh-if-unmodified-since",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "PUT",
+        "if_match": "\"stale\"",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:10 GMT"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "put-rfc850-if-unmodified-since-412",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Sun, 06 Nov 1994 08:49:37 GMT"
+      },
+      "operation": {
+        "method": "PUT",
+        "if_unmodified_since": "Sunday, 06-Nov-94 08:49:36 GMT"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "wrong-status-200-instead-of-412",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "PUT",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:04 GMT"
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "304-non-empty-body-rejected",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "response": {
+        "status": 304,
+        "body_len": 5,
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT",
+        "cache_control": "private, no-cache"
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "304-mismatched-etag-rejected",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "response": {
+        "status": 304,
+        "body_len": 0,
+        "etag": "\"wrong\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT",
+        "cache_control": "private, no-cache"
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "304-mismatched-last-modified-rejected",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "response": {
+        "status": 304,
+        "body_len": 0,
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:04 GMT",
+        "cache_control": "private, no-cache"
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "304-missing-cache-control-rejected",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_modified_since": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "response": {
+        "status": 304,
+        "body_len": 0,
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT",
+        "cache_control": null
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "412-mutated-body-rejected",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "PUT",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:04 GMT"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-2",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "412-sync-token-changed-rejected",
+      "policy_modes": {
+        "failed_mutation_sync_token_mode": "UNCHANGED"
+      },
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT",
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "method": "DELETE",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:04 GMT"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "sync_token": "tok-2"
+      }
+    },
+    {
+      "name": "put-304-instead-of-204-rejected",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "PUT",
+        "if_modified_since": "Wed, 15 Jul 2027 10:00:05 GMT"
+      },
+      "response": {
+        "status": 304
+      }
+    },
+    {
+      "name": "get-200-instead-of-412-before-matching-inm-rejected",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "last_modified": "Wed, 15 Jul 2026 10:00:05 GMT"
+      },
+      "operation": {
+        "method": "GET",
+        "if_unmodified_since": "Wed, 15 Jul 2026 10:00:04 GMT",
+        "if_none_match": "\"e1\""
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "put-missing-412-on-stale-date-rejected",
+      "before": {
+        "exists": false,
+        "body": null,
+        "etag": null,
+        "last_modified": null
+      },
+      "operation": {
+        "method": "PUT",
+        "if_unmodified_since": "Wed, 15 Jul 2020 10:00:00 GMT"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "put-missing-201-not-created-rejected",
+      "before": {
+        "exists": false,
+        "body": null,
+        "etag": null,
+        "last_modified": null
+      },
+      "operation": {
+        "method": "PUT",
+        "if_unmodified_since": "Wed, 15 Jul 2020 10:00:00 GMT"
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      }
+    }
+  ],
+  "audit_notes": [
+    "HTTP date-based conditional header syntax, evaluation, and precedence (RFC 9110 §5.6.7, §13.1.3, §13.1.4, §13.2.1, §13.2.2) are referenced transitively; RFC 9110 is not mirrored under docs/rfcs/.",
+    "RFC 9110 §15.4.5 requires Cache-Control, Content-Location, Date, ETag, Expires, and Vary on 304 when sent on 200; this invariant also checks Last-Modified parity on 304 because WebDAV resources expose Last-Modified on GET."
+  ]
+}
