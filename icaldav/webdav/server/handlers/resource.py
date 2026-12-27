@@ -32,7 +32,7 @@ from icaldav.webdav.server.copymove_ops import (
     collect_descendant_lock_errors,
     execute_resource_copymove,
 )
-from icaldav.webdav.server.handlers.proppatch import apply_proppatch
+from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
 from icaldav.webdav.server.http import (
     DavHttpError,
     evaluate_if_match,
@@ -56,7 +56,6 @@ from icaldav.webdav.server.streams import (
     StagedUpload,
     bounded_upload_stream,
     maybe_aclose,
-    read_xml_request_body,
     reject_non_identity_content_encoding,
     resolve_byte_range,
 )
@@ -595,27 +594,8 @@ class ResourceHandler:
         """Handle `MOVE` (RFC 4918 §9.9) for a single resource."""
         return await self._handle_copymove(request, is_move=True)
 
-    async def _check_proppatch_state(
-        self, request: web.Request, path: ResourcePath
-    ) -> None:
-        await check_privileges(request, self.ctx, [(path.canonical, _WRITE_PROPS_PRIV)])
-        parsed_if = await evaluate_if_header(
-            request, self.ctx, path.canonical, authorized_paths=(path.canonical,)
-        )
-        existing = await self.ctx.store.get_resource_meta(path)
-        if existing is None:
-            raise DavHttpError(404, "Resource Not Found")
-        evaluate_preconditions(request, existing)
-        required_locks = await collect_locks_for_paths(self.ctx, (path.canonical,))
-        enforce_write_locks(request, self.ctx, required_locks, parsed_if)
-
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle `PROPPATCH` (RFC 4918 §9.2) on a single resource."""
-        path = get_request_target(request).resource_path
-        await self._check_proppatch_state(request, path)
-        body_bytes = await read_xml_request_body(request)
-        async with self.ctx.locked_transaction(write=True):
-            await self._check_proppatch_state(request, path)
-            return await apply_proppatch(
-                self.ctx, request, body_bytes, path, is_collection=False
-            )
+        return await handle_proppatch_target(
+            self.ctx, request, get_request_target(request).resource_path
+        )

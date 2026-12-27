@@ -4,10 +4,21 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from icaldav.webdav.protocol import DAV, DavError, HttpHeader
-from icaldav.webdav.server.access import collection_href
+from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader
+from icaldav.webdav.server.access import check_privileges, collection_href
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.http import DavHttpError, xml_response
+from icaldav.webdav.server.http import (
+    DavHttpError,
+    evaluate_collection_preconditions,
+    evaluate_preconditions,
+    xml_response,
+)
+from icaldav.webdav.server.locks import (
+    collect_locks_for_paths,
+    enforce_write_locks,
+    evaluate_if_header,
+)
+from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.proppatch import (
     build_proppatch_response_xml,
@@ -15,6 +26,7 @@ from icaldav.webdav.xml.proppatch import (
 )
 
 _NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
+_WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
 
 
 def _no_property_store_response(
@@ -97,3 +109,49 @@ async def apply_proppatch(
         build_proppatch_response_xml(href, ok_props, base_path=ctx.base_path),
         headers=_NO_CACHE,
     )
+
+
+async def _check_proppatch_target_state(
+    ctx: WebDavContext,
+    request: web.Request,
+    target: CollectionPath | ResourcePath,
+) -> None:
+    if isinstance(target, CollectionPath):
+        href = collection_href(target)
+    else:
+        href = target.canonical
+    await check_privileges(request, ctx, [(href, _WRITE_PROPS_PRIV)])
+    parsed_if = await evaluate_if_header(request, ctx, href, authorized_paths=(href,))
+    if isinstance(target, CollectionPath):
+        meta = await ctx.store.get_collection_meta(target)
+        if meta is None:
+            raise DavHttpError(404, "Collection Not Found")
+        await evaluate_collection_preconditions(
+            request, ctx.store, target, meta=meta, check_member_etags=False
+        )
+    else:
+        existing = await ctx.store.get_resource_meta(target)
+        if existing is None:
+            raise DavHttpError(404, "Resource Not Found")
+        evaluate_preconditions(request, existing)
+    required_locks = await collect_locks_for_paths(ctx, (target.canonical,))
+    enforce_write_locks(request, ctx, required_locks, parsed_if)
+
+
+async def handle_proppatch_target(
+    ctx: WebDavContext,
+    request: web.Request,
+    target: CollectionPath | ResourcePath,
+) -> web.Response:
+    """Handle `PROPPATCH` (RFC 4918 §9.2) for either a collection or a resource."""
+    await _check_proppatch_target_state(ctx, request, target)
+    body_bytes = await read_xml_request_body(request)
+    async with ctx.locked_transaction(write=True):
+        await _check_proppatch_target_state(ctx, request, target)
+        return await apply_proppatch(
+            ctx,
+            request,
+            body_bytes,
+            target,
+            is_collection=isinstance(target, CollectionPath),
+        )

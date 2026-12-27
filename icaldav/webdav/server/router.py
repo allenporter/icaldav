@@ -299,33 +299,48 @@ class WebDavRouter:
                 await self._classify_target(request, segments)
         return await handle_options(self.ctx, request)
 
-    async def _dispatch_principal(
-        self, request: web.Request, segments: tuple[str, ...]
+    async def _dispatch_static_target(
+        self,
+        request: web.Request,
+        segments: tuple[str, ...],
+        *,
+        is_principal: bool,
+        allow_delete: bool = False,
     ) -> web.StreamResponse:
         request[REQUEST_TARGET_KEY] = RequestTarget(
             segments=segments,
             is_collection=True,
-            has_trailing_slash=request.raw_path.split("?", 1)[0].endswith("/"),
-            is_principal=True,
+            has_trailing_slash=(
+                request.raw_path.split("?", 1)[0].endswith("/")
+                if is_principal
+                else True
+            ),
+            is_principal=is_principal,
         )
-        handler = {
+        handlers = {
             HttpMethod.PROPFIND: self.propfind_handler.handle_root,
             HttpMethod.REPORT: self.report_handler.handle_report,
             HttpMethod.ACL: self.acl_handler.handle_acl,
             HttpMethod.LOCK: self.lock_handler.handle_lock,
             HttpMethod.UNLOCK: self.lock_handler.handle_unlock,
-        }.get(request.method)
-        if handler is not None:
+        }
+        if allow_delete:
+            handlers[HttpMethod.DELETE] = self.collection_handler.handle_delete
+        if (handler := handlers.get(request.method)) is not None:
             return await handler(request)
         if (priv := _METHOD_NOT_ALLOWED_PRIV.get(request.method)) is not None:
-            await check_privileges(
-                request, self.ctx, [(f"/{'/'.join(segments)}/", priv)]
-            )
+            href = f"/{'/'.join(segments)}/" if segments else "/"
+            await check_privileges(request, self.ctx, [(href, priv)])
         return web.Response(
             status=405,
             text="Method Not Allowed",
             headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL)},
         )
+
+    async def _dispatch_principal(
+        self, request: web.Request, segments: tuple[str, ...]
+    ) -> web.StreamResponse:
+        return await self._dispatch_static_target(request, segments, is_principal=True)
 
     async def _classify_target(
         self, request: web.Request, segments: tuple[str, ...]
@@ -395,25 +410,8 @@ class WebDavRouter:
         return await self._dispatch_map[(method, target.is_collection)](request)
 
     async def _dispatch_root(self, request: web.Request) -> web.StreamResponse:
-        request[REQUEST_TARGET_KEY] = RequestTarget(
-            segments=(), is_collection=True, has_trailing_slash=True
-        )
-        handler = {
-            HttpMethod.PROPFIND: self.propfind_handler.handle_root,
-            HttpMethod.REPORT: self.report_handler.handle_report,
-            HttpMethod.ACL: self.acl_handler.handle_acl,
-            HttpMethod.LOCK: self.lock_handler.handle_lock,
-            HttpMethod.UNLOCK: self.lock_handler.handle_unlock,
-            HttpMethod.DELETE: self.collection_handler.handle_delete,
-        }.get(request.method)
-        if handler is not None:
-            return await handler(request)
-        if (priv := _METHOD_NOT_ALLOWED_PRIV.get(request.method)) is not None:
-            await check_privileges(request, self.ctx, [("/", priv)])
-        return web.Response(
-            status=405,
-            text="Method Not Allowed",
-            headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL)},
+        return await self._dispatch_static_target(
+            request, (), is_principal=False, allow_delete=True
         )
 
     async def _handle_method_not_allowed(

@@ -17,6 +17,26 @@ from icaldav.webdav.store.types import PropertyTag
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
+ROOT_OR_PRINCIPAL_ALLOW_METHODS: frozenset[HttpMethod] = frozenset(
+    {
+        HttpMethod.OPTIONS,
+        HttpMethod.PROPFIND,
+        HttpMethod.REPORT,
+        HttpMethod.ACL,
+        HttpMethod.LOCK,
+        HttpMethod.UNLOCK,
+    }
+)
+
+
+def build_root_or_principal_allow_header(ctx: WebDavContext) -> str:
+    """Build the `Allow` header subset supported on `/` and principal targets."""
+    return ", ".join(
+        m
+        for m in build_allow_methods(ctx).split(", ")
+        if m in ROOT_OR_PRINCIPAL_ALLOW_METHODS
+    )
+
 
 def build_allow_methods(ctx: WebDavContext) -> str:
     """Build the comma-separated HTTP `Allow` header matching enabled capabilities."""
