@@ -50,15 +50,17 @@ def _check_precond_strong_etag_and_getetag_consistency(
     get_etag = resp.get("get_etag")
     propfind_getetag = resp.get("propfind_getetag")
 
-    if not is_strong_etag(get_etag):
+    get_strong = is_strong_etag(get_etag)
+    pf_strong = is_strong_etag(propfind_getetag)
+    if not get_strong:
         violations.append(
             f"GET ETag must be a strong quoted entity tag, got {get_etag!r}"
         )
-    if not is_strong_etag(propfind_getetag):
+    if not pf_strong:
         violations.append(
             f"DAV:getetag must be a strong quoted entity tag, got {propfind_getetag!r}"
         )
-    if get_etag != propfind_getetag:
+    if get_strong and pf_strong and get_etag != propfind_getetag:
         violations.append(
             f"GET ETag {get_etag!r} does not match DAV:getetag {propfind_getetag!r}"
         )
@@ -74,7 +76,7 @@ def _check_precond_etag_not_reused_for_different_body(
     after = ex.after or {}
     op = ex.operation or {}
     if "body" not in before or "body" not in after:
-        return ["Both before.body and after.body are required"]
+        raise ValueError("Both before.body and after.body are required")
 
     violations = check_body_pair(
         before["body"], after["body"], "before.body", "after.body"
@@ -145,7 +147,9 @@ def _check_precond_put_etag_octet_equality(
     after = ex.after or {}
 
     if "request_body" not in op or "body" not in after or "etag" not in after:
-        return ["operation.request_body, after.body, and after.etag are required"]
+        raise ValueError(
+            "operation.request_body, after.body, and after.etag are required"
+        )
 
     violations: list[str] = []
     status = resp.get("status")
@@ -198,8 +202,8 @@ def _check_precond_failed_condition_returns_412_and_preserves_state(
 
     for field in ("exists", "body", "etag"):
         if field not in before or field not in after:
-            violations.append(f"Both before.{field} and after.{field} are required")
-        elif before[field] != after[field]:
+            raise ValueError(f"Both before.{field} and after.{field} are required")
+        if before[field] != after[field]:
             violations.append(
                 f"Failed precondition mutated {field!r}: "
                 f"{before[field]!r} -> {after[field]!r}"
@@ -232,8 +236,8 @@ def _check_precond_caldav_domain_rejection_preserves_collection(
         violations.extend(check_dav_error_body(resp.get("body"), expected_error_tag))
 
     if "resources" not in before or "resources" not in after:
-        violations.append("Both before.resources and after.resources are required")
-    elif before["resources"] != after["resources"]:
+        raise ValueError("Both before.resources and after.resources are required")
+    if before["resources"] != after["resources"]:
         violations.append(
             f"Rejected PUT mutated collection resources: "
             f"{before['resources']!r} -> {after['resources']!r}"

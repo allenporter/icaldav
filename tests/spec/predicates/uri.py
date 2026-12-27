@@ -71,34 +71,34 @@ def _check_single_href(
     expected_decoded: object,
     expected_prefix: object,
 ) -> list[str]:
-    decoded, errors = _validate_href_syntax_and_decode(href)
-    if errors or not isinstance(href, str):
-        return errors
+    decoded, violations = _validate_href_syntax_and_decode(href)
+    if violations or not isinstance(href, str):
+        return violations
     if isinstance(expected_href, str) and href != expected_href:
-        errors.append(f"Expected <DAV:href> {expected_href!r}, got {href!r}")
+        violations.append(f"Expected <DAV:href> {expected_href!r}, got {href!r}")
     if isinstance(expected_decoded, str) and decoded != expected_decoded:
-        errors.append(
+        violations.append(
             f"Expected single-decoded <DAV:href> {expected_decoded!r}, got {decoded!r} (wire: {href!r})"
         )
     if isinstance(expected_prefix, str) and not urlsplit(href).path.startswith(
         expected_prefix
     ):
-        errors.append(
+        violations.append(
             f"<DAV:href> {href!r} does not match Request-URI prefix {expected_prefix!r}"
         )
-    return errors
+    return violations
 
 
-def _check_href_list(hrefs: list[Any], op: dict[str, Any]) -> list[str]:
-    str_hrefs = [h for h in hrefs if isinstance(h, str)]
-    if len(str_hrefs) != len(hrefs):
-        return [f"Non-string entries in hrefs: {hrefs!r}"]
-    if not str_hrefs:
-        return ["Expected at least one <DAV:href> in Multi-Status"]
-    errors = _check_href_format_consistency(str_hrefs)
+def _check_href_list(hrefs: list[str], op: dict[str, Any]) -> list[str]:
+    # RFC 4918 §14.16 allows zero <DAV:response> entries (`response*`).
+    if not hrefs and "expected_hrefs" not in op:
+        raise ValueError(
+            "Expected at least one <DAV:href> in Multi-Status or operation.expected_hrefs"
+        )
+    violations = _check_href_format_consistency(hrefs)
     expected_prefix = op.get("expected_prefix")
-    for h in str_hrefs:
-        errors.extend(
+    for h in hrefs:
+        violations.extend(
             _check_single_href(
                 h,
                 expected_href=None,
@@ -107,11 +107,11 @@ def _check_href_list(hrefs: list[Any], op: dict[str, Any]) -> list[str]:
             )
         )
     expected_hrefs = op.get("expected_hrefs")
-    if isinstance(expected_hrefs, list) and sorted(str_hrefs) != sorted(expected_hrefs):
-        errors.append(
-            f"Expected Multi-Status hrefs {sorted(expected_hrefs)!r}, got {sorted(str_hrefs)!r}"
+    if isinstance(expected_hrefs, list) and sorted(hrefs) != sorted(expected_hrefs):
+        violations.append(
+            f"Expected Multi-Status hrefs {sorted(expected_hrefs)!r}, got {sorted(hrefs)!r}"
         )
-    return errors
+    return violations
 
 
 def _check_uri_percent_encoding(
@@ -120,19 +120,21 @@ def _check_uri_percent_encoding(
     """Validate RFC 4918 §8.3 percent-encoding, single-decoding, and format consistency."""
     op: dict[str, Any] = example.operation or {}
     resp: dict[str, Any] = example.response or {}
-    errors: list[str] = []
+    violations: list[str] = []
 
     expected_status = op.get("expected_status")
     actual_status = resp.get("status")
     if expected_status is not None and actual_status != expected_status:
-        errors.append(f"Expected HTTP status {expected_status}, got {actual_status}")
+        violations.append(
+            f"Expected HTTP status {expected_status}, got {actual_status}"
+        )
 
     hrefs = resp.get("hrefs")
     if isinstance(hrefs, list):
-        return [*errors, *_check_href_list(hrefs, op)]
+        return [*violations, *_check_href_list(hrefs, op)]
     if "href" in resp:
         return [
-            *errors,
+            *violations,
             *_check_single_href(
                 resp.get("href"),
                 expected_href=op.get("expected_href"),
@@ -141,8 +143,8 @@ def _check_uri_percent_encoding(
             ),
         ]
     if expected_status is None:
-        errors.append("Response must include 'href' or 'hrefs' or 'expected_status'")
-    return errors
+        raise ValueError("Response must include 'href' or 'hrefs' or 'expected_status'")
+    return violations
 
 
 URI_PREDICATES: dict[str, InvariantPredicate] = {

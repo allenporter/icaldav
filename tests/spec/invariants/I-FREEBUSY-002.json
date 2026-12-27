@@ -69,6 +69,15 @@
       "response": {
         "status": 200
       }
+    },
+    {
+      "name": "invalid-request-returns-200-instead-of-400",
+      "operation": {
+        "kind": "invalid_request"
+      },
+      "response": {
+        "status": 200
+      }
     }
   ]
 }

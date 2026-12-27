@@ -25,7 +25,7 @@ class _Freebusy001Op(TypedDict, total=False):
 
 @with_config(STRICT_CONFIG)
 class _Freebusy001Resp(TypedDict, total=False):
-    body: str | bytes
+    body: str
     content_type: str
     error_tag: str | None
     status: int
