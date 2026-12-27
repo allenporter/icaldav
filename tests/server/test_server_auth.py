@@ -10,21 +10,21 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
-from icaldav.client.auth import BasicAuth, BearerAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
-from icaldav.server.auth import (
-    DigestAuthProvider,
-    HttpAuthConfig,
-    dict_basic_verifier,
-    dict_bearer_verifier,
-    dict_digest_verifier,
-)
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
+from icaldav.webdav.client.auth import BasicAuth, BearerAuth
 from icaldav.webdav.server.access import USER_REQUEST_KEY
+from icaldav.webdav.server.auth import (
+    DigestAuthProvider,
+    dict_basic_verifier,
+    dict_bearer_verifier,
+    dict_digest_verifier,
+)
 
 _ALICE = PrincipalInfo(
     user_id="alice",

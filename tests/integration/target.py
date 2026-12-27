@@ -20,12 +20,12 @@ from urllib.parse import urlparse
 import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.client.auth import BasicAuth
 from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore
+from icaldav.webdav.client.auth import BasicAuth
 
 StoreBackend = Literal["memory", "sqlite"]
 

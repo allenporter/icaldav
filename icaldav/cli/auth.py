@@ -10,7 +10,8 @@ from collections.abc import Awaitable, Callable, Sequence
 
 import aiohttp
 
-from icaldav.client.auth import (
+from icaldav.client.exceptions import CalDavAuthError
+from icaldav.webdav.client.auth import (
     AuthProfile,
     AuthScheme,
     AuthStore,
@@ -20,7 +21,6 @@ from icaldav.client.auth import (
     fetch_code_from_callback,
     probe_auth,
 )
-from icaldav.client.exceptions import CalDavAuthError
 
 _GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
 _GOOGLE_TOKEN_HOSTS = frozenset(

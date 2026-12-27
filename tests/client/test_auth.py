@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from icaldav.client.auth import DEFAULT_AUTH_PATH, AuthProfile, AuthStore
+from icaldav.webdav.client.auth import DEFAULT_AUTH_PATH, AuthProfile, AuthStore
 
 
 def test_auth_store_save_and_retrieve(tmp_path: Path) -> None:

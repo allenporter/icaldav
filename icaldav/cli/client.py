@@ -11,16 +11,16 @@ from ical.calendar_stream import IcsCalendarStream
 from ical.exceptions import CalendarError
 
 from icaldav.cli.auth import add_auth_flags, warn_argv_secret
-from icaldav.client.auth import (
+from icaldav.client.client import CalDavClient
+from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.protocol import ICalComponent
+from icaldav.webdav.client.auth import (
     AuthProvider,
     AuthStore,
     BasicAuth,
     BearerAuth,
     auth_from_profile,
 )
-from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import CalDavAuthError, CalDavError
-from icaldav.protocol import ICalComponent
 from icaldav.webdav.protocol import format_etag
 
 

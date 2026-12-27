@@ -14,7 +14,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from icaldav.client.auth import (
+from icaldav.client.exceptions import CalDavAuthError
+from icaldav.webdav.client.auth import (
     AuthProfile,
     BasicAuth,
     BearerAuth,
@@ -28,7 +29,6 @@ from icaldav.client.auth import (
     fetch_code_from_callback,
     refresh_token,
 )
-from icaldav.client.exceptions import CalDavAuthError
 from icaldav.webdav.client.auth.oauth.config import validate_oauth_endpoint
 
 

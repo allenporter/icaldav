@@ -44,7 +44,7 @@ from icaldav.store.cache import SyncCache
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
-__all__ = ["CalDavCalendar", "CalendarItem", "SyncedCalDavCalendar"]
+__all__ = ["CalDavCalendar", "CalendarItem"]
 
 _ComponentT = TypeVar("_ComponentT", Event, Todo, Journal)
 
@@ -63,9 +63,8 @@ class CalDavCalendar:
 
     `list_*` and `get_*` always query the server live. When `store` is omitted
     (`None`), write methods (`add_*`, `edit_*`, `delete_*`) also operate
-    statelessly against live CalDAV requests. When `store` is provided (or via
-    `SyncedCalDavCalendar`), write methods read baselines from `store` without
-    extra HTTP `GET`s, translate bare HTTP 412 responses into
+    statelessly against live CalDAV requests. When `store` is provided, write
+    methods read baselines from `store` without extra HTTP `GET`s, translate bare HTTP 412 responses into
     `CalDavPreconditionError`, enforce RFC 4791 §5.3.4 strong ETags, and persist
     changes write-through to `store`.
     """
@@ -588,18 +587,3 @@ class CalDavCalendar:
             ics_data, ICalComponent.VJOURNAL, expected_uid=clean_uid
         )
         await self._delete_and_uncache(target_url, target_etag)
-
-
-class SyncedCalDavCalendar(CalDavCalendar):
-    """Write-through `CalDavCalendar` backed by a required local `SyncCache`."""
-
-    store: SyncCache
-
-    def __init__(
-        self,
-        client: CalDavClient,
-        collection_url: str,
-        store: SyncCache,
-    ) -> None:
-        """Bind a write-through helper to `client`, `collection_url`, and local `store`."""
-        super().__init__(client, collection_url, store=store)

@@ -337,7 +337,6 @@ def test_build_site_renders_html_and_search(tmp_path: Path) -> None:
     assert "(guides/client-sync.md)" not in llms_text
     assert (tmp_path / "icaldav.html").exists()
     assert (tmp_path / "icaldav" / "client.html").exists()
-    assert (tmp_path / "icaldav" / "client" / "auth.html").exists()
     assert (tmp_path / "icaldav" / "client" / "exceptions.html").exists()
     assert (tmp_path / "icaldav" / "client" / "sync.html").exists()
     assert (tmp_path / "icaldav" / "server.html").exists()

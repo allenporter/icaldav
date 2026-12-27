@@ -8,8 +8,6 @@ RFC References:
     - RFC 4918 Section 20.1: Authentication of Clients (Digest & Basic-over-TLS).
 """
 
-from __future__ import annotations
-
 import base64
 import binascii
 import hashlib

@@ -14,11 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.server import MutationObserver
-from icaldav.server.auth import (
-    HttpAuthConfig,
-    dict_basic_verifier,
-    dict_bearer_verifier,
-)
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
@@ -31,6 +27,7 @@ from icaldav.webdav.engine.acl import (
     serialize_acl,
 )
 from icaldav.webdav.protocol import DAV, DavPrivilege, qname
+from icaldav.webdav.server.auth import dict_basic_verifier, dict_bearer_verifier
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,

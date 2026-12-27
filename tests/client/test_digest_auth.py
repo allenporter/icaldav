@@ -11,22 +11,22 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from ical.event import Event
 
-from icaldav.client.auth import BasicAuth, DigestAuth
 from icaldav.client.calendar import CalDavCalendar
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
-from icaldav.server.auth import (
-    DigestAlgorithm,
-    DigestAuthProvider,
-    HttpAuthConfig,
-    dict_digest_verifier,
-)
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.client import RetryPolicy, WebDavClient
+from icaldav.webdav.client.auth import BasicAuth, DigestAuth
 from icaldav.webdav.client.exceptions import WebDavAuthError, parse_www_authenticate
+from icaldav.webdav.server.auth import (
+    DigestAlgorithm,
+    DigestAuthProvider,
+    dict_digest_verifier,
+)
 
 _ALICE = PrincipalInfo(
     user_id="alice",

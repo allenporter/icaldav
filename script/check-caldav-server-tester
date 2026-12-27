@@ -35,11 +35,12 @@ from typing import cast
 
 from aiohttp import web
 
-from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CollectionKind, CollectionPath, PrincipalInfo
+from icaldav.webdav.server.auth import dict_basic_verifier
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
