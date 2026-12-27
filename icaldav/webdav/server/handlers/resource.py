@@ -1,27 +1,33 @@
-"""Server resource handlers for streaming GET/HEAD/PUT, DELETE, COPY, MOVE, and PROPPATCH.
+"""Server resource handlers for streaming GET/HEAD/PUT/POST, DELETE, COPY, MOVE, and PROPPATCH.
 
 RFC References:
-    - RFC 4918 §9.2, §9.7-§9.9: PROPPATCH, DELETE, COPY, MOVE.
+    - RFC 4918 §9.2, §9.5, §9.7-§9.9: PROPPATCH, POST, DELETE, COPY, MOVE.
+    - RFC 5995: Using POST to Add Members to WebDAV Collections.
     - RFC 9110 §13.1, §14: Conditional requests and HTTP byte-range serving.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from aiohttp import web
 
-from icaldav.webdav.engine.paths import collection_href
+from icaldav.webdav.engine.paths import collection_href, prefix_wire_href
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
     HttpHeader,
     HttpMethod,
     MediaType,
+    encode_href_path,
     format_etag,
     format_http_date,
+    is_valid_path_segment,
 )
 from icaldav.webdav.server.access import (
     check_privileges,
     check_resource_write_or_bind,
+    has_any_privilege,
     reject_unexpected_body,
 )
 from icaldav.webdav.server.conditional_dates import is_not_modified_since
@@ -31,6 +37,9 @@ from icaldav.webdav.server.handlers.copymove import handle_resource_copymove
 from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
 from icaldav.webdav.server.http import (
     DavHttpError,
+    RequestTarget,
+    collection_parent,
+    evaluate_collection_preconditions,
     evaluate_if_match,
     evaluate_if_unmodified_since,
     evaluate_preconditions,
@@ -53,15 +62,18 @@ from icaldav.webdav.server.streams import (
     resolve_byte_range,
 )
 from icaldav.webdav.store.types import (
+    CollectionPath,
     PropertyTag,
     ResourceMeta,
     ResourcePath,
     normalize_content_type,
 )
 
+_BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _DEFAULT_PUT_CONTENT_TYPE = MediaType.OCTET_STREAM
+_MAX_MEMBER_NAME_ATTEMPTS = 8
 
 
 def _resource_headers(
@@ -195,9 +207,8 @@ class ResourceHandler:
         self,
         request: web.Request,
         path: ResourcePath,
-        content_type: str,
-        declared_length: int | None,
         staged: StagedUpload,
+        recheck_access: Callable[[], Awaitable[None]],
     ) -> None:
         raw_stream = bounded_upload_stream(
             request,
@@ -213,18 +224,75 @@ class ResourceHandler:
         except DavHttpError as err:
             if err.status in (403, 413):
                 async with self.ctx.locked_transaction(write=False):
-                    latest = await self.ctx.store.get_resource_meta(path)
-                    await self._check_put_access(
-                        request,
-                        path,
-                        latest,
-                        content_type,
-                        declared_length,
-                        check_acl=True,
-                    )
+                    await recheck_access()
             raise
         finally:
             await raw_stream.aclose()
+
+    def _validate_upload_headers(
+        self, request: web.Request, method: HttpMethod
+    ) -> tuple[str, int | None]:
+        if HttpHeader.CONTENT_RANGE in request.headers:
+            raise DavHttpError(
+                400, f"Bad Request: Content-Range is not supported on {method}"
+            )
+        return _resolve_put_content_type(request), _resolve_upload_length(request)
+
+    def _check_declared_max_size(
+        self, request: web.Request, path: ResourcePath, declared_length: int | None
+    ) -> None:
+        if (
+            declared_length is not None
+            and self.ctx.max_resource_size is not None
+            and declared_length > self.ctx.max_resource_size
+        ):
+            raise self.ctx.policy.max_resource_size_error(
+                request, path, self.ctx.max_resource_size
+            )
+
+    async def _write_staged_upload(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        content_type: str,
+        declared_length: int | None,
+        staged: StagedUpload,
+        *,
+        existing: ResourceMeta | None,
+        missing_parent_error: DavHttpError,
+        collection_collision_error: DavHttpError,
+    ) -> ResourceMeta:
+        staged_iter = staged.iter_chunks()
+        upload_stream = self.ctx.policy.wrap_put_stream(
+            request,
+            path,
+            staged_iter,
+            content_type=content_type,
+            content_length=declared_length,
+            existing=existing,
+        )
+        try:
+            meta = await self.ctx.store.write_resource(
+                path,
+                upload_stream,
+                content_type=content_type,
+                expected_length=declared_length,
+            )
+        except FileNotFoundError as err:
+            raise missing_parent_error from err
+        except IsADirectoryError as err:
+            raise collection_collision_error from err
+        except ValueError as err:
+            raise DavHttpError(400, f"Bad Request: {err}") from err
+        finally:
+            if upload_stream is not staged_iter:
+                await maybe_aclose(upload_stream)
+            await staged_iter.aclose()
+        if self.ctx.external_sync_store is not None:
+            await self.ctx.external_sync_store.record_change(
+                path.collection_path, path, deleted=False
+            )
+        return meta
 
     async def _commit_staged_put(
         self,
@@ -240,40 +308,20 @@ class ResourceHandler:
             await self._check_put_access(
                 request, path, existing, content_type, declared_length, check_acl=True
             )
-            staged_iter = staged.iter_chunks()
-            upload_stream = self.ctx.policy.wrap_put_stream(
+            meta = await self._write_staged_upload(
                 request,
                 path,
-                staged_iter,
-                content_type=content_type,
-                content_length=declared_length,
+                content_type,
+                declared_length,
+                staged,
                 existing=existing,
-            )
-            try:
-                meta = await self.ctx.store.write_resource(
-                    path,
-                    upload_stream,
-                    content_type=content_type,
-                    expected_length=declared_length,
-                )
-            except FileNotFoundError as err:
-                raise DavHttpError(
+                missing_parent_error=DavHttpError(
                     409, "Conflict: Parent collection does not exist"
-                ) from err
-            except IsADirectoryError as err:
-                raise DavHttpError(
+                ),
+                collection_collision_error=DavHttpError(
                     405, "Method Not Allowed: Target is a collection"
-                ) from err
-            except ValueError as err:
-                raise DavHttpError(400, f"Bad Request: {err}") from err
-            finally:
-                if upload_stream is not staged_iter:
-                    await maybe_aclose(upload_stream)
-                await staged_iter.aclose()
-            if self.ctx.external_sync_store is not None:
-                await self.ctx.external_sync_store.record_change(
-                    path.collection_path, path, deleted=False
-                )
+                ),
+            )
             created = existing is None
         await notify_resource_put(self.ctx.observers, path, meta, created=created)
         return web.Response(
@@ -288,12 +336,9 @@ class ResourceHandler:
         await check_resource_write_or_bind(
             request, self.ctx, path, exists=initial_existing is not None
         )
-        if HttpHeader.CONTENT_RANGE in request.headers:
-            raise DavHttpError(
-                400, "Bad Request: Content-Range is not supported on PUT"
-            )
-        content_type = _resolve_put_content_type(request)
-        declared_length = _resolve_upload_length(request)
+        content_type, declared_length = self._validate_upload_headers(
+            request, HttpMethod.PUT
+        )
 
         # Validate access and stage body outside write_lock so slow uploads never stall other writers.
         await self._check_put_access(
@@ -304,21 +349,202 @@ class ResourceHandler:
             declared_length,
             check_acl=False,
         )
-        if (
-            declared_length is not None
-            and self.ctx.max_resource_size is not None
-            and declared_length > self.ctx.max_resource_size
-        ):
-            raise self.ctx.policy.max_resource_size_error(
-                request, path, self.ctx.max_resource_size
-            )
+        self._check_declared_max_size(request, path, declared_length)
         staged = StagedUpload()
-        try:
-            await self._stage_upload_body(
-                request, path, content_type, declared_length, staged
+
+        async def _recheck_put() -> None:
+            latest = await self.ctx.store.get_resource_meta(path)
+            await self._check_put_access(
+                request, path, latest, content_type, declared_length, check_acl=True
             )
+
+        try:
+            await self._stage_upload_body(request, path, staged, _recheck_put)
             return await self._commit_staged_put(
                 request, path, content_type, declared_length, staged
+            )
+        finally:
+            await staged.aclose()
+
+    async def _check_post_collection_bind(
+        self,
+        request: web.Request,
+        target: RequestTarget,
+        coll: CollectionPath,
+        coll_href: str,
+    ) -> None:
+        if not target.has_trailing_slash and (
+            len(target.segments) > 1 or self.ctx.allow_root_resources
+        ):
+            # Match non-collection POST on slashless URLs so hidden collections never leak via 403.
+            parent_href = collection_href(collection_parent(coll))
+            try:
+                await check_privileges(request, self.ctx, [(coll_href, _BIND_PRIV)])
+            except DavHttpError as err:
+                if err.status == 403 and not await has_any_privilege(
+                    request, self.ctx, coll_href, (_READ_PRIV,)
+                ):
+                    await check_privileges(
+                        request, self.ctx, [(parent_href, _BIND_PRIV)]
+                    )
+                    raise DavHttpError(404, "Resource Not Found") from err
+                raise
+            return
+        await check_privileges(request, self.ctx, [(coll_href, _BIND_PRIV)])
+
+    async def _validated_member_path(
+        self, request: web.Request, coll: CollectionPath
+    ) -> ResourcePath:
+        name = await self.ctx.policy.new_member_name(request, coll)
+        if not is_valid_path_segment(name):
+            raise DavHttpError(
+                500, "Internal Server Error: Invalid generated member name"
+            )
+        return ResourcePath(
+            path=f"/{name}" if coll.canonical == "/" else f"{coll.canonical}/{name}"
+        )
+
+    async def _allocate_member_path(
+        self,
+        request: web.Request,
+        coll: CollectionPath,
+        *,
+        first_candidate: ResourcePath,
+    ) -> ResourcePath:
+        for attempt in range(_MAX_MEMBER_NAME_ATTEMPTS):
+            candidate = (
+                first_candidate
+                if attempt == 0
+                else await self._validated_member_path(request, coll)
+            )
+            if (
+                await self.ctx.store.get_resource_meta(candidate) is None
+                and await self.ctx.store.get_collection_meta(
+                    CollectionPath(path=candidate.canonical)
+                )
+                is None
+            ):
+                return candidate
+        raise DavHttpError(409, "Conflict: Could not allocate unique member name")
+
+    async def _check_post_collection_state(
+        self,
+        request: web.Request,
+        target: RequestTarget,
+        coll: CollectionPath,
+        *,
+        check_acl: bool,
+    ) -> None:
+        coll_href = collection_href(coll)
+        if check_acl:
+            await self._check_post_collection_bind(request, target, coll, coll_href)
+        parsed_if = await evaluate_if_header(
+            request, self.ctx, coll_href, authorized_paths=(coll_href,)
+        )
+        coll_meta = await self.ctx.store.get_collection_meta(coll)
+        if coll_meta is None:
+            raise DavHttpError(404, "Collection Not Found")
+        await evaluate_collection_preconditions(
+            request, self.ctx.store, coll, meta=coll_meta, check_member_etags=False
+        )
+        evaluate_if_unmodified_since(request, coll_meta)
+        await enforce_locks_for_paths(request, self.ctx, (coll.canonical,), parsed_if)
+
+    async def _commit_staged_post(
+        self,
+        request: web.Request,
+        target: RequestTarget,
+        coll: CollectionPath,
+        provisional_path: ResourcePath,
+        content_type: str,
+        declared_length: int | None,
+        staged: StagedUpload,
+    ) -> web.Response:
+        async with self.ctx.locked_transaction(write=True):
+            await self._check_post_collection_state(
+                request, target, coll, check_acl=True
+            )
+            path = await self._allocate_member_path(
+                request, coll, first_candidate=provisional_path
+            )
+            await self.ctx.policy.check_put(
+                request,
+                path,
+                content_type=content_type,
+                content_length=declared_length,
+                existing=None,
+            )
+            meta = await self._write_staged_upload(
+                request,
+                path,
+                content_type,
+                declared_length,
+                staged,
+                existing=None,
+                missing_parent_error=DavHttpError(404, "Collection Not Found"),
+                collection_collision_error=DavHttpError(
+                    409, "Conflict: Generated member name collides with a collection"
+                ),
+            )
+        await notify_resource_put(self.ctx.observers, path, meta, created=True)
+        location = encode_href_path(
+            prefix_wire_href(path.canonical, self.ctx.base_path)
+        )
+        return web.Response(
+            status=201,
+            headers={
+                HttpHeader.LOCATION: location,
+                HttpHeader.ETAG: format_etag(meta.etag),
+            },
+        )
+
+    async def handle_post(self, request: web.Request) -> web.Response:
+        """Create a new server-named member in a collection via `POST` (RFC 4918 §9.5, RFC 5995)."""
+        target = get_request_target(request)
+        coll = target.collection_path
+        await self._check_post_collection_bind(
+            request, target, coll, collection_href(coll)
+        )
+        content_type, declared_length = self._validate_upload_headers(
+            request, HttpMethod.POST
+        )
+
+        await self._check_post_collection_state(request, target, coll, check_acl=False)
+        provisional_path = await self._validated_member_path(request, coll)
+        await self.ctx.policy.check_put(
+            request,
+            provisional_path,
+            content_type=content_type,
+            content_length=declared_length,
+            existing=None,
+        )
+        self._check_declared_max_size(request, provisional_path, declared_length)
+        staged = StagedUpload()
+
+        async def _recheck_post() -> None:
+            await self._check_post_collection_state(
+                request, target, coll, check_acl=True
+            )
+            await self.ctx.policy.check_put(
+                request,
+                provisional_path,
+                content_type=content_type,
+                content_length=declared_length,
+                existing=None,
+            )
+
+        try:
+            await self._stage_upload_body(
+                request, provisional_path, staged, _recheck_post
+            )
+            return await self._commit_staged_post(
+                request,
+                target,
+                coll,
+                provisional_path,
+                content_type,
+                declared_length,
+                staged,
             )
         finally:
             await staged.aclose()

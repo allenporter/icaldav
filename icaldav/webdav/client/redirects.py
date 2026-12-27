@@ -64,12 +64,14 @@ def url_origin(raw_url: str | URL) -> tuple[str, str, int] | None:
     return normalized_origin(parsed.scheme, parsed.hostname, port)
 
 
-def _resolve_redirect(
+def resolve_http_location(
     current_url: str | URL,
     location: str,
     *,
     require_https: bool,
+    label: str = "redirect",
 ) -> tuple[str, tuple[str, str, int]]:
+    """Resolve `location` against `current_url`, rejecting credentials, non-HTTP(S), and HTTPS downgrades."""
     next_url = urljoin(str(current_url), location.strip())
     parsed = urlsplit(next_url)
     if (
@@ -77,12 +79,12 @@ def _resolve_redirect(
         or parsed.password is not None
         or "@" in parsed.netloc
     ):
-        raise WebDavError("Refusing redirect URL containing userinfo credentials")
+        raise WebDavError(f"Refusing {label} URL containing userinfo credentials")
     origin = url_origin(next_url)
     if origin is None or origin[0] not in ("http", "https"):
-        raise WebDavError(f"Refusing redirect to unsupported URL: {next_url!r}")
+        raise WebDavError(f"Refusing {label} to unsupported URL: {next_url!r}")
     if require_https and origin[0] != "https":
-        raise WebDavError(f"Refusing HTTPS-to-HTTP redirect downgrade to {next_url!r}")
+        raise WebDavError(f"Refusing HTTPS-to-HTTP {label} downgrade to {next_url!r}")
     return next_url, origin
 
 
@@ -150,7 +152,7 @@ async def send_with_safe_redirects(
                 return resp, hop_stack.pop_all()
             if hop == _MAX_REDIRECTS:
                 raise WebDavError(f"Too many redirects (exceeded {_MAX_REDIRECTS})")
-            next_url, next_origin = _resolve_redirect(
+            next_url, next_origin = resolve_http_location(
                 cur_url, location, require_https=require_https
             )
             cross_origin = cur_origin is None or next_origin != cur_origin

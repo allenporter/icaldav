@@ -64,6 +64,7 @@ class WebDavContext:
     owner_href: str | None = None
     default_user: str | None = None
     reserved_prefixes: tuple[str, ...] = ()
+    allow_root_resources: bool = True
     base_path: str = ""
     observers: tuple[MutationObserver, ...] = ()
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

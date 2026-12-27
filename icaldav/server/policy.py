@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 
 from aiohttp import web
@@ -182,6 +183,17 @@ class CalDavPolicy(WebDavPolicy):
             yield body
 
         return _validate()
+
+    async def new_member_name(
+        self,
+        request: web.Request,
+        collection: CollectionPath,
+    ) -> str:
+        """Generate `.ics` names for calendar collections and bare UUIDs for ordinary ones."""
+        del request
+        kind = await self._store.get_collection_kind(collection)
+        token = str(uuid.uuid4())
+        return f"{token}.ics" if kind == CollectionKind.CALENDAR else token
 
     async def check_mkcol(
         self,

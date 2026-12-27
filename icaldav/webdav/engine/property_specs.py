@@ -183,6 +183,20 @@ def _resolve_supported_report_set(
     return list(ctx.supported_reports) if ctx.supported_reports else None
 
 
+def _is_virtual_principal_area(ctx: WebDavResourceTarget) -> bool:
+    return any(
+        ctx.href == norm or ctx.href.startswith(norm)
+        for p in ctx.principal_collection_set
+        for norm in (p if p.endswith("/") else f"{p}/",)
+    )
+
+
+def _resolve_add_member(ctx: WebDavResourceTarget) -> str | None:
+    if ctx.kind != WebDavResourceKind.COLLECTION or _is_virtual_principal_area(ctx):
+        return None
+    return ctx.href
+
+
 def _resolve_acl_prop[T](value: T, ctx: WebDavResourceTarget) -> T | None:
     return value if ctx.acl_enabled else None
 
@@ -319,6 +333,11 @@ WEBDAV_PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         resolver=lambda ctx: (
             list(ctx.principal_collection_set) if ctx.principal_collection_set else None
         ),
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.ADD_MEMBER): PropertySpec(
+        resolver=_resolve_add_member,
         include_in_allprop=False,
         protected=True,
     ),

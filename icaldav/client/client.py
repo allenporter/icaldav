@@ -36,7 +36,7 @@ from icaldav.protocol import (
     ICalComponent,
 )
 from icaldav.webdav.client.auth import AuthProvider
-from icaldav.webdav.client.client import OptionsResult, WebDavClient
+from icaldav.webdav.client.client import AddMemberResult, OptionsResult, WebDavClient
 from icaldav.webdav.client.transport import (
     DEFAULT_MAX_XML_RESPONSE_BYTES,
     RetryPolicy,
@@ -317,6 +317,21 @@ class CalDavClient:
             content_type=DEFAULT_CALENDAR_CONTENT_TYPE,
             etag=etag,
             if_none_match=if_none_match,
+            if_header=if_header,
+        )
+
+    async def add_member(
+        self,
+        url: str,
+        ics_content: str,
+        *,
+        if_header: str | None = None,
+    ) -> AddMemberResult:
+        """Create a new server-named calendar object resource via HTTP POST (RFC 4918 §9.5, RFC 5995)."""
+        return await self.webdav.add_member(
+            url,
+            ics_content.encode("utf-8"),
+            content_type=DEFAULT_CALENDAR_CONTENT_TYPE,
             if_header=if_header,
         )
 

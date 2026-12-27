@@ -86,7 +86,7 @@ sections:
         maturity: "production_grade"
         invariants: ["I-HTTP-001", "I-HTTP-002"]
         diff_pbt_not_applicable: "Cross-method auth/ACL precedence and unexpected-body 415 matrix; deterministic compliance matrix suffices."
-        details: "Auth/ACL checks (401/403 <DAV:need-privileges>) run before existence (404), conflict (409), precondition (412), unsupported-body/encoding (415), payload-size (413), malformed request/header (400, including LOCK Depth: infinity descendant ACL checks before parse_lock_request), forbidden-operation (403 on COPY/MOVE for '/' and '/principals/*'), method-not-allowed (405 on '/' and '/principals/*' for unsupported WebDAV methods with defined privileges; POST/PATCH return 405 without leaking existence, and /.well-known/caldav remains public discovery), and lock (423) errors (including cached 413/415 deferral across anonymous PROPFIND in auth middleware), while preserving RFC 4791 §7.10 404 opacity on free-busy-query; DELETE, COPY, MOVE, and UNLOCK reject unexpected non-empty bodies (fixed-length or chunked) and non-identity Content-Encoding with 415 without mutating state or holding write_lock across body probing. Verified by I-HTTP-001, I-HTTP-002 (http.py 100% predicate kill rate), and litmus 106/106 (http 4/4)."
+        details: "Auth/ACL checks (401/403 <DAV:need-privileges>) run before existence (404), conflict (409), precondition (412), unsupported-body/encoding (415), payload-size (413), malformed request/header (400, including LOCK Depth: infinity descendant ACL checks before parse_lock_request), forbidden-operation (403 on COPY/MOVE for '/' and '/principals/*'), method-not-allowed (405 on '/' and '/principals/*' for unsupported WebDAV methods with defined privileges; PATCH returns 405 without leaking existence, POST returns 405 on existing non-collections, '/', '/principals/*', and '/.well-known/caldav' without leaking existence while unmapped non-collections return 404, and /.well-known/caldav remains public discovery), and lock (423) errors (including cached 413/415 deferral across anonymous PROPFIND in auth middleware), while preserving RFC 4791 §7.10 404 opacity on free-busy-query; DELETE, COPY, MOVE, and UNLOCK reject unexpected non-empty bodies (fixed-length or chunked) and non-identity Content-Encoding with 415 without mutating state or holding write_lock across body probing. Verified by I-HTTP-001, I-HTTP-002 (http.py 100% predicate kill rate), and litmus 106/106 (http 4/4)."
 
   - id: "8.5"
     title: "Authorization Before Conditional Headers (§8.5)"
@@ -129,7 +129,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-001"]
-        details: "OPTIONS advertises DAV: 1 (plus 2 when lock_store is enabled, access-control when acl_store is enabled, and calendar-access on CalDavRouter) across /, /principals/, collections, leaf resources, and OPTIONS *, and all RFC 4918 Class 1 and Class 2 MUST requirements are production_grade (REQ-4918-9.5-1 POST remains not_implemented because §9.5 leaves POST semantics application-defined). Verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_lock_pbt.py, router unit tests, CalDAV/options.xml (4/4), and litmus (106/106)."
+        details: "OPTIONS advertises DAV: 1 (plus 2 when lock_store is enabled, access-control when acl_store is enabled, and calendar-access on CalDavRouter) across /, /principals/, collections, leaf resources, and OPTIONS *, and all RFC 4918 Class 1 and Class 2 MUST requirements are production_grade. Verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_lock_pbt.py, router unit tests, CalDAV/options.xml (4/4), and litmus (106/106)."
 
   - id: "8.3"
     title: "URL Handling & Percent-Encoding"
@@ -208,9 +208,11 @@ sections:
     requirements:
       - id: "REQ-4918-9.5-1"
         summary: "Must handle POST requests as defined for specific application endpoints."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "POST endpoints (e.g., RFC 5995 add-member / RFC 6638 scheduling) are not yet routed in CalDavRouter."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-POST-001"]
+        diff_pbt_not_applicable: "RFC 5995 add-member POST reuses PUT stream validation/storage and lock/ACL enforcement; deterministic compliance matrix covers discovery, creation, locking, ACL, and rejection paths."
+        details: "Collections (ordinary and calendar, excluding '/', '/principals/*', and '/.well-known/caldav') support the RFC 5995 POST add-member endpoint profile: advertise protected DAV:add-member excluded from allprop (returned via prop and allprop+include), include POST in collection Allow, enforce DAV:bind ACL-before-existence (including top-level and nested slashless non-leak, returning 404 when caller holds parent bind without child read/bind), If/write-lock enforcement (Depth: 0, Depth: infinity, ancestor locks, non-creator 403), collection conditional headers, and full CalDAV PUT payload preconditions on calendar collections, generate unique server-chosen UUID member names ('.ics' for calendar collections), advance calendar sync-token and getctag, notify MutationObserver after commit, and return 201 Created with canonical base_path-prefixed percent-encoded Location and ETag, with WebDavClient/CalDavClient.add_member() and PropfindItem.add_member parity. Verified by I-POST-001 (post.py 100% predicate kill rate) on memory and sqlite, router/handler/client loopback tests, and CalDAVTester baseline."
 
   - id: "9.6"
     covers: ["9.6.1"]

@@ -35,6 +35,11 @@ from icaldav.webdav.client.transport import (
     WebDavTransport,
     apply_precondition_headers,
 )
+from icaldav.webdav.client.upload import (
+    AddMemberResult,
+    add_member_resource,
+    prepare_upload_headers,
+)
 from icaldav.webdav.protocol import (
     DAV,
     DavProp,
@@ -42,7 +47,6 @@ from icaldav.webdav.protocol import (
     HttpHeader,
     HttpMethod,
     LockScope,
-    MediaType,
     Overwrite,
     unquote_etag,
 )
@@ -62,7 +66,7 @@ from icaldav.webdav.xml.sync import (
     parse_sync_collection_page,
 )
 
-__all__ = ["OptionsResult", "WebDavClient", "WebDavStreamResponse"]
+__all__ = ["AddMemberResult", "OptionsResult", "WebDavClient", "WebDavStreamResponse"]
 
 _DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
     PropertyTag(DAV, DavProp.RESOURCETYPE),
@@ -309,30 +313,45 @@ class WebDavClient(WebDavTransport):
         defaults to `application/octet-stream`. Pass `if_none_match="*"` to require
         creating a new resource without overwriting an existing one.
         """
-        if content_length is not None:
-            if content_length < 0:
-                raise ValueError(
-                    f"content_length must be non-negative, got {content_length}"
-                )
-            if isinstance(data, bytes) and content_length != len(data):
-                raise ValueError(
-                    f"content_length ({content_length}) does not match payload length ({len(data)})"
-                )
-        req_headers = dict(headers) if headers else {}
-        if content_type is not None:
-            set_header(req_headers, HttpHeader.CONTENT_TYPE, content_type)
-        elif not has_header(req_headers, HttpHeader.CONTENT_TYPE):
-            req_headers[HttpHeader.CONTENT_TYPE] = MediaType.OCTET_STREAM
-        if content_length is not None:
-            set_header(req_headers, HttpHeader.CONTENT_LENGTH, str(content_length))
-        apply_precondition_headers(
-            req_headers, etag=etag, if_none_match=if_none_match, if_header=if_header
+        req_headers = prepare_upload_headers(
+            data,
+            content_type=content_type,
+            content_length=content_length,
+            etag=etag,
+            if_none_match=if_none_match,
+            if_header=if_header,
+            headers=headers,
         )
 
         async with self.request(
             HttpMethod.PUT, url, data=data, headers=req_headers
         ) as resp:
             return unquote_etag(resp.headers.get(HttpHeader.ETAG, ""))
+
+    async def add_member(
+        self,
+        url: str,
+        data: bytes | AsyncIterable[bytes],
+        *,
+        content_type: str | None = None,
+        content_length: int | None = None,
+        if_header: str | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> AddMemberResult:
+        """Create a server-named collection member via HTTP POST (RFC 4918 §9.5, RFC 5995).
+
+        Verify `result.location` origin before sending authenticated follow-up requests
+        if calling an untrusted server, since RFC 9110 §10.2.2 allows cross-origin `Location`.
+        """
+        return await add_member_resource(
+            self,
+            url,
+            data,
+            content_type=content_type,
+            content_length=content_length,
+            if_header=if_header,
+            headers=headers,
+        )
 
     async def delete_resource(
         self,

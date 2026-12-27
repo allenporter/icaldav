@@ -51,9 +51,14 @@ from icaldav.webdav.client.exceptions import (
     WebDavUnsupportedReportError,
 )
 from icaldav.webdav.client.lock import LockResult, validate_lock_timeout
-from icaldav.webdav.client.redirects import _prepare_redirect_hop, _resolve_redirect
+from icaldav.webdav.client.redirects import (
+    _prepare_redirect_hop,
+    resolve_http_location,
+)
 from icaldav.webdav.client.transport import DEFAULT_HTTP_TIMEOUT, parse_retry_after
 from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
+from icaldav.webdav.server.router import WebDavRouter
+from icaldav.webdav.store.memory import MemoryWebDavStore
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import (
     MultiStatusErrorEntry,
@@ -1625,11 +1630,11 @@ async def test_transport_cross_origin_redirect_strips_sensitive_headers_and_bloc
 async def test_redirect_helpers_reject_downgrade_userinfo_and_streaming_body() -> None:
     """Redirect validation refuses HTTPS->HTTP downgrade, userinfo, cross-origin 302 body, and streaming body."""
     with pytest.raises(WebDavError, match="downgrade"):
-        _resolve_redirect(
+        resolve_http_location(
             "https://example.com/a", "http://example.com/b", require_https=True
         )
     with pytest.raises(WebDavError, match="userinfo") as exc_info:
-        _resolve_redirect(
+        resolve_http_location(
             "https://example.com/a",
             "https://user:secret@example.com/b",
             require_https=True,
@@ -1892,3 +1897,75 @@ async def test_webdav_client_raises_webdav_error_on_invalid_multistatus_xml(
             await client.sync_collection(url)
         with pytest.raises(WebDavError, match="Invalid Multi-Status response XML"):
             await client.principal_property_search(url, match="doc")
+
+
+async def test_webdav_client_add_member_loopback() -> None:
+    """WebDavClient.add_member round-trips against WebDavRouter with base_path."""
+    router = WebDavRouter(MemoryWebDavStore(), base_path="/dav")
+    sub_app = router.create_app()
+    root_app = web.Application()
+    root_app.add_subapp("/dav", sub_app)
+
+    async with (
+        TestServer(root_app) as server,
+        TestClient(server) as test_client,
+        WebDavClient(session=test_client.session) as client,
+    ):
+        coll_url = str(server.make_url("/dav/docs/"))
+        assert await client.mkcol(coll_url) == 201
+
+        items = await client.propfind(coll_url, depth=0, props=[DavProp.ADD_MEMBER])
+        assert items[0].add_member == "/dav/docs/"
+
+        created = await client.add_member(
+            coll_url, b"hello world", content_type="text/plain; charset=utf-8"
+        )
+        assert created.location.startswith(coll_url)
+        assert created.etag
+        async with client.open_get(created.location) as resp:
+            body = b"".join([chunk async for chunk in resp.stream])
+            assert body == b"hello world"
+            assert resp.etag == created.etag
+
+
+@pytest.mark.parametrize(
+    ("resp_headers", "match"),
+    [
+        ([], "single non-empty Location"),
+        ([("Location", "/c/a"), ("Location", "/c/b")], "single non-empty Location"),
+        ([("Location", "http://user:pw@example.com/item")], "userinfo credentials"),
+    ],
+    ids=["missing-location", "duplicate-location", "userinfo-location"],
+)
+async def test_webdav_client_add_member_rejects_invalid_location(
+    resp_headers: list[tuple[str, str]],
+    match: str,
+) -> None:
+    """WebDavClient.add_member rejects missing, duplicate, or credential-bearing Location."""
+
+    async def handle_post(_request: web.Request) -> web.Response:
+        return web.Response(status=201, headers=resp_headers)
+
+    async with _webdav_client(handle_post, method="POST", path="/c/") as (
+        client,
+        url,
+        _session,
+    ):
+        with pytest.raises(WebDavError, match=match):
+            await client.add_member(url, b"x")
+
+
+async def test_webdav_client_add_member_accepts_omitted_etag() -> None:
+    """WebDavClient.add_member resolves relative Location and returns empty etag when omitted."""
+
+    async def handle_no_etag(_request: web.Request) -> web.Response:
+        return web.Response(status=201, headers={"Location": "/c/item-1"})
+
+    async with _webdav_client(handle_no_etag, method="POST", path="/c/") as (
+        client,
+        url,
+        _session,
+    ):
+        result = await client.add_member(url, b"x")
+        assert result.location.endswith("/c/item-1")
+        assert result.etag == ""

@@ -83,6 +83,7 @@ _DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
 _DAV_LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
 _DAV_SUPPORTEDLOCK_TAG = PropertyTag(DAV, DavProp.SUPPORTEDLOCK)
+_DAV_ADD_MEMBER_TAG = PropertyTag(DAV, DavProp.ADD_MEMBER)
 _DAV_COLLECTION_TAG = PropertyTag(DAV, DavTag.COLLECTION)
 
 _SINGLE_HREF_PROPS = frozenset(
@@ -91,6 +92,7 @@ _SINGLE_HREF_PROPS = frozenset(
         _D(DavProp.PRINCIPAL_URL),
         _D(DavProp.OWNER),
         _D(DavProp.GROUP),
+        _D(DavProp.ADD_MEMBER),
     }
 )
 _HREF_SET_PROPS = frozenset(
@@ -172,6 +174,11 @@ class PropfindItem:
     def supportedlock(self) -> list[LockEntry] | None:
         """Return parsed DAV:supportedlock entries if present in a 200 OK status."""
         return self._first_ok_prop(_DAV_SUPPORTEDLOCK_TAG)
+
+    @property
+    def add_member(self) -> str | None:
+        """Return the DAV:add-member URI if present in a 200 OK status (RFC 5995 §3.2.1)."""
+        return self._first_ok_prop(_DAV_ADD_MEMBER_TAG)
 
     @property
     def resource_path(self) -> ResourcePath:
@@ -348,7 +355,7 @@ def build_resourcetype_element(
     return el(_DAV_RESOURCETYPE, *children)
 
 
-def _build_principal_ref_element(
+def _build_single_href_element(
     name: str,
     val: str | Literal[SpecialPropertyValue.UNAUTHENTICATED],
     *,
@@ -380,8 +387,12 @@ def _build_dav_property(
         return build_resourcetype_element(val, extra_types=extra_resource_types)
     if name == DavProp.GETETAG:
         return el(_D(DavProp.GETETAG), text=format_etag(val))
-    if name in (DavProp.CURRENT_USER_PRINCIPAL, DavProp.PRINCIPAL_URL):
-        return _build_principal_ref_element(name, val, base_path=base_path)
+    if name in (
+        DavProp.CURRENT_USER_PRINCIPAL,
+        DavProp.PRINCIPAL_URL,
+        DavProp.ADD_MEMBER,
+    ):
+        return _build_single_href_element(name, val, base_path=base_path)
     if name == DavProp.SUPPORTED_REPORT_SET:
         return el(
             _D(DavProp.SUPPORTED_REPORT_SET),
