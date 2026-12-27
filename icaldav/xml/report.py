@@ -394,7 +394,11 @@ def _parse_report_resource(resp: RawMultiStatusResponse) -> ReportResource | Non
 
 
 def parse_report_response(xml_bytes: bytes) -> list[ReportResource]:
-    """Parse a 207 Multi-Status XML response from a REPORT request."""
+    """Parse a 207 Multi-Status XML response from a REPORT request.
+
+    Raises:
+        ValueError: If the XML is empty, malformed, unsafe, or non-`DAV:multistatus`.
+    """
     return [
         resource
         for resp in parse_multistatus(xml_bytes).responses
@@ -405,7 +409,11 @@ def parse_report_response(xml_bytes: bytes) -> list[ReportResource]:
 def parse_sync_collection_page(
     xml_bytes: bytes, *, collection_url: str | None = None
 ) -> SyncCollectionPage:
-    """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT."""
+    """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT.
+
+    Raises:
+        ValueError: If the XML is empty, malformed, unsafe, or non-`DAV:multistatus`.
+    """
     page = _parse_webdav_sync_collection_page(xml_bytes, collection_url=collection_url)
     return SyncCollectionPage(
         resources=[

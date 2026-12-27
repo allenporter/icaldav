@@ -1,17 +1,20 @@
 """Unit tests for the shared low-level `<DAV:multistatus>` XML parser."""
 
-from icaldav.webdav.xml.multistatus import RawMultiStatus, parse_multistatus
+import pytest
+
+from icaldav.webdav.xml.multistatus import parse_multistatus
 from icaldav.webdav.xml.namespaces import DAV, qname
 
 
 def test_parse_multistatus_ignores_spoofed_namespaces() -> None:
-    """Spoofed root and structural child elements outside `DAV:` are ignored."""
+    """Spoofed root is rejected; spoofed structural children outside `DAV:` are ignored."""
     spoofed_root = (
         b'<e:multistatus xmlns:e="urn:evil">'
         b"<e:response><e:href>/x</e:href></e:response>"
         b"</e:multistatus>"
     )
-    assert parse_multistatus(spoofed_root) == RawMultiStatus(responses=())
+    with pytest.raises(ValueError, match="Expected root tag"):
+        parse_multistatus(spoofed_root)
 
     mixed = (
         b'<d:multistatus xmlns:d="DAV:" xmlns:e="urn:evil">'
@@ -46,6 +49,25 @@ def test_parse_multistatus_ignores_spoofed_namespaces() -> None:
     assert ps.status_code(default=0) == 200
     assert len(ps.props) == 1
     assert ps.props[0].findtext(qname(DAV, "getetag")) == "ok"
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        (b"", "Empty XML"),
+        (b"   \n  ", "Empty XML"),
+        (b"<d:multistatus", "Invalid XML"),
+        (b'<!DOCTYPE d><d:multistatus xmlns:d="DAV:"/>', "DOCTYPE"),
+        (b'<d:prop xmlns:d="DAV:"/>', "Expected root tag"),
+    ],
+    ids=["empty", "whitespace", "malformed", "doctype", "wrong-root"],
+)
+def test_parse_multistatus_rejects_invalid_envelopes(
+    payload: bytes, match: str
+) -> None:
+    """RFC 4918 §8.2: empty, malformed, DTD-bearing, or wrong-root Multi-Status raises ValueError."""
+    with pytest.raises(ValueError, match=match):
+        parse_multistatus(payload)
 
 
 def test_parse_multistatus_preserves_empty_and_duplicate_statuses_and_strict_hrefs() -> (

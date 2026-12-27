@@ -24,7 +24,7 @@ import aiohttp
 
 from icaldav.client import discovery as _discovery
 from icaldav.client.discovery import CalendarInfo
-from icaldav.client.exceptions import CALDAV_ERROR_CLASSES
+from icaldav.client.exceptions import CALDAV_ERROR_CLASSES, CalDavError
 from icaldav.engine.models import ReportResource
 from icaldav.protocol import (
     CALENDAR_CONTENT_TYPE,
@@ -85,6 +85,14 @@ def _normalize_supported_components(components: Sequence[str]) -> tuple[str, ...
     if not components:
         raise ValueError("supported_components must contain at least one component")
     return tuple(dict.fromkeys(normalize_component_name(raw) for raw in components))
+
+
+def _parse_report_response_or_raise(content: bytes) -> list[ReportResource]:
+    """Parse a REPORT Multi-Status body or raise `CalDavError` on invalid XML."""
+    try:
+        return parse_report_response(content)
+    except ValueError as err:
+        raise CalDavError(f"Invalid Multi-Status response XML: {err}") from err
 
 
 def _build_mkcalendar_props(
@@ -427,7 +435,7 @@ class CalDavClient:
         content, _ = await self.webdav.xml_request(
             HttpMethod.REPORT, url, body, headers={HttpHeader.DEPTH: Depth.ONE}
         )
-        return parse_report_response(content)
+        return _parse_report_response_or_raise(content)
 
     async def calendar_multiget(
         self,
@@ -459,7 +467,7 @@ class CalDavClient:
         for start in range(0, len(hrefs), step):
             body = build_calendar_multiget_xml(hrefs=hrefs[start : start + step])
             content, _ = await self.webdav.xml_request(HttpMethod.REPORT, url, body)
-            results.extend(parse_report_response(content))
+            results.extend(_parse_report_response_or_raise(content))
         return results
 
     async def free_busy_query(

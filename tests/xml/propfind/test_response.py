@@ -99,16 +99,18 @@ def test_billion_laughs_rejected_by_parser() -> None:
         ET.fromstring(BILLION_LAUGHS_XML)
 
 
-def test_parse_multistatus_billion_laughs_returns_empty() -> None:
-    """Verify parse_multistatus_xml gracefully handles a Billion Laughs payload."""
-    items = parse_multistatus_xml(BILLION_LAUGHS_XML)
-    assert items == []
+def test_parse_multistatus_billion_laughs_raises() -> None:
+    """Verify parse_multistatus_xml rejects a Billion Laughs payload with ValueError."""
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        parse_multistatus_xml(BILLION_LAUGHS_XML)
 
 
 def test_parse_multistatus_xml_edge_cases() -> None:
-    """Test parse_multistatus_xml with empty bytes, whitespace, and non-numeric status code."""
-    assert parse_multistatus_xml(b"") == []
-    assert parse_multistatus_xml(b"   \n  ") == []
+    """Test parse_multistatus_xml rejects empty/whitespace payloads and maps non-numeric status to 0."""
+    with pytest.raises(ValueError, match="Empty XML"):
+        parse_multistatus_xml(b"")
+    with pytest.raises(ValueError, match="Empty XML"):
+        parse_multistatus_xml(b"   \n  ")
 
     non_numeric_status_xml = b"""<?xml version="1.0" encoding="utf-8"?>
     <d:multistatus xmlns:d="DAV:">
@@ -1000,10 +1002,8 @@ def test_build_propfind_response_name_only_emits_empty_elements() -> None:
     assert all(len(child) == 0 and child.text is None for child in prop)
 
 
-def test_parse_multistatus_preserves_distinct_namespaces_and_ignores_unqualified() -> (
-    None
-):
-    """Properties sharing a local name across namespaces do not collide, and unqualified tags cannot spoof DAV:."""
+def test_parse_multistatus_preserves_distinct_and_null_namespaces() -> None:
+    """Properties sharing a local name across namespaces (including null) do not collide or spoof DAV:."""
     xml_bytes = (
         b'<?xml version="1.0" encoding="utf-8"?>'
         b'<d:multistatus xmlns:d="DAV:" xmlns:x="urn:custom">'
@@ -1022,6 +1022,7 @@ def test_parse_multistatus_preserves_distinct_namespaces_and_ignores_unqualified
     props = items[0].propstats[0].properties
     assert props[PropertyTag(DAV, DavProp.DISPLAYNAME)] == "Real"
     assert props[PropertyTag("urn:custom", "displayname")] == "Custom"
+    assert props[PropertyTag("", "displayname")] == "Spoof"
     assert props[PropertyTag(DAV, DavProp.RESOURCETYPE)] == [
         PropertyTag("urn:custom", "collection")
     ]

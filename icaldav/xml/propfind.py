@@ -65,7 +65,12 @@ class PropfindItem(WebDavPropfindItem):
 
 
 def parse_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
-    """Parse a WebDAV `<DAV:multistatus>` XML response body into CalDAV `PropfindItem` instances."""
+    """Parse a WebDAV `<DAV:multistatus>` XML response body into CalDAV `PropfindItem` instances.
+
+    Raises:
+        ValueError: If the envelope is empty, malformed, unsafe, or non-`DAV:multistatus`,
+            or if a 200 OK propstat contains malformed `DAV:lockdiscovery` or `DAV:supportedlock`.
+    """
     items = _parse_webdav_multistatus_xml(
         xml_bytes, extra_href_set_props=CALDAV_HREF_SET_PROPS
     )
@@ -204,12 +209,17 @@ def _parse_strict_discovery_propstat(ps: RawPropstat) -> Propstat:
 def parse_discovery_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
     """Strictly parse a `<DAV:multistatus>` response using Clark-notation matching.
 
-    Unlike `parse_multistatus_xml`, this rejects empty, malformed, or wrong-root XML,
-    ignores non-standard-namespace elements, requires exactly one valid `<DAV:status>`
-    per `<DAV:propstat>` (defaulting to 0 rather than 200), and enforces RFC 5397 §3
-    cardinality on `<DAV:current-user-principal>`.
+    Rejects empty, malformed, or wrong-root XML, ignores non-standard-namespace
+    elements, requires exactly one valid `<DAV:status>` per `<DAV:propstat>`
+    (defaulting to 0 rather than 200), and enforces RFC 5397 §3 cardinality on
+    `<DAV:current-user-principal>`.
+
+    Raises:
+        ValueError: If XML is empty, unsafe, malformed, has a non-`DAV:multistatus` root,
+            contains duplicate discovery properties in a `<DAV:prop>`, or has an invalid
+            `<DAV:current-user-principal>` value.
     """
-    ms = parse_multistatus(xml_bytes, strict=True)
+    ms = parse_multistatus(xml_bytes)
     return [
         PropfindItem(
             href=resp.href,

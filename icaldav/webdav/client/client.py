@@ -13,6 +13,7 @@ from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
     AsyncIterator,
+    Callable,
     Mapping,
     Sequence,
 )
@@ -147,12 +148,10 @@ def _format_range_header(byte_range: tuple[int, int | None]) -> str | None:
     return f"bytes={start}-" if end is None else f"bytes={start}-{end - 1}"
 
 
-def _parse_multistatus_or_raise(
-    content: bytes, extra_href_set_props: AbstractSet[str]
-) -> list[PropfindItem]:
-    """Parse a Multi-Status response body or raise `WebDavError` on malformed lock XML."""
+def _parse_multistatus_or_raise[T](parse: Callable[[], T]) -> T:
+    """Run a Multi-Status XML parser, raising `WebDavError` on invalid XML."""
     try:
-        return parse_multistatus_xml(content, extra_href_set_props=extra_href_set_props)
+        return parse()
     except ValueError as err:
         raise WebDavError(f"Invalid Multi-Status response XML: {err}") from err
 
@@ -191,7 +190,11 @@ class WebDavClient(WebDavTransport):
         content, _ = await self.xml_request(
             HttpMethod.PROPFIND, url, body, headers={HttpHeader.DEPTH: str(depth)}
         )
-        return _parse_multistatus_or_raise(content, extra_href_set_props)
+        return _parse_multistatus_or_raise(
+            lambda: parse_multistatus_xml(
+                content, extra_href_set_props=extra_href_set_props
+            )
+        )
 
     async def proppatch(
         self,
@@ -212,7 +215,7 @@ class WebDavClient(WebDavTransport):
         content, _ = await self.xml_request(
             HttpMethod.PROPPATCH, url, body, headers=headers
         )
-        return parse_proppatch_response(content)
+        return _parse_multistatus_or_raise(lambda: parse_proppatch_response(content))
 
     async def mkcol(
         self,
@@ -538,7 +541,11 @@ class WebDavClient(WebDavTransport):
         content, _ = await self.xml_request(
             HttpMethod.REPORT, url, body, headers={HttpHeader.DEPTH: Depth.ZERO}
         )
-        return _parse_multistatus_or_raise(content, extra_href_set_props)
+        return _parse_multistatus_or_raise(
+            lambda: parse_multistatus_xml(
+                content, extra_href_set_props=extra_href_set_props
+            )
+        )
 
     async def _sync_collection_page(
         self,
@@ -558,7 +565,9 @@ class WebDavClient(WebDavTransport):
             body,
             headers={HttpHeader.DEPTH: Depth.ZERO},
         )
-        return parse_sync_collection_page(content, collection_url=final_url)
+        return _parse_multistatus_or_raise(
+            lambda: parse_sync_collection_page(content, collection_url=final_url)
+        )
 
     async def sync_collection(
         self,

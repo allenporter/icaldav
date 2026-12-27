@@ -5,7 +5,11 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from icaldav.engine.models import ReportMultiStatus, ReportResource
+from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV
+from icaldav.webdav.xml.sync import (
+    parse_sync_collection_page as parse_webdav_sync_collection_page,
+)
 from icaldav.xml.report import (
     SyncCollectionPage,
     build_report_response,
@@ -41,13 +45,13 @@ def test_build_and_parse_report_response() -> None:
 
 
 def test_parse_report_response_edge_cases() -> None:
-    """Test parse_report_response with empty XML, malformed XML, and non-200 responses."""
-    # Empty bytes
-    assert parse_report_response(b"") == []
-    assert parse_report_response(b"   ") == []
-
-    # Malformed XML
-    assert parse_report_response(b"<invalid xml payload") == []
+    """Test parse_report_response rejects empty/malformed XML and ignores non-200 responses."""
+    with pytest.raises(ValueError, match="Empty XML"):
+        parse_report_response(b"")
+    with pytest.raises(ValueError, match="Empty XML"):
+        parse_report_response(b"   ")
+    with pytest.raises(ValueError, match="Invalid XML"):
+        parse_report_response(b"<invalid xml payload")
 
     # XML with non-200 propstat whose reason phrase contains "200"
     false_200_xml = b"""<?xml version="1.0" encoding="utf-8"?>
@@ -176,16 +180,39 @@ def test_build_report_response_omits_507_when_not_truncated() -> None:
 
 
 def test_parse_sync_collection_page_empty_and_malformed() -> None:
-    """Empty, malformed, or whitespace-token payloads return safe defaults."""
-    expected = SyncCollectionPage(resources=[], sync_token=None, has_more=False)
-    assert parse_sync_collection_page(b"") == expected
-    assert parse_sync_collection_page(b"<broken") == expected
+    """Empty/malformed payloads raise ValueError; whitespace sync-token yields None."""
+    with pytest.raises(ValueError, match="Empty XML"):
+        parse_sync_collection_page(b"")
+    with pytest.raises(ValueError, match="Invalid XML"):
+        parse_sync_collection_page(b"<broken")
 
     whitespace_tok = b"""<?xml version="1.0" encoding="utf-8"?>
     <d:multistatus xmlns:d="DAV:">
         <d:sync-token>   </d:sync-token>
     </d:multistatus>"""
-    assert parse_sync_collection_page(whitespace_tok) == expected
+    assert parse_sync_collection_page(whitespace_tok) == SyncCollectionPage(
+        resources=[], sync_token=None, has_more=False
+    )
+
+
+def test_parse_webdav_sync_collection_page_preserves_null_namespace_props() -> None:
+    """RFC 4918 §4.1: null-namespace dead properties are preserved without spoofing DAV:getetag."""
+    xml_bytes = (
+        b'<d:multistatus xmlns:d="DAV:">'
+        b"<d:response><d:href>/work/a.ics</d:href><d:propstat><d:prop>"
+        b'<d:getetag>"real-etag"</d:getetag>'
+        b'<getetag xmlns="">spoof-etag</getetag>'
+        b'<note xmlns="">  raw  </note>'
+        b"</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        b"</d:multistatus>"
+    )
+    page = parse_webdav_sync_collection_page(xml_bytes, collection_url="/work/")
+    assert len(page.resources) == 1
+    assert page.resources[0].etag == "real-etag"
+    assert page.resources[0].properties == {
+        PropertyTag("", "getetag"): "spoof-etag",
+        PropertyTag("", "note"): "  raw  ",
+    }
 
 
 @pytest.mark.parametrize(
@@ -499,12 +526,13 @@ def test_report_weak_etag_round_trip() -> None:
 
 
 def test_parse_report_response_ignores_spoofed_namespaces() -> None:
-    """Spoofed multistatus root and non-DAV/CalDAV property namespaces are ignored."""
+    """Spoofed multistatus root raises ValueError; non-DAV/CalDAV property namespaces are ignored."""
     spoofed_root = (
         b'<e:multistatus xmlns:e="urn:evil">'
         b"<e:response><e:href>/a.ics</e:href></e:response></e:multistatus>"
     )
-    assert parse_report_response(spoofed_root) == []
+    with pytest.raises(ValueError, match="Expected root tag"):
+        parse_report_response(spoofed_root)
 
     xml_bytes = (
         b'<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:e="urn:evil">'

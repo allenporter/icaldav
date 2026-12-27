@@ -174,6 +174,7 @@ def test_parse_error_multistatus_round_trips_entries() -> None:
     [
         (b"", ()),
         (b"not xml", ()),
+        (b"<d:multistatus", ()),
         (b'<d:prop xmlns:d="DAV:"/>', ()),
         (b'<d:multistatus xmlns:d="DAV:"><d:response/></d:multistatus>', ()),
         (

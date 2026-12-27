@@ -11,6 +11,7 @@ from icaldav.webdav.xml.codec import (
     append_prop_elements,
     append_propstat,
     assert_element_only,
+    assert_empty_element,
     effective_xml_lang,
     parse_clark_tag,
     parse_property_tag,
@@ -76,10 +77,9 @@ def _apply_prop_element(
         if tag in remove_props:
             remove_props.remove(tag)
     elif action_tag == _D(DavTag.REMOVE):
-        if len(prop_elem) > 0 or bool(prop_elem.text):
-            raise ValueError(
-                f"RFC 4918 §14.23: property {tag} inside DAV:remove must be empty"
-            )
+        assert_empty_element(
+            prop_elem, f"RFC 4918 §14.23: property {tag} inside DAV:remove"
+        )
         set_props.pop(tag, None)
         if tag not in remove_props:
             remove_props.append(tag)
@@ -176,17 +176,26 @@ def build_proppatch_response_xml(
 
 
 def parse_proppatch_response(xml_bytes: bytes) -> dict[PropertyTag, int]:
-    """Parse a single-resource <DAV:multistatus> PROPPATCH response into a PropertyTag -> status code mapping."""
+    """Parse a single-resource <DAV:multistatus> PROPPATCH response into a PropertyTag -> status code mapping.
+
+    Raises:
+        ValueError: If the XML is empty, malformed, unsafe, non-`DAV:multistatus`,
+            does not contain exactly one `<DAV:response>`, or does not contain
+            exactly one `<DAV:href>`.
+    """
     multistatus = parse_multistatus(xml_bytes)
-    if len(multistatus.responses) != 1 or not multistatus.responses[0].href:
-        return {}
+    # RFC 4918 §9.2 & §14.24: PROPPATCH targets one resource; propstat responses allow one DAV:href.
+    if len(multistatus.responses) != 1 or len(multistatus.responses[0].hrefs) != 1:
+        raise ValueError(
+            "PROPPATCH Multi-Status response must contain exactly one DAV:response with exactly one DAV:href"
+        )
     result: dict[PropertyTag, int] = {}
     for propstat in multistatus.responses[0].propstats:
         status_code = propstat.status_code(default=0)
         for prop_elem in propstat.props:
             for child in prop_elem:
                 try:
-                    result[parse_clark_tag(child.tag)] = status_code
+                    result[parse_property_tag(child.tag)] = status_code
                 except ValueError:
                     continue
     return result

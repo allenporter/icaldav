@@ -37,6 +37,7 @@ from icaldav.webdav.xml.codec import (
     is_infoset_value,
     parse_clark_tag,
     parse_prop_tag_list,
+    parse_property_tag,
     parse_xml,
     qname_tag,
     serialize_xml,
@@ -267,11 +268,12 @@ def _parse_prop_children(
     status_code: int,
     inherited_lang: str | None,
 ) -> dict[PropertyTag, Any]:
+    """Parse property children (including null-namespace tags) inside `<DAV:prop>`."""
     prop_lang = effective_xml_lang(prop_elem, inherited_lang)
     parsed_props: dict[PropertyTag, Any] = {}
     for prop in prop_elem:
         try:
-            tag = parse_clark_tag(prop.tag)
+            tag = parse_property_tag(prop.tag)
         except ValueError:
             continue
         if prop.tag == _DAV_RESOURCETYPE:
@@ -309,7 +311,12 @@ def parse_multistatus_xml(
     *,
     extra_href_set_props: AbstractSet[str] = frozenset(),
 ) -> list[PropfindItem]:
-    """Parse a WebDAV <DAV:multistatus> XML response body into PropfindItem dataclasses."""
+    """Parse a `<DAV:multistatus>` response body into PropfindItem dataclasses.
+
+    Raises:
+        ValueError: If the envelope is empty, malformed, unsafe, or non-`DAV:multistatus`,
+            or if a 200 OK propstat contains malformed `DAV:lockdiscovery` or `DAV:supportedlock`.
+    """
     href_set_props = (
         _HREF_SET_PROPS | extra_href_set_props
         if extra_href_set_props
