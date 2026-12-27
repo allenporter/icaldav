@@ -80,24 +80,22 @@ async def handle_acl_principal_prop_set(
 ) -> web.Response:
     """Evaluate an RFC 3744 §9.2 `DAV:acl-principal-prop-set` REPORT."""
     del collection_id, resource_id
-    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
+    target_href = canonical_target_href(request)
+    required_privs = [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)]
     try:
         props = parse_acl_principal_prop_set(body_bytes)
     except ValueError as err:
+        await check_privileges(request, ctx, required_privs)
         return web.Response(status=400, text=str(err))
 
-    target_href = canonical_target_href(request)
     query = AclPrincipalPropSetQuery(
         href=target_href, props=props, user_id=current_user(request)
     )
     owner_href = await resolve_owner_href(ctx)
     # Share one store read tx (store -> principal_store) across privilege check and evaluation.
     async with ctx.store.transaction(write=False):
-        await check_privileges(
-            request,
-            ctx,
-            [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)],
-        )
+        await check_privileges(request, ctx, required_privs)
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
@@ -131,13 +129,13 @@ async def handle_principal_match(
 ) -> web.Response:
     """Evaluate an RFC 3744 §9.3 `DAV:principal-match` REPORT."""
     del collection_id, resource_id
-    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
+    target_href = canonical_target_href(request)
     try:
         spec = parse_principal_match(body_bytes)
     except ValueError as err:
+        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
-    target_href = canonical_target_href(request)
     query = PrincipalMatchQuery(
         href=target_href,
         self_match=spec.self_match,
@@ -148,6 +146,7 @@ async def handle_principal_match(
     owner_href = await resolve_owner_href(ctx)
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
@@ -231,13 +230,13 @@ async def handle_principal_property_search(
 ) -> web.Response:
     """Evaluate an RFC 3744 §9.4 `DAV:principal-property-search` REPORT."""
     del collection_id, resource_id
-    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
+    target_href = canonical_target_href(request)
     try:
         parsed = parse_principal_property_search(body_bytes)
     except ValueError as err:
+        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
-    target_href = canonical_target_href(request)
     query = PrincipalSearchQuery(
         criteria=parsed.criteria,
         props=parsed.props,
@@ -248,6 +247,7 @@ async def handle_principal_property_search(
     owner_href = await resolve_owner_href(ctx)
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
@@ -288,15 +288,16 @@ async def handle_principal_search_property_set(
     body_bytes: bytes,
 ) -> web.Response:
     """Evaluate an RFC 3744 §9.5 `DAV:principal-search-property-set` REPORT."""
-    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
+    target_href = canonical_target_href(request)
     try:
         parse_principal_search_property_set(body_bytes)
     except ValueError as err:
+        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
-    target_href = canonical_target_href(request)
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )

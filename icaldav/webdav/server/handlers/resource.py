@@ -9,13 +9,6 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from icaldav.webdav.engine.range import (
-    RangeNotSatisfiableError,
-    evaluate_if_range,
-    format_content_range,
-    format_unsatisfiable_content_range,
-    parse_byte_range,
-)
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -31,6 +24,7 @@ from icaldav.webdav.server.access import (
     check_resource_write_or_bind,
     collection_href,
     current_user,
+    reject_unexpected_body,
 )
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.copymove_ops import (
@@ -46,8 +40,6 @@ from icaldav.webdav.server.http import (
     get_request_target,
     if_none_match_matches,
     parse_destination_and_overwrite,
-    read_xml_request_body,
-    reject_non_identity_content_encoding,
     xml_response,
 )
 from icaldav.webdav.server.locks import (
@@ -64,6 +56,9 @@ from icaldav.webdav.server.streams import (
     StagedUpload,
     bounded_upload_stream,
     maybe_aclose,
+    read_xml_request_body,
+    reject_non_identity_content_encoding,
+    resolve_byte_range,
 )
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -81,7 +76,6 @@ _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 _WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
-_NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
 _NO_STORE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-store"}
 _DEFAULT_PUT_CONTENT_TYPE = MediaType.OCTET_STREAM
 
@@ -110,39 +104,6 @@ def _resolve_put_content_type(request: web.Request) -> str:
         return normalize_content_type(raw)
     except ValueError as err:
         raise DavHttpError(400, f"Bad Request: {err}") from err
-
-
-def _resolve_byte_range(
-    request: web.Request,
-    meta: ResourceMeta,
-    headers: dict[str, str],
-) -> tuple[int, int, int, int]:
-    """Return `(status, first, last, content_length)` for a `GET` request."""
-    total = meta.content_length
-    if request.method == HttpMethod.HEAD:
-        return 200, 0, total - 1, total
-    range_hdr = request.headers.get(HttpHeader.RANGE)
-    if range_hdr is None or not evaluate_if_range(
-        request.headers.get(HttpHeader.IF_RANGE), meta.etag, meta.last_modified
-    ):
-        return 200, 0, total - 1, total
-    try:
-        parsed = parse_byte_range(range_hdr, total)
-    except RangeNotSatisfiableError as err:
-        err_headers = {
-            k: v
-            for k, v in headers.items()
-            if k.lower() != HttpHeader.CONTENT_TYPE.lower()
-        }
-        err_headers[HttpHeader.CONTENT_RANGE] = format_unsatisfiable_content_range(
-            total
-        )
-        raise DavHttpError(416, "Range Not Satisfiable", headers=err_headers) from err
-    if parsed is None:
-        return 200, 0, total - 1, total
-    first, last = parsed
-    headers[HttpHeader.CONTENT_RANGE] = format_content_range(first, last, total)
-    return 206, first, last, last - first + 1
 
 
 def _resolve_upload_length(
@@ -214,7 +175,7 @@ class ResourceHandler:
             }
             return web.Response(status=304, headers=not_modified_headers)
 
-        status, first, last, length = _resolve_byte_range(request, meta, headers)
+        status, first, last, length = resolve_byte_range(request, meta, headers)
         resp = web.StreamResponse(status=status, headers=headers)
         resp.content_length = length
         if request.method == HttpMethod.HEAD or length == 0:
@@ -240,10 +201,13 @@ class ResourceHandler:
         existing: ResourceMeta | None,
         content_type: str,
         declared_length: int | None,
+        *,
+        check_acl: bool,
     ) -> None:
-        await check_resource_write_or_bind(
-            request, self.ctx, path, exists=existing is not None
-        )
+        if check_acl:
+            await check_resource_write_or_bind(
+                request, self.ctx, path, exists=existing is not None
+            )
         if (
             existing is None
             and await self.ctx.store.get_collection_meta(path.collection_path) is None
@@ -297,7 +261,12 @@ class ResourceHandler:
                 async with self.ctx.locked_transaction(write=False):
                     latest = await self.ctx.store.get_resource_meta(path)
                     await self._check_put_access(
-                        request, path, latest, content_type, declared_length
+                        request,
+                        path,
+                        latest,
+                        content_type,
+                        declared_length,
+                        check_acl=True,
                     )
             raise
         finally:
@@ -315,7 +284,7 @@ class ResourceHandler:
         async with self.ctx.locked_transaction(write=True):
             existing = await self.ctx.store.get_resource_meta(path)
             await self._check_put_access(
-                request, path, existing, content_type, declared_length
+                request, path, existing, content_type, declared_length, check_acl=True
             )
             staged_iter = staged.iter_chunks()
             upload_stream = self.ctx.policy.wrap_put_stream(
@@ -360,18 +329,26 @@ class ResourceHandler:
 
     async def handle_put(self, request: web.Request) -> web.Response:
         """Stream a `PUT` upload with mid-stream `max_resource_size` enforcement."""
+        path = get_request_target(request).resource_path
+        initial_existing = await self.ctx.store.get_resource_meta(path)
+        await check_resource_write_or_bind(
+            request, self.ctx, path, exists=initial_existing is not None
+        )
         if HttpHeader.CONTENT_RANGE in request.headers:
             raise DavHttpError(
                 400, "Bad Request: Content-Range is not supported on PUT"
             )
-        path = get_request_target(request).resource_path
         content_type = _resolve_put_content_type(request)
         declared_length = _resolve_upload_length(request)
 
         # Validate access and stage body outside write_lock so slow uploads never stall other writers.
-        initial_existing = await self.ctx.store.get_resource_meta(path)
         await self._check_put_access(
-            request, path, initial_existing, content_type, declared_length
+            request,
+            path,
+            initial_existing,
+            content_type,
+            declared_length,
+            check_acl=False,
         )
         if (
             declared_length is not None
@@ -395,8 +372,11 @@ class ResourceHandler:
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Delete a resource, clearing its sidecar properties, ACL, and locks."""
         path = get_request_target(request).resource_path
+        parent_href = collection_href(path.collection_path)
+        await reject_unexpected_body(
+            request, self.ctx, [(parent_href, _UNBIND_PRIV)], HttpMethod.DELETE
+        )
         async with self.ctx.locked_transaction(write=True):
-            parent_href = collection_href(path.collection_path)
             await check_privileges(request, self.ctx, [(parent_href, _UNBIND_PRIV)])
             parsed_if = await evaluate_if_header(
                 request,
@@ -532,6 +512,17 @@ class ResourceHandler:
         self, request: web.Request, *, is_move: bool
     ) -> web.Response:
         src_path = get_request_target(request).resource_path
+        src_checks = (
+            [(collection_href(src_path.collection_path), _UNBIND_PRIV)]
+            if is_move
+            else [(src_path.canonical, _READ_PRIV)]
+        )
+        await reject_unexpected_body(
+            request,
+            self.ctx,
+            src_checks,
+            HttpMethod.MOVE if is_move else HttpMethod.COPY,
+        )
         dest_segments, overwrite = parse_destination_and_overwrite(
             request, base_path=self.ctx.base_path
         )
@@ -598,17 +589,11 @@ class ResourceHandler:
 
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle `COPY` (RFC 4918 §9.8) for a single resource."""
-        try:
-            return await self._handle_copymove(request, is_move=False)
-        except DavHttpError as err:
-            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-store") from err
+        return await self._handle_copymove(request, is_move=False)
 
     async def handle_move(self, request: web.Request) -> web.Response:
         """Handle `MOVE` (RFC 4918 §9.9) for a single resource."""
-        try:
-            return await self._handle_copymove(request, is_move=True)
-        except DavHttpError as err:
-            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-store") from err
+        return await self._handle_copymove(request, is_move=True)
 
     async def _check_proppatch_state(
         self, request: web.Request, path: ResourcePath
@@ -627,13 +612,10 @@ class ResourceHandler:
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle `PROPPATCH` (RFC 4918 §9.2) on a single resource."""
         path = get_request_target(request).resource_path
-        try:
+        await self._check_proppatch_state(request, path)
+        body_bytes = await read_xml_request_body(request)
+        async with self.ctx.locked_transaction(write=True):
             await self._check_proppatch_state(request, path)
-            body_bytes = await read_xml_request_body(request)
-            async with self.ctx.locked_transaction(write=True):
-                await self._check_proppatch_state(request, path)
-                return await apply_proppatch(
-                    self.ctx, request, body_bytes, path, is_collection=False
-                )
-        except DavHttpError as err:
-            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-cache") from err
+            return await apply_proppatch(
+                self.ctx, request, body_bytes, path, is_collection=False
+            )

@@ -15,6 +15,7 @@ from icaldav.webdav.server.access import (
     check_privileges,
     current_user,
     evaluate_effective_privileges_from_acl,
+    read_xml_body_or_deny,
     resolve_owner_href,
     resolve_principal_tuple,
 )
@@ -24,7 +25,6 @@ from icaldav.webdav.server.http import (
     DavHttpError,
     multistatus_response,
     parse_depth_header,
-    read_xml_request_body,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.protocols import TransactionalStore
@@ -81,18 +81,14 @@ class PropfindHandler:
     ) -> web.Response:
         propfind_req = request.get(REQUEST_PROPFIND_KEY)
         if propfind_req is None:
-            body_bytes = await read_xml_request_body(request)
+            body_bytes = await read_xml_body_or_deny(
+                request, self.ctx, [(href, _READ_PRIV)]
+            )
             try:
                 propfind_req = parse_propfind_request(body_bytes)
             except ValueError as err:
+                await check_privileges(request, self.ctx, [(href, _READ_PRIV)])
                 return web.Response(status=400, text=str(err))
-        if default_depth is None:
-            # RFC 4918 §10.2: ignore Depth on resources without internal members.
-            depth_str: Depth | None = None
-            depth = 0
-        else:
-            depth_str = parse_depth_header(request, default=default_depth)
-            depth = 0 if depth_str == Depth.ZERO else 1
         required_privs = required_privileges_for_propfind(
             propfind_req, self.ctx.property_specs
         )
@@ -110,6 +106,13 @@ class PropfindHandler:
             await check_privileges(
                 request, self.ctx, [(href, priv) for priv in required_privs]
             )
+            if default_depth is None:
+                # RFC 4918 §10.2: ignore Depth on resources without internal members.
+                depth_str: Depth | None = None
+                depth = 0
+            else:
+                depth_str = parse_depth_header(request, default=default_depth)
+                depth = 0 if depth_str == Depth.ZERO else 1
             # Enforce Depth: infinity rejection after ACL checks to avoid a policy oracle.
             if (
                 depth_str == Depth.INFINITY

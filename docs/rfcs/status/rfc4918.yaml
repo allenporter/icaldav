@@ -76,9 +76,10 @@ sections:
     requirements:
       - id: "REQ-4918-8.1-1"
         summary: "Must enforce auth/ACL precedence before existence checks, reject unexpected bodies with 415, and emit compliant WebDAV HTTP status codes (including 412)."
-        status: "partially_implemented"
+        status: "implemented"
         maturity: "prototype"
-        details: "Auth/conditional ordering and 412/no-3xx-on-create status handling are implemented; lock/collection existence checks currently run before check_privileges (§8.1) and DELETE/COPY/MOVE/UNLOCK ignore unexpected bodies (§8.4)."
+        invariants: ["I-HTTP-001", "I-HTTP-002"]
+        details: "Auth/ACL checks (401/403 <DAV:need-privileges>) run before existence (404), conflict (409), precondition (412), unsupported-body/encoding (415), payload-size (413), malformed request/header (400), method-not-allowed (405 on '/' and '/principals/*' for WebDAV methods with defined privileges; POST/PATCH return 405 without leaking existence, and /.well-known/caldav remains public discovery), and lock (423) errors (including cached 413/415 deferral across anonymous PROPFIND in auth middleware), while preserving RFC 4791 §7.10 404 opacity on free-busy-query; DELETE, COPY, MOVE, and UNLOCK reject unexpected non-empty bodies (fixed-length or chunked) and non-identity Content-Encoding with 415 without mutating state or holding write_lock across body probing (verified by I-HTTP-001 and I-HTTP-002). Remains prototype pending litmus/caldavtester parity."
 
   - id: "8.5"
     covers: ["8.8"]
@@ -88,7 +89,8 @@ sections:
         summary: "Must apply authorization before conditional headers (§8.5) and update cache validators on namespace operations (§8.8)."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "ETag and Last-Modified validator recalculation on mutations are implemented (§8.8); dedicated §8.5/§8.8 spec invariants and litmus/caldavtester parity remain pending."
+        invariants: ["I-HTTP-001"]
+        details: "Authorization checks run before HTTP conditional headers (If-Match, If-None-Match, If) across all WebDAV/CalDAV methods (verified by I-HTTP-001), and ETag/Last-Modified validator recalculation on mutations is implemented (§8.8); dedicated §8.8 compliance invariants, RFC 9110 If-Modified-Since/If-Unmodified-Since resource evaluation, and litmus/caldavtester parity remain pending. Audited CalDAV/conditional.xml: PROPFIND Last-Modified and 304 on If-Modified-Since are Apple extensions, not required by RFC 4918 §8.8/§15.7 or RFC 9110 §13.1.3."
 
   - id: "10.2"
     title: "Depth Header (§10.2)"
@@ -198,8 +200,8 @@ sections:
         summary: "Must delete specified calendar resource or collection."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-DEPTH-002"]
-        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); subsequent PROPFIND on deleted collections returns 404 Not Found."
+        invariants: ["I-DEPTH-002", "I-HTTP-002"]
+        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, unexpected-body 415 rejection per §8.4, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); subsequent PROPFIND on deleted collections returns 404 Not Found."
 
   - id: "9.7"
     covers: ["9.7.1"]
@@ -219,15 +221,15 @@ sections:
         summary: "Must support copying non-collection resources between URI locations."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002"]
-        details: "COPY duplicates calendar object resources across collections with Destination, Overwrite, 409 missing-parent, and lock/If checks; Cache-Control: no-cache/no-store header is currently omitted on responses."
+        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-HTTP-003"]
+        details: "COPY duplicates calendar object resources across collections with Destination, Overwrite, 409 missing-parent, lock/If checks, unexpected-body 415 rejection (§8.4), and Cache-Control: no-store enforced across handled and middleware/error responses (2xx/400/401/403/404/405/409/412/413/415/423; verified by I-HTTP-003). Remains prototype pending litmus/caldavtester parity."
 
       - id: "REQ-4918-9.8-2"
         summary: "Must support copying collections (§9.8.3)."
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-COPYMOVE-004"]
-        details: "Collection COPY is routed on top-level calendar and ordinary collections with Depth 0/infinity (default infinity), Overwrite T/F (no merging, clearing destination members on Depth:0 overwrite), dead property duplication, fresh default ACLs (RFC 3744 §7.4), non-duplication of source locks (RFC 4918 §7.6), descendant read/lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), and Cache-Control: no-store; verified by store, handler, and I-COPYMOVE-004 compliance tests. Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting COPY (§9.8); atomic rollback is used instead of partial completion (SHOULD); unexpected bodies remain tracked under REQ-4918-8.1-1; litmus/caldavtester and CalDavClient parity remain pending before production_grade per docs/rfcs/RUBRIC.md."
+        details: "Collection COPY is routed on top-level calendar and ordinary collections with Depth 0/infinity (default infinity), Overwrite T/F (no merging, clearing destination members on Depth:0 overwrite), dead property duplication, fresh default ACLs (RFC 3744 §7.4), non-duplication of source locks (RFC 4918 §7.6), descendant read/lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store; verified by store, handler, and I-COPYMOVE-004 compliance tests. Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting COPY (§9.8); atomic rollback is used instead of partial completion (SHOULD); litmus/caldavtester and CalDavClient parity remain pending before production_grade per docs/rfcs/RUBRIC.md."
 
   - id: "10.3"
     covers: ["10.6"]
@@ -237,8 +239,8 @@ sections:
         summary: "Must parse and enforce Destination (§10.3) and Overwrite (§10.6) headers on COPY and MOVE requests."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002"]
-        details: "COPY and MOVE validate same-origin Destination URIs, reject self-copy/move or missing parents, and enforce Overwrite: T/F (default T, 412 when F targets an existing resource); Cache-Control: no-cache/no-store on single-resource COPY/MOVE remains pending."
+        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-HTTP-003"]
+        details: "COPY and MOVE validate same-origin Destination URIs, reject self-copy/move or missing parents, enforce Overwrite: T/F (default T, 412 when F targets an existing resource), and emit Cache-Control: no-store across handled and middleware/error responses (verified by I-COPYMOVE-001, I-COPYMOVE-002, and I-HTTP-003). Remains prototype pending litmus/caldavtester parity."
 
   - id: "9.9"
     covers: ["9.9.1", "9.9.3", "9.9.4"]
@@ -248,8 +250,8 @@ sections:
         summary: "Must support moving/renaming non-collection resources between URI locations."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002"]
-        details: "MOVE relocates calendar object resources and dead properties across collections with Destination, Overwrite, 409 missing-parent, and lock/If checks; Cache-Control: no-cache/no-store header is currently omitted on responses."
+        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-HTTP-003"]
+        details: "MOVE relocates calendar object resources and dead properties across collections with Destination, Overwrite, 409 missing-parent, lock/If checks, unexpected-body 415 rejection (§8.4), and Cache-Control: no-store enforced across handled and middleware/error responses (2xx/400/401/403/404/405/409/412/413/415/423; verified by I-HTTP-003). Remains prototype pending litmus/caldavtester parity."
 
   - id: "9.9.2"
     title: "MOVE for Collections (§9.9.2)"
@@ -259,7 +261,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-COPYMOVE-005"]
-        details: "Collection MOVE is routed on top-level calendar and ordinary collections enforcing Depth: infinity, Overwrite T/F (clearing overwritten destination state and recording RFC 6578 tombstones / invalidating prior calendar sync tokens when overwritten by an ordinary collection), dead property and ACL transfer (RFC 3744 §7.3), non-movement of source locks while preserving destination collection locks (RFC 4918 §7.6), descendant lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), and Cache-Control: no-store; verified by store, handler, and I-COPYMOVE-005 compliance tests. Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting MOVE (§9.9); atomic rollback is used instead of partial completion (SHOULD); unexpected bodies remain tracked under REQ-4918-8.1-1; litmus/caldavtester and CalDavClient parity remain pending before production_grade per docs/rfcs/RUBRIC.md."
+        details: "Collection MOVE is routed on top-level calendar and ordinary collections enforcing Depth: infinity, Overwrite T/F (clearing overwritten destination state and recording RFC 6578 tombstones / invalidating prior calendar sync tokens when overwritten by an ordinary collection), dead property and ACL transfer (RFC 3744 §7.3), non-movement of source locks while preserving destination collection locks (RFC 4918 §7.6), descendant lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store; verified by store, handler, and I-COPYMOVE-005 compliance tests. Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting MOVE (§9.9); atomic rollback is used instead of partial completion (SHOULD); litmus/caldavtester and CalDavClient parity remain pending before production_grade per docs/rfcs/RUBRIC.md."
 
   - id: "6.1"
     covers: ["6.2", "6.4", "9.10.5"]
@@ -357,8 +359,8 @@ sections:
         summary: "Must support UNLOCK with coded-URL Lock-Token header (§10.5) and enforce token validity and creator ownership."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-LOCK-002"]
-        details: "UNLOCK parses coded-URL Lock-Token headers, enforces lock ownership and 409 <DAV:lock-token-matches-request-uri>, and returns 204 No Content (I-LOCK-002 passing); unexpected UNLOCK bodies remain tracked under REQ-4918-8.1-1."
+        invariants: ["I-LOCK-002", "I-HTTP-002"]
+        details: "UNLOCK parses coded-URL Lock-Token headers after privilege checks, rejects unexpected non-empty bodies and non-identity Content-Encoding with 415 (§8.4), enforces lock ownership and 409 <DAV:lock-token-matches-request-uri>, and returns 204 No Content with Cache-Control: no-cache (verified by I-LOCK-002 and I-HTTP-002); remains prototype pending litmus/caldavtester parity."
 
   - id: "10.4"
     covers: ["10.4.1", "10.4.3", "10.4.4"]

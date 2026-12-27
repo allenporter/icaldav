@@ -153,6 +153,9 @@ class ReportHandler:
         """Dispatch an already-read REPORT body against `WebDavRouter`'s `RequestTarget`."""
         root_tag = peek_root_tag(body_bytes)
         if not root_tag:
+            await check_privileges(
+                request, self.ctx, [(canonical_target_href(request), _READ_PRIV)]
+            )
             return web.Response(status=400, text="Invalid XML")
 
         target = request.get(REQUEST_TARGET_KEY)
@@ -193,6 +196,9 @@ class ReportHandler:
     ) -> web.Response:
         """Dispatch calendar-query, calendar-multiget, and sync-collection."""
         if root_tag not in _COLLECTION_REPORTS:
+            await check_privileges(
+                request, self.ctx, [(canonical_target_href(request), _READ_PRIV)]
+            )
             return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         if root_tag == CALDAV_CALENDAR_QUERY:
             return await self._handle_calendar_query(
@@ -231,32 +237,33 @@ class ReportHandler:
         body_bytes: bytes,
     ) -> web.Response:
         """Evaluate an RFC 3253 §3.8 DAV:expand-property REPORT on any resource."""
-        # RFC 4918 §10.2: ignore Depth on non-collection leaf targets.
-        depth_str = (
-            Depth.ZERO
-            if resource_id
-            else parse_depth_header(request, default=Depth.ZERO)
-        )
+        target_href = canonical_target_href(request)
         try:
             specs = parse_expand_property(body_bytes)
         except ValueError as err:
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
             return web.Response(status=400, text=str(err))
 
-        target_href = canonical_target_href(request)
         required_privs = required_privileges_for_props([spec.tag for spec in specs])
-        depth = 0 if depth_str == Depth.ZERO else 1
-        query = ExpandPropertyQuery(
-            href=target_href,
-            depth=depth,
-            properties=specs,
-            user_id=current_user(request),
-        )
         owner_href = await resolve_owner_href(self.ctx)
         # Share one store read transaction (ordered before principal_store) so concurrent
         # ACL/membership updates cannot tear snapshots or invert lock order.
         async with self.ctx.store.transaction(write=False):
             await check_privileges(
                 request, self.ctx, [(target_href, priv) for priv in required_privs]
+            )
+            # RFC 4918 §10.2: ignore Depth on non-collection leaf targets.
+            depth_str = (
+                Depth.ZERO
+                if resource_id
+                else parse_depth_header(request, default=Depth.ZERO)
+            )
+            depth = 0 if depth_str == Depth.ZERO else 1
+            query = ExpandPropertyQuery(
+                href=target_href,
+                depth=depth,
+                properties=specs,
+                user_id=current_user(request),
             )
             await evaluate_if_header(
                 request,
@@ -457,15 +464,14 @@ class ReportHandler:
         is_leaf: bool = False,
     ) -> web.Response:
         """Evaluate a calendar-query REPORT against a collection or single calendar object resource."""
-        # RFC 4918 §10.2: ignore Depth on leaf targets and evaluate the target resource itself.
-        effective_depth = Depth.ONE if is_leaf else parse_depth_header(request)
+        target_href = canonical_target_href(request)
         try:
             query = parse_calendar_query(body_bytes)
         except ValueError as err:
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
             return web.Response(status=400, text=str(err))
 
         coll = CollectionPath(path=f"/{collection_id}" if collection_id else "/")
-        target_href = canonical_target_href(request)
         (
             user_id,
             requested_props,
@@ -479,6 +485,8 @@ class ReportHandler:
             await check_privileges(
                 request, self.ctx, [(target_href, priv) for priv in required_privs]
             )
+            # RFC 4918 §10.2: ignore Depth on leaf targets and evaluate the target resource itself.
+            effective_depth = Depth.ONE if is_leaf else parse_depth_header(request)
             await evaluate_if_header(
                 request, webdav_ctx, target_href, authorized_paths=(target_href,)
             )

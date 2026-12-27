@@ -60,6 +60,7 @@ async def _handle_leaf_free_busy(
     request: web.Request,
     collection_id: str,
     resource_id: str,
+    body_bytes: bytes,
 ) -> web.Response:
     """Return 404 for missing/unauthorized leaf resources and 403 when authorized (RFC 4791 §7.10)."""
     res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
@@ -67,6 +68,10 @@ async def _handle_leaf_free_busy(
         return web.Response(status=404, text="Resource not found")
     if not await has_any_privilege(request, ctx, res_path.canonical, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Resource not found")
+    try:
+        parse_free_busy_query(body_bytes)
+    except ValueError as err:
+        return web.Response(status=400, text=str(err))
     await evaluate_if_header(
         request, webdav_ctx, res_path.canonical, authorized_paths=()
     )
@@ -139,8 +144,7 @@ async def _handle_root_or_principal_free_busy(
     ctx: ServerContext,
     webdav_ctx: WebDavContext,
     request: web.Request,
-    query: FreeBusyQuery,
-    depth: Depth,
+    body_bytes: bytes,
 ) -> web.Response:
     """Handle free-busy-query on root `/`, `/principals/`, and principal resources."""
     target_href = canonical_target_href(request)
@@ -152,6 +156,11 @@ async def _handle_root_or_principal_free_busy(
         return web.Response(status=404, text="Collection not found")
     if not await has_any_privilege(request, ctx, target_href, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Collection not found")
+    depth = parse_depth_header(request)
+    try:
+        query = parse_free_busy_query(body_bytes)
+    except ValueError as err:
+        return web.Response(status=400, text=str(err))
     await evaluate_if_header(request, webdav_ctx, target_href, authorized_paths=())
     if is_principal:
         return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
@@ -170,22 +179,15 @@ async def handle_free_busy_query(
     body_bytes: bytes,
 ) -> web.Response:
     """Evaluate a CALDAV:free-busy-query REPORT (RFC 4791 §7.10)."""
-    try:
-        query = parse_free_busy_query(body_bytes)
-    except ValueError as err:
-        return web.Response(status=400, text=str(err))
-
     if resource_id:
         # RFC 4918 §10.2: ignore Depth on non-collection leaf targets.
         return await _handle_leaf_free_busy(
-            ctx, webdav_ctx, request, collection_id, resource_id
+            ctx, webdav_ctx, request, collection_id, resource_id, body_bytes
         )
-
-    depth = parse_depth_header(request)
 
     if not collection_id:
         return await _handle_root_or_principal_free_busy(
-            ctx, webdav_ctx, request, query, depth
+            ctx, webdav_ctx, request, body_bytes
         )
 
     coll = CollectionPath(path=f"/{collection_id}")
@@ -198,6 +200,11 @@ async def handle_free_busy_query(
     target_href = collection_href(coll)
     if not await has_any_privilege(request, ctx, target_href, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Collection not found")
+    depth = parse_depth_header(request)
+    try:
+        query = parse_free_busy_query(body_bytes)
+    except ValueError as err:
+        return web.Response(status=400, text=str(err))
     await evaluate_if_header(request, webdav_ctx, target_href, authorized_paths=())
 
     return await _evaluate_free_busy_response(

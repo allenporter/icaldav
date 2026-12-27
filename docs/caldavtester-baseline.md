@@ -57,7 +57,7 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/propfind.xml` | 14 | 12 | 0 | 1 | `Depth: infinity` handling, `getcontentlength` on collections, missing `/calendars/__uids__/`. |
 | `CalDAV/errors.xml` | 31 | 15 | 0 | 29 | Validation error bodies, `calendar-data`, and `valid-filter` cases. |
 | `CalDAV/put.xml` | 12 | 25 | 0 | 7 | Missing `pycalendar`, `getcontenttype` format, strict iCalendar rejection. |
-| `CalDAV/conditional.xml` | 1 | 2 | 0 | 0 | Missing `Last-Modified` header on `PROPFIND`; `If-Modified-Since` / `If-Unmodified-Since` not implemented. |
+| `CalDAV/conditional.xml` | 1 | 2 | 0 | 0 | Expects `Last-Modified` / `304` on `PROPFIND` (Apple extension; not required by RFC 4918 §8.8/§15.7 or RFC 9110 §13.1.3). |
 | `CalDAV/current-user-principal.xml` | 1 | 2 | 0 | 1 | `/principals/` collection handling and unauthenticated discovery. |
 | `CalDAV/encodedURIs.xml` | 7 | 13 | 0 | 1 | Raw-space `Destination` / `Location`, cascading `MOVE`, omitted `Depth`, and home-collection `calendar-multiget` policy. |
 | `CalDAV/nonascii.xml` | 2 | 10 | 0 | 4 | Non-UTF-8 and UTF-8 fixture handling (raw bytes preserved). |
@@ -75,7 +75,7 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 ### 1. Real Protocol Bugs & Spec Gaps in `CalDavRouter`
 
 - **Trailing slash on well-known route (`well-known.xml`)**: `GET` and `PROPFIND` on `/.well-known/caldav/` return `405` instead of `301`, because `CalDavRouter` only registers `/.well-known/caldav` without a trailing slash.
-- **Missing `Last-Modified` on `PROPFIND`/`PUT` and conditional date headers (`conditional.xml`)**: `GET`/`HEAD` emit `Last-Modified`, but `PROPFIND` (used by `conditional.xml` test 1) and `PUT` omit it, and `If-Modified-Since` / `If-Unmodified-Since` are not implemented.
+- **`PROPFIND` `Last-Modified` / `304` (`conditional.xml`)**: `CalDAV/conditional.xml` sends `PROPFIND` expecting a `Last-Modified` header and then `PROPFIND` with `If-Modified-Since` expecting `304 Not Modified`. Neither RFC 4918 §8.8/§9.1/§15.7 nor RFC 9110 §13.1.3 requires `Last-Modified` or `304` on `PROPFIND` (that is an Apple CalendarServer extension; RFC 9110 §13.1.3 restricts `If-Modified-Since` to `GET`/`HEAD`, and `PUT` is not required to return `Last-Modified`). `GET`/`HEAD` already emit `Last-Modified` matching `DAV:getlastmodified` and update it on representation change; evaluating RFC 9110 `If-Modified-Since` / `If-Unmodified-Since` on resource requests remains deferred follow-up work (RFC 4918 §12.1 only mandates `412` if evaluated).
 - **`VFREEBUSY` PUT rejected (`reports.xml`)**: Start item #15 (`PUT /calendars/users/user01/calendar/15.ics`) fails with `403 <C:supported-calendar-component/>`, preventing all 115 tests in `reports.xml` from running.
 - **`getcontentlength` on collections (`propfind.xml`)**: Returned as missing (`404` propstat) relative to `CalDAVTester`'s expectations on `/calendars/users/user01/` and `/calendars/users/user01/calendar/`.
 - **Validation & precondition errors (`errors.xml`, `put.xml`, `vtodos.xml`, `proppatch.xml`, `copymove.xml`)**:

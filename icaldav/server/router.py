@@ -59,14 +59,6 @@ def _normalize_owner_href(owner_href: str | None) -> str | None:
     return f"/{stripped}/"
 
 
-_INVALID_COLLECTION_CACHE_CONTROL: dict[str, str] = {
-    HttpMethod.MKCOL: "no-store",
-    HttpMethod.MKCALENDAR: "no-cache",
-    HttpMethod.COPY: "no-store",
-    HttpMethod.MOVE: "no-store",
-}
-
-
 def _check_destination_segments(request: web.Request, base_path: str) -> None:
     if request.method not in (HttpMethod.COPY, HttpMethod.MOVE):
         return
@@ -83,11 +75,7 @@ def _check_destination_segments(request: web.Request, base_path: str) -> None:
         else dest_segments[:-1]
     )
     if not all(is_valid_collection_segment(seg) for seg in dest_coll_segments):
-        raise DavHttpError(
-            400,
-            "Bad Request: Invalid destination collection path",
-            headers={HttpHeader.CACHE_CONTROL: "no-store"},
-        )
+        raise DavHttpError(400, "Bad Request: Invalid destination collection path")
 
 
 def _validate_request_collection_segments(
@@ -104,11 +92,7 @@ def _validate_request_collection_segments(
         else segments[:-1]
     )
     if not all(is_valid_collection_segment(seg) for seg in coll_segments):
-        cache_control = _INVALID_COLLECTION_CACHE_CONTROL.get(request.method)
-        headers: dict[str, str] | None = (
-            {HttpHeader.CACHE_CONTROL: cache_control} if cache_control else None
-        )
-        raise DavHttpError(400, "Bad Request: Invalid collection path", headers=headers)
+        raise DavHttpError(400, "Bad Request: Invalid collection path")
     _check_destination_segments(request, base_path)
 
 
@@ -127,10 +111,9 @@ async def _handle_well_known_middleware_request(
                 request, list(segments), is_calendar=False
             )
         except DavHttpError as err:
-            updated = err.with_header(HttpHeader.CACHE_CONTROL, "no-store")
             if err.status == 405:
-                updated = updated.with_header(HttpHeader.ALLOW, _ALLOW_WELL_KNOWN)
-            raise updated from err
+                raise err.with_header(HttpHeader.ALLOW, _ALLOW_WELL_KNOWN) from err
+            raise
     if segments == (".well-known", "caldav") and request.method in (
         HttpMethod.GET,
         HttpMethod.HEAD,

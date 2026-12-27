@@ -30,7 +30,6 @@ from icaldav.webdav.server.http import (
     DavHttpError,
     RequestTarget,
     dav_error_response,
-    read_xml_request_body,
     resolve_same_origin_path,
 )
 from icaldav.webdav.server.locks import (
@@ -38,6 +37,7 @@ from icaldav.webdav.server.locks import (
     enforce_write_locks,
     evaluate_if_header,
 )
+from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.protocols import AclStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.acl import parse_acl_request

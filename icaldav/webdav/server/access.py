@@ -12,12 +12,17 @@ from icaldav.webdav.engine.acl import (
     evaluate_privileges,
 )
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
-from icaldav.webdav.protocol import DAV, DavPrivilege, MediaType
+from icaldav.webdav.protocol import DAV, DavPrivilege, HttpMethod, MediaType
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
     get_request_segments,
+)
+from icaldav.webdav.server.streams import (
+    has_non_identity_content_encoding,
+    has_request_body,
+    read_xml_request_body,
 )
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.error import build_need_privileges_xml
@@ -230,3 +235,35 @@ async def check_resource_write_or_bind(
                 request, ctx, [(collection_href(path.collection_path), bind_priv)]
             )
         raise
+
+
+async def read_xml_body_or_deny(
+    request: web.Request,
+    ctx: WebDavContext,
+    checks: Sequence[tuple[str, PropertyTag]],
+) -> bytes:
+    """Read an XML body, enforcing `checks` before surfacing `413`/`415` errors (RFC 4918 §8.1)."""
+    try:
+        return await read_xml_request_body(request)
+    except (DavHttpError, web.HTTPRequestEntityTooLarge):
+        await check_privileges(request, ctx, checks)
+        raise
+
+
+async def reject_unexpected_body(
+    request: web.Request,
+    ctx: WebDavContext,
+    checks: Sequence[tuple[str, PropertyTag]],
+    method: HttpMethod,
+) -> None:
+    """Enforce `checks` before and after probing for an unexpected body (RFC 4918 §8.1, §8.4)."""
+    await check_privileges(request, ctx, checks)
+    has_body = has_non_identity_content_encoding(request) or await has_request_body(
+        request
+    )
+    if has_body:
+        async with ctx.locked_transaction(write=False):
+            await check_privileges(request, ctx, checks)
+            raise DavHttpError(
+                415, f"Unsupported Media Type: {method} body not supported"
+            )

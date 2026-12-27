@@ -173,13 +173,14 @@ async def handle_calendar_multiget(
     is_leaf: bool,
 ) -> web.Response:
     """Resolve specific resource hrefs for a collection or leaf `calendar-multiget` REPORT."""
+    target_href = canonical_target_href(request)
     parser = parse_leaf_calendar_multiget if is_leaf else parse_calendar_multiget
     try:
         query = parser(body_bytes, max_hrefs=ctx.max_multiget_hrefs)
     except ValueError as err:
+        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
-    target_href = canonical_target_href(request)
     prop_mode_ms = None
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])

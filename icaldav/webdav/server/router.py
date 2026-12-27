@@ -9,9 +9,15 @@ from typing import Protocol, runtime_checkable
 
 from aiohttp import web
 
-from icaldav.webdav.engine.paths import normalize_base_path
+from icaldav.webdav.engine.paths import normalize_base_path, strip_base_path_segments
 from icaldav.webdav.engine.property_specs import merge_property_specs
-from icaldav.webdav.protocol import DAV, DavPrivilege, HttpHeader, HttpMethod
+from icaldav.webdav.protocol import (
+    DAV,
+    DavPrivilege,
+    HttpHeader,
+    HttpMethod,
+    decode_wire_path_segments,
+)
 from icaldav.webdav.server.access import check_privileges
 from icaldav.webdav.server.auth import (
     HttpAuthConfig,
@@ -78,6 +84,17 @@ _ALLOW_PRINCIPAL = ", ".join(
 )
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
+_WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
+_UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
+_METHOD_NOT_ALLOWED_PRIV: dict[str, PropertyTag] = {
+    HttpMethod.GET: _READ_PRIV,
+    HttpMethod.HEAD: _READ_PRIV,
+    HttpMethod.COPY: _READ_PRIV,
+    HttpMethod.PUT: _WRITE_CONTENT_PRIV,
+    HttpMethod.PROPPATCH: _WRITE_PROPS_PRIV,
+    HttpMethod.DELETE: _UNBIND_PRIV,
+    HttpMethod.MOVE: _UNBIND_PRIV,
+}
 
 
 @runtime_checkable
@@ -300,6 +317,10 @@ class WebDavRouter:
         }.get(request.method)
         if handler is not None:
             return await handler(request)
+        if (priv := _METHOD_NOT_ALLOWED_PRIV.get(request.method)) is not None:
+            await check_privileges(
+                request, self.ctx, [(f"/{'/'.join(segments)}/", priv)]
+            )
         return web.Response(
             status=405,
             text="Method Not Allowed",
@@ -387,11 +408,38 @@ class WebDavRouter:
         }.get(request.method)
         if handler is not None:
             return await handler(request)
+        if (priv := _METHOD_NOT_ALLOWED_PRIV.get(request.method)) is not None:
+            await check_privileges(request, self.ctx, [("/", priv)])
         return web.Response(
             status=405,
             text="Method Not Allowed",
             headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL)},
         )
+
+    async def _handle_method_not_allowed(
+        self,
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        # Run ACL checks on /principals/* 405s without inflating aiohttp's Allow header.
+        if self.ctx.principal_store is not None:
+            decoded = decode_wire_path_segments(request.raw_path)
+            stripped = (
+                strip_base_path_segments(decoded, self.ctx.base_path)
+                if decoded is not None
+                else None
+            )
+            if stripped and stripped[0] == "principals":
+                if (priv := _METHOD_NOT_ALLOWED_PRIV.get(request.method)) is not None:
+                    await check_privileges(
+                        request, self.ctx, [(f"/{'/'.join(stripped)}/", priv)]
+                    )
+                return web.Response(
+                    status=405,
+                    text="Method Not Allowed",
+                    headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL)},
+                )
+        return await handler(request)
 
     def _register_principal_routes(self, app: web.Application) -> None:
         for p_path in ("/principals", "/principals/{tail:.*}"):
@@ -449,6 +497,7 @@ class WebDavRouter:
             create_path_validation_middleware(
                 base_path=self.ctx.base_path,
                 options_handler=self._handle_options,
+                method_not_allowed_handler=self._handle_method_not_allowed,
             )
         )
         app = web.Application(

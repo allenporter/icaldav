@@ -137,7 +137,7 @@ async def _make_bridge(
         auth=ANON_AUTH,
         owner_href=owner_href,
     )
-    app.middlewares.append(_user_middleware)
+    app.middlewares.insert(0, _user_middleware)
     return CalDavWireBridge(app=app), store, principal_store
 
 

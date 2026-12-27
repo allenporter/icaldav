@@ -32,8 +32,8 @@ from icaldav.webdav.server.access import USER_REQUEST_KEY, current_user
 from icaldav.webdav.server.http import (
     REQUEST_PROPFIND_KEY,
     DavHttpError,
-    read_xml_request_body,
 )
+from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.propfind import parse_propfind_request
 
@@ -217,7 +217,11 @@ async def _requires_auth_for_anonymous_propfind(request: web.Request) -> bool:
     """Return True when an unauthenticated PROPFIND retrieves DAV:current-user-principal."""
     if request.method != HttpMethod.PROPFIND:
         return False
-    body_bytes = await read_xml_request_body(request)
+    try:
+        body_bytes = await read_xml_request_body(request)
+    except (DavHttpError, web.HTTPRequestEntityTooLarge):
+        # Defer 413/415 to PropfindHandler so ACL checks run first (RFC 4918 §8.1).
+        return False
     try:
         propfind_req = parse_propfind_request(body_bytes)
     except ValueError:

@@ -29,6 +29,7 @@ from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
     current_user,
+    read_xml_body_or_deny,
     resolve_effective_privileges,
     resolve_owner_href,
     resolve_principal_tuple,
@@ -41,7 +42,6 @@ from icaldav.webdav.server.http import (
     dav_error_response,
     multistatus_response,
     parse_depth_header,
-    read_xml_request_body,
     xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
@@ -98,11 +98,16 @@ class ReportHandler:
 
     async def handle_report(self, request: web.Request) -> web.Response:
         """Dispatch `REPORT` to registered extensions, `sync-collection`, or principal reports."""
-        body_bytes = await read_xml_request_body(request)
+        target_href = canonical_target_href(request)
+        body_bytes = await read_xml_body_or_deny(
+            request, self.ctx, [(target_href, _READ_PRIV)]
+        )
         if not body_bytes:
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
             return web.Response(status=400, text="REPORT requires XML body")
         root_tag = peek_root_tag(body_bytes)
         if not root_tag:
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
             return web.Response(status=400, text="Invalid XML")
         tx = (
             self.ctx.store.transaction(write=False)
@@ -116,6 +121,7 @@ class ReportHandler:
         if (builtin := self._builtin_handlers.get(root_tag)) is not None:
             async with tx:
                 return await builtin(request, body_bytes)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
 
     def _parse_sync_query(
@@ -236,18 +242,18 @@ class ReportHandler:
     async def _handle_acl_principal_prop_set(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
-        self._require_principal_store()
-        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
-        try:
-            props = parse_acl_principal_prop_set(body_bytes)
-        except ValueError as err:
-            return web.Response(status=400, text=str(err))
         target_href = canonical_target_href(request)
         await check_privileges(
             request,
             self.ctx,
             [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)],
         )
+        self._require_principal_store()
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
+        try:
+            props = parse_acl_principal_prop_set(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )
@@ -265,14 +271,14 @@ class ReportHandler:
     async def _handle_principal_match(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
+        target_href = canonical_target_href(request)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         self._require_principal_store()
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             spec = parse_principal_match(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
-        target_href = canonical_target_href(request)
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )
@@ -296,14 +302,14 @@ class ReportHandler:
     async def _handle_principal_property_search(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
+        target_href = canonical_target_href(request)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         self._require_principal_store()
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             parsed = parse_principal_property_search(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
-        target_href = canonical_target_href(request)
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         if (
             parsed.apply_to_principal_collection_set
             and self.ctx.principal_store is not None
@@ -332,14 +338,14 @@ class ReportHandler:
     async def _handle_principal_search_property_set(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
+        target_href = canonical_target_href(request)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         self._require_principal_store()
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             parse_principal_search_property_set(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
-        target_href = canonical_target_href(request)
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )

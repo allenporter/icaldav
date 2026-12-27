@@ -123,29 +123,29 @@ class DavHttpError(Exception):
 
 
 def create_error_middleware(*, base_path: str = "") -> Middleware:
-    """Translate `DavHttpError` to HTTP responses and mark `PROPPATCH` responses `no-cache`."""
+    """Translate `DavHttpError` to HTTP responses and prevent caching on non-cacheable methods."""
 
     @web.middleware
     async def _error_middleware(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
+        cache_control = _NON_CACHEABLE_CACHE_CONTROL.get(request.method)
         try:
             response = await handler(request)
         except DavHttpError as err:
             response = err.to_response(base_path=base_path)
         except web.HTTPException as err:
-            # RFC 4918 §9.2: responses to PROPPATCH MUST NOT be cached (e.g. 405/413).
             if (
-                request.method == HttpMethod.PROPPATCH
+                cache_control is not None
                 and HttpHeader.CACHE_CONTROL not in err.headers
             ):
-                err.headers[HttpHeader.CACHE_CONTROL] = "no-cache"
+                err.headers[HttpHeader.CACHE_CONTROL] = cache_control
             raise
         if (
-            request.method == HttpMethod.PROPPATCH
+            cache_control is not None
             and HttpHeader.CACHE_CONTROL not in response.headers
         ):
-            response.headers[HttpHeader.CACHE_CONTROL] = "no-cache"
+            response.headers[HttpHeader.CACHE_CONTROL] = cache_control
         return response
 
     return _error_middleware
@@ -241,35 +241,9 @@ REQUEST_TARGET_KEY: web.RequestKey[RequestTarget] = web.RequestKey(
 REQUEST_SEGMENTS_KEY: web.RequestKey[tuple[str, ...]] = web.RequestKey(
     "webdav_request_segments", tuple
 )
-REQUEST_XML_BODY_KEY: web.RequestKey[bytes] = web.RequestKey(
-    "webdav_request_xml_body", bytes
-)
 REQUEST_PROPFIND_KEY: web.RequestKey[PropfindRequest] = web.RequestKey(
     "webdav_request_propfind", PropfindRequest
 )
-
-
-def reject_non_identity_content_encoding(request: web.Request) -> None:
-    """Reject any non-identity `Content-Encoding` header with `415 Unsupported Media Type`."""
-    for raw in request.headers.getall(HttpHeader.CONTENT_ENCODING, []):
-        for coding in raw.split(","):
-            token = coding.strip().lower()
-            if token and token != "identity":
-                raise DavHttpError(
-                    415,
-                    f"Unsupported Media Type: Content-Encoding {token!r} is not supported",
-                )
-
-
-async def read_xml_request_body(request: web.Request) -> bytes:
-    """Read and cache an XML control request body, rejecting compressed encodings."""
-    cached = request.get(REQUEST_XML_BODY_KEY)
-    if cached is not None:
-        return cached
-    reject_non_identity_content_encoding(request)
-    body = await request.read()
-    request[REQUEST_XML_BODY_KEY] = body
-    return body
 
 
 def get_request_target(request: web.Request) -> RequestTarget:
@@ -288,7 +262,8 @@ def get_request_segments(request: web.Request) -> tuple[str, ...]:
     return tuple(parsed)
 
 
-_INVALID_PATH_CACHE_CONTROL: dict[str, str] = {
+# RFC 4918 §9.2/§9.3/§9.8-§9.11 and RFC 4791 §5.3.1: responses MUST NOT be cached.
+_NON_CACHEABLE_CACHE_CONTROL: dict[str, str] = {
     HttpMethod.MKCOL: "no-store",
     HttpMethod.MKCALENDAR: "no-cache",
     HttpMethod.COPY: "no-store",
@@ -300,7 +275,10 @@ _INVALID_PATH_CACHE_CONTROL: dict[str, str] = {
 
 
 def create_path_validation_middleware(
-    *, base_path: str = "", options_handler: Handler
+    *,
+    base_path: str = "",
+    options_handler: Handler,
+    method_not_allowed_handler: Middleware | None = None,
 ) -> Middleware:
     """Validate, single-decode, and strip `base_path` from `request.raw_path`.
 
@@ -318,11 +296,16 @@ def create_path_validation_middleware(
         if request.method == HttpMethod.OPTIONS and request.raw_path == "*":
             request[REQUEST_SEGMENTS_KEY] = ()
             return await options_handler(request)
-        if isinstance(request.match_info.http_exception, web.HTTPException):
+        exc = request.match_info.http_exception
+        if isinstance(exc, web.HTTPException):
+            if method_not_allowed_handler is not None and isinstance(
+                exc, web.HTTPMethodNotAllowed
+            ):
+                return await method_not_allowed_handler(request, handler)
             return await handler(request)
         segments = decode_wire_path_segments(request.raw_path)
         if segments is None:
-            cache_control = _INVALID_PATH_CACHE_CONTROL.get(request.method)
+            cache_control = _NON_CACHEABLE_CACHE_CONTROL.get(request.method)
             headers: dict[str, str] | None = (
                 {HttpHeader.CACHE_CONTROL: cache_control} if cache_control else None
             )
