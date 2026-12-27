@@ -19,19 +19,17 @@ from icaldav.client.auth import (
     BasicAuth,
     BearerAuth,
     OAuthAuth,
-    auth_from_profile,
-)
-from icaldav.client.auth.oauth import (
     OAuthConfig,
     OAuthToken,
+    auth_from_profile,
     authorize_url,
     discover_oauth_config,
     exchange_code,
     fetch_code_from_callback,
     refresh_token,
 )
-from icaldav.client.auth.oauth.config import validate_oauth_endpoint
 from icaldav.client.exceptions import CalDavAuthError
+from icaldav.webdav.client.auth.oauth.config import validate_oauth_endpoint
 
 
 def test_oauth_config_google() -> None:
