@@ -3,8 +3,8 @@
 Zero `icaldav` and zero `ical` imports. Generates canonical RFC 5545 iCalendar
 strings from semantic component specs and evaluates valid-input `CALDAV:time-range`,
 floating/`DATE` timezone resolution, and `CALDAV:text-match` directly from the
-verbatim RFC truth tables. (Invalid-input precondition/error rejection is tested
-in `test_caldav_query_compliance.py`.)
+verbatim RFC truth tables. (Invalid-input precondition/error rejection is tested in the
+`test_caldav_query*_compliance.py` suites.)
 """
 
 from __future__ import annotations

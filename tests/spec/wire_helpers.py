@@ -9,6 +9,8 @@ from typing import Any
 from .caldav_bridge import (
     CalDavWireBridge,
     StoreBackend,
+    VerbatimMultiStatusEntry,
+    WireResponse,
     parse_http_status_code,
     parse_multistatus_verbatim,
 )
@@ -20,6 +22,22 @@ BACKENDS: tuple[StoreBackend, ...] = ("memory",)
 NS_X = "urn:example:spec"
 DAV_GETETAG = "{DAV:}getetag"
 DAV_SYNC_TOKEN = "{DAV:}sync-token"
+DAV_NEED_PRIVILEGES = "{DAV:}need-privileges"
+CALDAV_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+
+NY_VTIMEZONE_XML = (
+    "BEGIN:VCALENDAR\r\nPRODID:-//Spec//EN\r\nVERSION:2.0\r\n"
+    "BEGIN:VTIMEZONE\r\nTZID:US-Eastern\r\n"
+    "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+    "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\n"
+    "TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\n"
+    "TZNAME:Eastern Standard Time (US &amp; Canada)\r\nEND:STANDARD\r\n"
+    "BEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\n"
+    "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\n"
+    "TZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\n"
+    "TZNAME:Eastern Daylight Time (US &amp; Canada)\r\nEND:DAYLIGHT\r\n"
+    "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+)
 
 _ACL_PROPFIND = (
     b'<?xml version="1.0" encoding="utf-8"?>'
@@ -438,3 +456,95 @@ def parse_current_user_privileges(body: bytes) -> set[str]:
     raise AssertionError(
         "DAV:current-user-privilege-set not found in PROPFIND response"
     )
+
+
+def make_component_ics(
+    comp_name: str, uid: str, summary: str, *, extra_lines: str = ""
+) -> bytes:
+    """Build a minimal valid VEVENT, VTODO, or VJOURNAL iCalendar payload."""
+    dt_lines = (
+        "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        if comp_name == "VEVENT"
+        else ""
+    )
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        f"BEGIN:{comp_name}\r\nUID:{uid}\r\n"
+        f"{dt_lines}{extra_lines}"
+        f"SUMMARY:{summary}\r\n"
+        f"END:{comp_name}\r\nEND:VCALENDAR\r\n"
+    ).encode()
+
+
+def build_multiget_body(hrefs: list[str], *, props: list[str]) -> bytes:
+    """Build a `<C:calendar-multiget>` request body for `hrefs` and `props`."""
+    prop_xml = "".join(props)
+    href_xml = "".join(f"<D:href>{h}</D:href>" for h in hrefs)
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        f"<D:prop>{prop_xml}</D:prop>"
+        f"{href_xml}"
+        "</C:calendar-multiget>"
+    ).encode()
+
+
+def multiget_ok_entry_dict(entry: VerbatimMultiStatusEntry) -> dict[str, object]:
+    """Summarize a multistatus entry's 200 OK properties and non-200 counts."""
+    ok_props: dict[str, str] = {}
+    non_200 = 0
+    for ps in entry.propstats:
+        if parse_http_status_code(ps.status) == 200:
+            for prop in ps.props:
+                assert prop.tag not in ok_props, f"Duplicate {prop.tag} in 200 propstat"
+                ok_props[prop.tag] = prop.text
+        else:
+            non_200 += 1
+    return {
+        "href": entry.href,
+        "ok_props": ok_props,
+        "non_200_propstat_count": non_200,
+        "direct_statuses": list(entry.statuses),
+    }
+
+
+def build_calendar_query_body(filter_xml: str) -> bytes:
+    """Build a `<C:calendar-query>` request body requesting `<D:getetag/>`."""
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:prop><D:getetag/></D:prop>"
+        f"<C:filter>{filter_xml}</C:filter>"
+        "</C:calendar-query>"
+    ).encode()
+
+
+def build_tz_query_body(filter_xml: str, extra_children: str) -> bytes:
+    """Build a `<C:calendar-query>` request body with extra children (e.g. `<C:timezone>`)."""
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" '
+        'xmlns:X="urn:ext">'
+        "<D:prop><D:getetag/></D:prop>"
+        f"<C:filter>{filter_xml}</C:filter>"
+        f"{extra_children}"
+        "</C:calendar-query>"
+    ).encode()
+
+
+def extract_matched_hrefs(body: bytes) -> list[str]:
+    """Extract all `<D:href>` entries from a verbatim 207 multistatus response."""
+    ms = parse_multistatus_verbatim(body)
+    hrefs: list[str] = []
+    for entry in ms.entries:
+        assert entry.href is not None
+        hrefs.append(entry.href)
+    return hrefs
+
+
+def query_matched_response(rep: WireResponse) -> dict[str, object]:
+    """Return `{status, matched_hrefs}` for a `calendar-query` wire response."""
+    return {
+        "status": rep.status,
+        "matched_hrefs": extract_matched_hrefs(rep.body) if rep.status == 207 else [],
+    }
