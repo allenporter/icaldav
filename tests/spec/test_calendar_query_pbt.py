@@ -97,39 +97,110 @@ def _naive_wall_dt(d: date, hour: int, minute: int = 0) -> datetime:
     )
 
 
-def _date_strategy() -> st.SearchStrategy[date]:
-    return st.one_of(
-        st.sampled_from(_DST_SENSITIVE_DATES),
-        st.dates(min_value=date(2026, 7, 10), max_value=date(2026, 7, 20)),
+_BOOL = st.booleans()
+_TZID_ST = st.sampled_from(_TZID_NAMES)
+_NON_UTC_TZID_ST = st.sampled_from(_NON_UTC_TZIDS)
+_DATE_ST: st.SearchStrategy[date] = st.one_of(
+    st.sampled_from(_DST_SENSITIVE_DATES),
+    st.dates(min_value=date(2026, 7, 10), max_value=date(2026, 7, 20)),
+)
+_SAFE_NAIVE_DT_ST: st.SearchStrategy[datetime] = st.builds(
+    _naive_wall_dt,
+    _DATE_ST,
+    st.sampled_from(_HOURS),
+    st.sampled_from((0, 30)),
+)
+_AWARE_UTC_DT_ST: st.SearchStrategy[datetime] = st.builds(
+    lambda dt: dt.replace(tzinfo=UTC), _SAFE_NAIVE_DT_ST
+)
+_DT_SPEC_ST: st.SearchStrategy[DtSpec] = st.one_of(
+    st.builds(lambda dt: DtSpec(dt, "UTC"), _AWARE_UTC_DT_ST),
+    st.builds(lambda dt: DtSpec(dt, None), _SAFE_NAIVE_DT_ST),
+    st.builds(lambda dt, tzid: DtSpec(dt, tzid), _SAFE_NAIVE_DT_ST, _NON_UTC_TZID_ST),
+    st.builds(lambda d: DtSpec(d, None), _DATE_ST),
+)
+
+_TR_OFFSET_H_ST = st.sampled_from(
+    (-48, -25, -24, -23, -2, -1, 0, 1, 2, 23, 24, 25, 46, 48)
+)
+_TR_MODE_ST = st.sampled_from(("closed", "closed", "start_only", "end_only"))
+_TR_SPAN_H_ST = st.sampled_from((1, 2, 6, 12, 24, 48, 72))
+
+_ALARM_REPEAT_ST = st.sampled_from((0, 0, 1, 2, 3))
+_ALARM_REP_DUR_ST = st.sampled_from(
+    (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=6))
+)
+_ALARM_REL_TRIGGER_ST = st.sampled_from(
+    (
+        timedelta(hours=-2),
+        timedelta(minutes=-30),
+        timedelta(0),
+        timedelta(minutes=30),
+        timedelta(hours=2),
     )
+)
+_ALARM_REL_END_ST: st.SearchStrategy[Literal["START", "END"]] = st.sampled_from(
+    ("START", "END")
+)
 
+_REC_FREQ_ST = st.sampled_from(("DAILY", "WEEKLY"))
+_REC_COUNT_ST = st.integers(min_value=2, max_value=4)
+_REC_INTERVAL_ST = st.sampled_from((1, 2))
+_REC_RDATE_DAYS_ST = st.sampled_from((3, 5, 10))
+_REC_OVERRIDE_SHIFT_ST = st.sampled_from(
+    (timedelta(days=-2), timedelta(days=1), timedelta(days=3))
+)
+_REC_IDX_BY_COUNT = {c: st.integers(min_value=0, max_value=c - 1) for c in (2, 3, 4)}
 
-def _safe_naive_dt_strategy() -> st.SearchStrategy[datetime]:
-    return st.builds(
-        _naive_wall_dt,
-        _date_strategy(),
-        st.sampled_from(_HOURS),
-        st.sampled_from((0, 30)),
+_DATE_DUR_ST = st.sampled_from((DurationSpec(days=1), DurationSpec(days=2)))
+_EVENT_DT_DUR_ST = st.sampled_from(
+    (
+        DurationSpec(seconds=1800),
+        DurationSpec(seconds=3 * 3600),
+        DurationSpec(days=1),
+        DurationSpec(seconds=24 * 3600),
     )
+)
+_EVENT_ROW_ST = st.sampled_from(("dtend", "dur_pos", "dur_zero", "none"))
+_EVENT_DATE_DAYS_ST = st.sampled_from((1, 2, 3))
+_SHORT_TD_ST = st.sampled_from(
+    (timedelta(minutes=30), timedelta(hours=2), timedelta(days=1))
+)
 
+_TODO_DT_DUR_ST = st.sampled_from(
+    (
+        DurationSpec(),
+        DurationSpec(seconds=1800),
+        DurationSpec(seconds=3 * 3600),
+        DurationSpec(days=1),
+        DurationSpec(seconds=24 * 3600),
+        DurationSpec(days=1, seconds=7200),
+    )
+)
+_TODO_DATE_DUE_DAYS_ST = st.sampled_from((0, 1, 2))
+_TODO_DT_DUE_TD_ST = st.sampled_from((timedelta(0), timedelta(hours=2)))
+_TODO_ROW_ST = st.sampled_from(
+    (
+        "start_dur",
+        "start_due",
+        "start_only",
+        "due_only",
+        "comp_cre",
+        "comp_only",
+        "cre_only",
+        "empty",
+    )
+)
+_JOURNAL_HAS_START_ST = st.sampled_from((True, True, False))
 
-def _aware_utc_dt_strategy() -> st.SearchStrategy[datetime]:
-    return st.builds(lambda dt: dt.replace(tzinfo=UTC), _safe_naive_dt_strategy())
-
-
-def _dt_spec_strategy(*, allow_date: bool = True) -> st.SearchStrategy[DtSpec]:
-    choices: list[st.SearchStrategy[DtSpec]] = [
-        st.builds(lambda dt: DtSpec(dt, "UTC"), _aware_utc_dt_strategy()),
-        st.builds(lambda dt: DtSpec(dt, None), _safe_naive_dt_strategy()),
-        st.builds(
-            lambda dt, tzid: DtSpec(dt, tzid),
-            _safe_naive_dt_strategy(),
-            st.sampled_from(_NON_UTC_TZIDS),
-        ),
-    ]
-    if allow_date:
-        choices.append(st.builds(lambda d: DtSpec(d, None), _date_strategy()))
-    return st.one_of(*choices)
+_FB_TYPES_ST = st.sampled_from(
+    (None, "FREE", "BUSY", "BUSY-UNAVAILABLE", "BUSY-TENTATIVE")
+)
+_FB_OFFSET_H_ST = st.sampled_from((-12, -2, 0, 2, 12))
+_FB_PERIOD_DUR_ST = st.sampled_from((timedelta(minutes=30), timedelta(hours=2)))
+_FB_ROW_ST = st.sampled_from(("start_end", "periods_only", "empty", "start_only"))
+_FB_DUR_ST = st.sampled_from((None, timedelta(hours=5), timedelta(days=2)))
+_FB_COUNT_BY_MAX = {m: st.integers(min_value=1, max_value=m) for m in (1, 2, 3)}
 
 
 def _dt_has_dst_ambiguity(dt: DtSpec | None, default_tz: tzinfo) -> bool:
@@ -142,27 +213,19 @@ def _dt_has_dst_ambiguity(dt: DtSpec | None, default_tz: tzinfo) -> bool:
     return is_ambiguous_or_nonexistent(dt.value, tz)
 
 
-def _time_range_around(anchor_utc: datetime) -> st.SearchStrategy[TimeRangeSpec]:
+def _draw_time_range_around(draw: st.DrawFn, anchor_utc: datetime) -> TimeRangeSpec:
     """Bias bounds near `anchor_utc` so half-open and DST boundary equalities hit frequently."""
-    offsets_h = st.sampled_from(
-        (-48, -25, -24, -23, -2, -1, 0, 1, 2, 23, 24, 25, 46, 48)
+    mode = draw(_TR_MODE_ST)
+    if mode == "start_only":
+        return TimeRangeSpec(anchor_utc + timedelta(hours=draw(_TR_OFFSET_H_ST)), None)
+    if mode == "end_only":
+        return TimeRangeSpec(None, anchor_utc + timedelta(hours=draw(_TR_OFFSET_H_ST)))
+    a = draw(_TR_OFFSET_H_ST)
+    span = draw(_TR_SPAN_H_ST)
+    return TimeRangeSpec(
+        anchor_utc + timedelta(hours=a),
+        anchor_utc + timedelta(hours=a + span),
     )
-
-    @st.composite
-    def _build(draw: st.DrawFn) -> TimeRangeSpec:
-        mode = draw(st.sampled_from(("closed", "closed", "start_only", "end_only")))
-        if mode == "start_only":
-            return TimeRangeSpec(anchor_utc + timedelta(hours=draw(offsets_h)), None)
-        if mode == "end_only":
-            return TimeRangeSpec(None, anchor_utc + timedelta(hours=draw(offsets_h)))
-        a = draw(offsets_h)
-        span = draw(st.sampled_from((1, 2, 6, 12, 24, 48, 72)))
-        return TimeRangeSpec(
-            anchor_utc + timedelta(hours=a),
-            anchor_utc + timedelta(hours=a + span),
-        )
-
-    return _build()
 
 
 def _to_engine_tr(tr: TimeRangeSpec) -> TimeRange:
@@ -170,82 +233,59 @@ def _to_engine_tr(tr: TimeRangeSpec) -> TimeRange:
     return TimeRange(start=start, end=end)
 
 
-def _alarm_strategy(*, allow_end: bool = True) -> st.SearchStrategy[AlarmSpec]:
-    rel_opts = ("START", "END") if allow_end else ("START",)
-
-    @st.composite
-    def _build(draw: st.DrawFn) -> AlarmSpec:
-        is_abs = draw(st.booleans())
-        repeat = draw(st.sampled_from((0, 0, 1, 2, 3)))
-        rep_dur = (
-            draw(
-                st.sampled_from(
-                    (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=6))
-                )
-            )
-            if repeat > 0
-            else None
-        )
-        if is_abs:
-            return AlarmSpec(
-                trigger_abs=draw(_aware_utc_dt_strategy()),
-                repeat=repeat,
-                repeat_duration=rep_dur,
-            )
-        rel_trigger = draw(
-            st.sampled_from(
-                (
-                    timedelta(hours=-2),
-                    timedelta(minutes=-30),
-                    timedelta(0),
-                    timedelta(minutes=30),
-                    timedelta(hours=2),
-                )
-            )
-        )
+@st.composite
+def _build_alarm(draw: st.DrawFn) -> AlarmSpec:
+    is_abs = draw(_BOOL)
+    repeat = draw(_ALARM_REPEAT_ST)
+    rep_dur = draw(_ALARM_REP_DUR_ST) if repeat > 0 else None
+    if is_abs:
         return AlarmSpec(
-            trigger_rel=rel_trigger,
-            related=draw(st.sampled_from(rel_opts)),
+            trigger_abs=draw(_AWARE_UTC_DT_ST),
             repeat=repeat,
             repeat_duration=rep_dur,
         )
+    return AlarmSpec(
+        trigger_rel=draw(_ALARM_REL_TRIGGER_ST),
+        related=draw(_ALARM_REL_END_ST),
+        repeat=repeat,
+        repeat_duration=rep_dur,
+    )
 
-    return _build()
+
+_ALARM_ST: st.SearchStrategy[AlarmSpec] = _build_alarm()
 
 
-@st.composite
-def _recurrence_strategy(
+def _draw_recurrence(
     draw: st.DrawFn,
     base: DtSpec,
     default_tz: tzinfo,
     *,
     allow_override_tz: bool,
 ) -> RecurrenceSpec | None:
-    if not draw(st.booleans()):
+    if not draw(_BOOL):
         return None
-    freq = draw(st.sampled_from(("DAILY", "WEEKLY")))
-    count = draw(st.integers(min_value=2, max_value=4))
-    interval = draw(st.sampled_from((1, 2)))
+    freq = draw(_REC_FREQ_ST)
+    count = draw(_REC_COUNT_ST)
+    interval = draw(_REC_INTERVAL_ST)
     step_days = 1 if freq == "DAILY" else 7
     rule_starts = [
         base.shift(timedelta(days=i * step_days * interval)) for i in range(count)
     ]
+    idx_st = _REC_IDX_BY_COUNT[count]
     exdates: tuple[DtSpec, ...] = ()
-    if draw(st.booleans()):
-        exdates = (rule_starts[draw(st.integers(min_value=0, max_value=count - 1))],)
+    if draw(_BOOL):
+        exdates = (rule_starts[draw(idx_st)],)
     rdates: tuple[DtSpec, ...] = ()
-    if draw(st.booleans()):
-        rdates = (base.shift(timedelta(days=draw(st.sampled_from((3, 5, 10))))),)
+    if draw(_BOOL):
+        rdates = (base.shift(timedelta(days=draw(_REC_RDATE_DAYS_ST))),)
     override_idx: int | None = None
     override_shift = timedelta(0)
     override_tzid: str | None = None
-    if draw(st.booleans()):
-        override_idx = draw(st.integers(min_value=0, max_value=count - 1))
-        override_shift = draw(
-            st.sampled_from((timedelta(days=-2), timedelta(days=1), timedelta(days=3)))
-        )
-        if allow_override_tz and not base.is_date and draw(st.booleans()):
-            override_tzid = draw(st.sampled_from(_TZID_NAMES))
+    if draw(_BOOL):
+        override_idx = draw(idx_st)
+        override_shift = draw(_REC_OVERRIDE_SHIFT_ST)
+        if allow_override_tz and not base.is_date and draw(_BOOL):
+            override_tzid = draw(_TZID_ST)
     rec = RecurrenceSpec(
         freq=freq,
         count=count,
@@ -263,44 +303,27 @@ def _recurrence_strategy(
 
 
 def _safe_event_duration(draw: st.DrawFn, dtstart: DtSpec) -> DurationSpec:
-    if dtstart.is_date:
-        return draw(st.sampled_from((DurationSpec(days=1), DurationSpec(days=2))))
-    return draw(
-        st.sampled_from(
-            (
-                DurationSpec(seconds=1800),
-                DurationSpec(seconds=3 * 3600),
-                DurationSpec(days=1),
-                DurationSpec(seconds=24 * 3600),
-            )
-        )
-    )
+    return draw(_DATE_DUR_ST if dtstart.is_date else _EVENT_DT_DUR_ST)
 
 
 @st.composite
 def _event_case_strategy(draw: st.DrawFn) -> tuple[EventSpec, TimeRangeSpec, str]:
-    default_tzid = draw(st.sampled_from(_TZID_NAMES))
+    default_tzid = draw(_TZID_ST)
     default_tz = _TZ_LOOKUP[default_tzid]
-    dtstart = draw(_dt_spec_strategy())
-    row = draw(st.sampled_from(("dtend", "dur_pos", "dur_zero", "none")))
+    dtstart = draw(_DT_SPEC_ST)
+    row = draw(_EVENT_ROW_ST)
     dtend: DtSpec | None = None
     duration: DurationSpec | None = None
     if row == "dtend":
         if dtstart.is_date:
-            dtend = dtstart.shift(timedelta(days=draw(st.sampled_from((1, 2, 3)))))
+            dtend = dtstart.shift(timedelta(days=draw(_EVENT_DATE_DAYS_ST)))
         else:
-            dtend = dtstart.shift(
-                draw(
-                    st.sampled_from(
-                        (timedelta(minutes=30), timedelta(hours=2), timedelta(days=1))
-                    )
-                )
-            )
+            dtend = dtstart.shift(draw(_SHORT_TD_ST))
     elif row == "dur_pos":
         duration = _safe_event_duration(draw, dtstart)
     elif row == "dur_zero":
         duration = DurationSpec()
-    rec = draw(_recurrence_strategy(dtstart, default_tz, allow_override_tz=True))
+    rec = _draw_recurrence(draw, dtstart, default_tz, allow_override_tz=True)
     starts = all_instance_starts(dtstart, rec, default_tz, _TZ_LOOKUP)
     if _dt_has_dst_ambiguity(dtend, default_tz) or any(
         _dt_has_dst_ambiguity(s, default_tz) for s in starts
@@ -315,7 +338,7 @@ def _event_case_strategy(draw: st.DrawFn) -> tuple[EventSpec, TimeRangeSpec, str
         recurrence=rec,
     )
     anchor_utc = dtstart.resolve_utc(default_tz, _TZ_LOOKUP)
-    tr = draw(_time_range_around(anchor_utc))
+    tr = _draw_time_range_around(draw, anchor_utc)
     return spec, tr, default_tzid
 
 
@@ -324,35 +347,18 @@ def _draw_dated_todo_fields(
     row: str,
     default_tz: tzinfo,
 ) -> tuple[DtSpec, DurationSpec | None, DtSpec | None, RecurrenceSpec | None]:
-    dtstart = draw(_dt_spec_strategy())
+    dtstart = draw(_DT_SPEC_ST)
     duration: DurationSpec | None = None
     due: DtSpec | None = None
     if row == "start_dur":
-        duration = (
-            draw(st.sampled_from((DurationSpec(days=1), DurationSpec(days=2))))
-            if dtstart.is_date
-            else draw(
-                st.sampled_from(
-                    (
-                        DurationSpec(),
-                        DurationSpec(seconds=1800),
-                        DurationSpec(seconds=3 * 3600),
-                        DurationSpec(days=1),
-                        DurationSpec(seconds=24 * 3600),
-                        DurationSpec(days=1, seconds=7200),
-                    )
-                )
-            )
-        )
+        duration = draw(_DATE_DUR_ST if dtstart.is_date else _TODO_DT_DUR_ST)
     elif row == "start_due":
         due = (
-            dtstart.shift(timedelta(days=draw(st.sampled_from((0, 1, 2)))))
+            dtstart.shift(timedelta(days=draw(_TODO_DATE_DUE_DAYS_ST)))
             if dtstart.is_date
-            else dtstart.shift(
-                draw(st.sampled_from((timedelta(0), timedelta(hours=2))))
-            )
+            else dtstart.shift(draw(_TODO_DT_DUE_TD_ST))
         )
-    rec = draw(_recurrence_strategy(dtstart, default_tz, allow_override_tz=False))
+    rec = _draw_recurrence(draw, dtstart, default_tz, allow_override_tz=False)
     starts = all_instance_starts(dtstart, rec, default_tz, _TZ_LOOKUP)
     if _dt_has_dst_ambiguity(due, default_tz) or any(
         _dt_has_dst_ambiguity(s, default_tz) for s in starts
@@ -365,22 +371,9 @@ def _draw_dated_todo_fields(
 
 @st.composite
 def _todo_case_strategy(draw: st.DrawFn) -> tuple[TodoSpec, TimeRangeSpec, str]:
-    default_tzid = draw(st.sampled_from(_TZID_NAMES))
+    default_tzid = draw(_TZID_ST)
     default_tz = _TZ_LOOKUP[default_tzid]
-    row = draw(
-        st.sampled_from(
-            (
-                "start_dur",
-                "start_due",
-                "start_only",
-                "due_only",
-                "comp_cre",
-                "comp_only",
-                "cre_only",
-                "empty",
-            )
-        )
-    )
+    row = draw(_TODO_ROW_ST)
     dtstart: DtSpec | None = None
     duration: DurationSpec | None = None
     due: DtSpec | None = None
@@ -393,19 +386,19 @@ def _todo_case_strategy(draw: st.DrawFn) -> tuple[TodoSpec, TimeRangeSpec, str]:
         dtstart, duration, due, rec = _draw_dated_todo_fields(draw, row, default_tz)
         anchor_utc = dtstart.resolve_utc(default_tz, _TZ_LOOKUP)
         # RFC 4791 §9.9 rows 1–3 have '*' for COMPLETED/CREATED.
-        if draw(st.booleans()):
-            completed = DtSpec(draw(_aware_utc_dt_strategy()), "UTC")
-        if draw(st.booleans()):
-            created = DtSpec(draw(_aware_utc_dt_strategy()), "UTC")
+        if draw(_BOOL):
+            completed = DtSpec(draw(_AWARE_UTC_DT_ST), "UTC")
+        if draw(_BOOL):
+            created = DtSpec(draw(_AWARE_UTC_DT_ST), "UTC")
     elif row == "due_only":
-        due = draw(_dt_spec_strategy())
+        due = draw(_DT_SPEC_ST)
         anchor_utc = due.resolve_utc(default_tz, _TZ_LOOKUP)
     elif row in ("comp_cre", "comp_only", "cre_only"):
         if row in ("comp_cre", "comp_only"):
-            completed = DtSpec(draw(_aware_utc_dt_strategy()), "UTC")
+            completed = DtSpec(draw(_AWARE_UTC_DT_ST), "UTC")
             anchor_utc = completed.resolve_utc(default_tz, _TZ_LOOKUP)
         if row in ("comp_cre", "cre_only"):
-            created = DtSpec(draw(_aware_utc_dt_strategy()), "UTC")
+            created = DtSpec(draw(_AWARE_UTC_DT_ST), "UTC")
             anchor_utc = created.resolve_utc(default_tz, _TZ_LOOKUP)
 
     spec = TodoSpec(
@@ -417,18 +410,18 @@ def _todo_case_strategy(draw: st.DrawFn) -> tuple[TodoSpec, TimeRangeSpec, str]:
         created=created,
         recurrence=rec,
     )
-    tr = draw(_time_range_around(anchor_utc))
+    tr = _draw_time_range_around(draw, anchor_utc)
     return spec, tr, default_tzid
 
 
 @st.composite
 def _journal_case_strategy(draw: st.DrawFn) -> tuple[JournalSpec, TimeRangeSpec, str]:
-    default_tzid = draw(st.sampled_from(_TZID_NAMES))
+    default_tzid = draw(_TZID_ST)
     default_tz = _TZ_LOOKUP[default_tzid]
-    has_start = draw(st.sampled_from((True, True, False)))
+    has_start = draw(_JOURNAL_HAS_START_ST)
     if has_start:
-        dtstart = draw(_dt_spec_strategy())
-        rec = draw(_recurrence_strategy(dtstart, default_tz, allow_override_tz=False))
+        dtstart = draw(_DT_SPEC_ST)
+        rec = _draw_recurrence(draw, dtstart, default_tz, allow_override_tz=False)
         starts = all_instance_starts(dtstart, rec, default_tz, _TZ_LOOKUP)
         if any(_dt_has_dst_ambiguity(s, default_tz) for s in starts):
             rec = None
@@ -438,7 +431,7 @@ def _journal_case_strategy(draw: st.DrawFn) -> tuple[JournalSpec, TimeRangeSpec,
         rec = None
         anchor_utc = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
     spec = JournalSpec(uid="jnl-pbt-1", dtstart=dtstart, recurrence=rec)
-    tr = draw(_time_range_around(anchor_utc))
+    tr = _draw_time_range_around(draw, anchor_utc)
     return spec, tr, default_tzid
 
 
@@ -446,22 +439,20 @@ def _draw_freebusy_periods(
     draw: st.DrawFn,
     anchor: datetime,
     *,
-    min_size: int,
     max_size: int,
 ) -> list[FreeBusyPeriodSpec]:
-    fbtypes = (None, "FREE", "BUSY", "BUSY-UNAVAILABLE", "BUSY-TENTATIVE")
-    n_periods = draw(st.integers(min_value=min_size, max_value=max_size))
+    n_periods = draw(_FB_COUNT_BY_MAX[max_size])
     periods: list[FreeBusyPeriodSpec] = []
     for _ in range(n_periods):
-        p_start = anchor + timedelta(hours=draw(st.sampled_from((-12, -2, 0, 2, 12))))
-        p_dur = draw(st.sampled_from((timedelta(minutes=30), timedelta(hours=2))))
-        use_end = draw(st.booleans())
+        p_start = anchor + timedelta(hours=draw(_FB_OFFSET_H_ST))
+        p_dur = draw(_FB_PERIOD_DUR_ST)
+        use_end = draw(_BOOL)
         periods.append(
             FreeBusyPeriodSpec(
                 start=p_start,
                 end=p_start + p_dur if use_end else None,
                 duration=None if use_end else p_dur,
-                fbtype=draw(st.sampled_from(fbtypes)),
+                fbtype=draw(_FB_TYPES_ST),
             )
         )
     return periods
@@ -469,26 +460,22 @@ def _draw_freebusy_periods(
 
 @st.composite
 def _freebusy_case_strategy(draw: st.DrawFn) -> tuple[FreeBusySpec, TimeRangeSpec]:
-    row = draw(st.sampled_from(("start_end", "periods_only", "empty", "start_only")))
-    anchor = draw(_aware_utc_dt_strategy())
-    dur = draw(st.sampled_from((None, timedelta(hours=5), timedelta(days=2))))
+    row = draw(_FB_ROW_ST)
+    anchor = draw(_AWARE_UTC_DT_ST)
+    dur = draw(_FB_DUR_ST)
     dtstart: datetime | None = None
     dtend: datetime | None = None
     periods: list[FreeBusyPeriodSpec] = []
     if row == "start_end":
         dtstart = anchor
-        dtend = anchor + draw(
-            st.sampled_from(
-                (timedelta(minutes=30), timedelta(hours=2), timedelta(days=1))
-            )
-        )
-        if draw(st.booleans()):
-            periods = _draw_freebusy_periods(draw, anchor, min_size=1, max_size=1)
+        dtend = anchor + draw(_SHORT_TD_ST)
+        if draw(_BOOL):
+            periods = _draw_freebusy_periods(draw, anchor, max_size=1)
     elif row == "start_only":
         dtstart = anchor
-        periods = _draw_freebusy_periods(draw, anchor, min_size=1, max_size=2)
+        periods = _draw_freebusy_periods(draw, anchor, max_size=2)
     elif row == "periods_only":
-        periods = _draw_freebusy_periods(draw, anchor, min_size=1, max_size=3)
+        periods = _draw_freebusy_periods(draw, anchor, max_size=3)
     spec = FreeBusySpec(
         uid="fb-pbt-1",
         dtstart=dtstart,
@@ -496,7 +483,7 @@ def _freebusy_case_strategy(draw: st.DrawFn) -> tuple[FreeBusySpec, TimeRangeSpe
         duration=dur,
         periods=tuple(periods),
     )
-    return spec, draw(_time_range_around(anchor))
+    return spec, _draw_time_range_around(draw, anchor)
 
 
 # Safe text alphabets free of RFC 5545 backslash/comma/semicolon/CRLF delimiters;
@@ -530,8 +517,8 @@ def test_vevent_time_range_differential(
 @pytest.mark.spec_invariant("I-QUERY-004")
 @given(
     default_tzid=st.sampled_from(_TZID_NAMES),
-    s1=_dt_spec_strategy(),
-    s2=_dt_spec_strategy(),
+    s1=_DT_SPEC_ST,
+    s2=_DT_SPEC_ST,
     offset_h=st.sampled_from((-24, -1, 0, 1, 24)),
     span_h=st.sampled_from((1, 12, 24)),
 )
@@ -627,7 +614,7 @@ def test_vfreebusy_time_range_differential(
 @pytest.mark.spec_invariant("I-QUERY-004")
 @given(
     event_data=_event_case_strategy(),
-    alarms=st.lists(_alarm_strategy(), min_size=1, max_size=2),
+    alarms=st.lists(_ALARM_ST, min_size=1, max_size=2),
 )
 def test_vevent_valarm_time_range_differential(
     event_data: tuple[EventSpec, TimeRangeSpec, str],
@@ -655,7 +642,7 @@ def test_vevent_valarm_time_range_differential(
 @pytest.mark.spec_invariant("I-QUERY-004")
 @given(
     todo_data=_todo_case_strategy(),
-    alarms=st.lists(_alarm_strategy(), min_size=1, max_size=2),
+    alarms=st.lists(_ALARM_ST, min_size=1, max_size=2),
 )
 def test_vtodo_valarm_time_range_differential(
     todo_data: tuple[TodoSpec, TimeRangeSpec, str],
@@ -716,7 +703,7 @@ def _eval_prop_filter_expected(
 @pytest.mark.spec_invariant("I-QUERY-004")
 @given(
     default_tzid=st.sampled_from(_TZID_NAMES),
-    dtstart=_dt_spec_strategy(),
+    dtstart=_DT_SPEC_ST,
     has_explicit_end=st.booleans(),
     dt_dur=st.sampled_from(
         (
@@ -800,7 +787,7 @@ def test_vevent_prop_filter_time_range_differential(
 @pytest.mark.spec_invariant("I-QUERY-004")
 @given(
     default_tzid=st.sampled_from(_TZID_NAMES),
-    dtstart=_dt_spec_strategy(),
+    dtstart=_DT_SPEC_ST,
     has_explicit_due=st.booleans(),
     dt_dur=st.sampled_from(
         (
@@ -925,7 +912,7 @@ def _tz_fixture_items(
 @pytest.mark.spec_invariant("I-QUERY-007")
 @given(
     req_tzid=st.sampled_from(_TZID_NAMES),
-    d=_date_strategy(),
+    d=_DATE_ST,
     hour=st.sampled_from(_HOURS),
     offset_h=st.sampled_from((-10, -5, -1, 0, 1, 5, 9, 14)),
     span_h=st.sampled_from((2, 6, 12, 24)),
