@@ -1,10 +1,11 @@
 """Unit tests for iCalendar content filtering."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from ical.calendar_stream import IcsCalendarStream
 
 from icaldav.engine import alarm_filter
 from icaldav.engine.filter import (
@@ -2728,6 +2729,38 @@ def test_valarm_thisandfuture_adds_alarm_to_alarm_free_master() -> None:
         )
         is True
     )
+
+
+def test_alarm_timeline_yields_resolved_occurrences_across_thisandfuture() -> None:
+    """alarm_timeline yields resolved AlarmOccurrence timestamps across master, override, and repeats."""
+    ics = _vcal(
+        "BEGIN:VEVENT\r\nUID:tl-1\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=4\r\nSUMMARY:Master\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\n"
+        "REPEAT:1\r\nDURATION:PT5M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:tl-1\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "DTSTART:20260703T150000Z\r\nDTEND:20260703T160000Z\r\n"
+        "SUMMARY:Shifted\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+    )
+    cal = IcsCalendarStream.calendar_from_ics(ics)
+    occurrences = sorted(
+        alarm_filter.alarm_timeline(cal.events, UTC).overlapping(
+            datetime(2026, 7, 2, 0, 0, tzinfo=UTC),
+            datetime(2026, 7, 5, 0, 0, tzinfo=UTC),
+        ),
+        key=lambda occ: occ.time,
+    )
+    assert [(occ.time, occ.item.summary) for occ in occurrences] == [
+        (datetime(2026, 7, 2, 9, 45, tzinfo=UTC), "Master"),
+        (datetime(2026, 7, 2, 9, 50, tzinfo=UTC), "Master"),
+        (datetime(2026, 7, 3, 14, 30, tzinfo=UTC), "Shifted"),
+        (datetime(2026, 7, 4, 14, 30, tzinfo=UTC), "Shifted"),
+    ]
 
 
 def test_valarm_date_default_tz_and_vtodo_dst_duration() -> None:
