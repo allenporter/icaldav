@@ -1,6 +1,7 @@
 """Unit tests for shared server HTTP utilities."""
 
 import ssl
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 import pytest
@@ -24,9 +25,14 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.protocol import Depth
+from icaldav.webdav.protocol import Depth, format_http_date
+from icaldav.webdav.server.conditional_dates import (
+    is_not_modified_since,
+    parse_http_date,
+)
 from icaldav.webdav.server.http import (
     evaluate_collection_preconditions,
+    evaluate_if_unmodified_since,
     evaluate_preconditions,
     if_none_match_matches,
     resolve_same_origin_path,
@@ -393,3 +399,286 @@ def test_report_response_encodes_all_local_report_hrefs() -> None:
     assert "/calendar%202/3%2520missing.ics" in body
     assert "/calendar%202/gone%25201.ics" in body
     assert "<d:href>/calendar%202/</d:href>" in body or "/calendar%202/" in body
+
+
+def _make_dated_resource(etag: str, last_modified: datetime | None) -> ResourceMeta:
+    return ResourceMeta(
+        path=ResourcePath.parse("/work/e.ics"),
+        etag=etag,
+        content_type="text/calendar; charset=utf-8",
+        content_length=45,
+        last_modified=last_modified,
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Sun, 06 Nov 1994 08:49:37 GMT", datetime(1994, 11, 6, 8, 49, 37, tzinfo=UTC)),
+        (
+            "  Sun, 06 Nov 1994 08:49:37 GMT\t",
+            datetime(1994, 11, 6, 8, 49, 37, tzinfo=UTC),
+        ),
+        (
+            "Mon, 06 Nov 1994 08:49:37 GMT",
+            datetime(1994, 11, 6, 8, 49, 37, tzinfo=UTC),
+        ),
+        (
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            datetime(1994, 11, 6, 8, 49, 37, tzinfo=UTC),
+        ),
+        ("Sun Nov  6 08:49:37 1994", datetime(1994, 11, 6, 8, 49, 37, tzinfo=UTC)),
+        ("Sun Nov 16 08:49:37 1994", datetime(1994, 11, 16, 8, 49, 37, tzinfo=UTC)),
+        ("Mon, 01 Jan 0001 00:00:00 GMT", datetime(1, 1, 1, 0, 0, 0, tzinfo=UTC)),
+        ("Mon, 01 Jan 0000 00:00:00 GMT", None),
+        ("Sun, 06 Nov 1994 08:49:37 gmt", None),
+        ("Sun, 06 Nov 1994 08:49:37 UTC", None),
+        ("Sun, 06 Nov 1994 08:49:37 +0200", None),
+        ("Sun, 06 Nov 1994 08:49:37 GMT trailing", None),
+        ("Sun, 06 Nov 1994 08:49:37 GMT\n", None),
+        ("Sun, 06 Nov 1994 08:49:37 GMT, Mon, 07 Nov 1994 08:49:37 GMT", None),
+        ("Sun Nov 6 08:49:37 1994", None),
+        ("Sun, 31 Feb 1994 08:49:37 GMT", None),
+        ("Sun, 06 Nov 1994 24:00:00 GMT", None),
+        ("Sun, 06 Nov 1994 08:49:60 GMT", None),
+        ("Mon, ٠١ Jan ٢٠٢٦ ٠٠:٠٠:٠٠ GMT", None),
+        ("Monday, ٠٦-Nov-٢٦ 08:49:37 GMT", None),
+        ("", None),
+        ("not-a-date", None),
+    ],
+)
+def test_parse_http_date_formats_and_rejections(
+    raw: str, expected: datetime | None
+) -> None:
+    """parse_http_date accepts exact RFC 9110 §5.6.7 formats and ignores invalid values."""
+    assert parse_http_date(raw) == expected
+
+
+def test_parse_http_date_rfc850_rolling_50_year_pivot() -> None:
+    """Obsolete rfc850-date applies RFC 9110 §5.6.7's rolling 50-year window."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    mid_50 = datetime(now.year + 50, now.month, min(now.day, 28), 0, 0, 0, tzinfo=UTC)
+    under = mid_50 - timedelta(days=32)
+    over = mid_50 + timedelta(days=32)
+    over_past = datetime(
+        now.year - 50, now.month, min(now.day, 28), 0, 0, 0, tzinfo=UTC
+    ) - timedelta(days=32)
+    assert parse_http_date(
+        under.strftime("%A, %d-%b-%y %H:%M:%S GMT")
+    ) == under.replace(tzinfo=UTC)
+    assert parse_http_date(over.strftime("%A, %d-%b-%y %H:%M:%S GMT")) == over.replace(
+        year=over.year - 100
+    )
+    assert parse_http_date(
+        over_past.strftime("%A, %d-%b-%y %H:%M:%S GMT")
+    ) == over_past.replace(year=over_past.year + 100)
+
+
+@pytest.mark.parametrize(
+    ("method", "last_modified", "headers"),
+    [
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, 999999, tzinfo=UTC),
+            {"If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:05 GMT"},
+        ),
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {
+                "If-Match": '"e1"',
+                "If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:00 GMT",
+            },
+        ),
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Unmodified-Since": "not-a-date"},
+        ),
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            CIMultiDict(
+                [
+                    ("If-Unmodified-Since", "Wed, 15 Jul 2026 10:00:00 GMT"),
+                    ("If-Unmodified-Since", "Wed, 15 Jul 2026 10:00:00 GMT"),
+                ]
+            ),
+        ),
+        (
+            "PUT",
+            None,
+            {"If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:00 GMT"},
+        ),
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Modified-Since": "Wed, 15 Jul 2027 10:00:05 GMT"},
+        ),
+    ],
+)
+def test_evaluate_preconditions_conditional_dates_pass(
+    method: str,
+    last_modified: datetime | None,
+    headers: dict[str, str] | CIMultiDict[str],
+) -> None:
+    """evaluate_preconditions accepts satisfied or ignored RFC 9110 §13.1.4 headers."""
+    req = make_mocked_request(method, "/work/e.ics", headers=headers)
+    evaluate_preconditions(req, _make_dated_resource('"e1"', last_modified))
+
+
+@pytest.mark.parametrize(
+    ("method", "last_modified", "headers"),
+    [
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC).replace(tzinfo=None),
+            {"If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:04 GMT"},
+        ),
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {
+                "If-Match": '"stale"',
+                "If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:10 GMT",
+            },
+        ),
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Match": "", "If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:10 GMT"},
+        ),
+        (
+            "COPY",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:04 GMT"},
+        ),
+        (
+            "MOVE",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:04 GMT"},
+        ),
+        (
+            "PROPPATCH",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Unmodified-Since": "Wed, 15 Jul 2026 10:00:04 GMT"},
+        ),
+    ],
+)
+def test_evaluate_preconditions_conditional_dates_reject_412(
+    method: str,
+    last_modified: datetime | None,
+    headers: dict[str, str] | CIMultiDict[str],
+) -> None:
+    """evaluate_preconditions rejects failing RFC 9110 §13.1.4 / §13.2.2 checks with 412."""
+    req = make_mocked_request(method, "/work/e.ics", headers=headers)
+    with pytest.raises(DavHttpError) as exc_info:
+        evaluate_preconditions(req, _make_dated_resource('"e1"', last_modified))
+    assert exc_info.value.status == 412
+
+
+def test_evaluate_if_unmodified_since_ignores_missing_resource() -> None:
+    """evaluate_if_unmodified_since ignores unmapped targets."""
+    req = make_mocked_request(
+        "PUT",
+        "/work/new.ics",
+        headers={"If-Unmodified-Since": "Wed, 15 Jul 2020 10:00:00 GMT"},
+    )
+    evaluate_if_unmodified_since(req, None)
+
+
+@pytest.mark.parametrize(
+    ("method", "last_modified", "headers", "expected"),
+    [
+        (
+            "GET",
+            datetime(2026, 7, 15, 10, 0, 5, 999999, tzinfo=UTC),
+            {"If-Modified-Since": "Wed, 15 Jul 2026 10:00:05 GMT"},
+            True,
+        ),
+        (
+            "HEAD",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC).replace(tzinfo=None),
+            {"If-Modified-Since": "Wed, 15 Jul 2026 10:00:05 GMT"},
+            True,
+        ),
+        (
+            "GET",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {
+                "If-Modified-Since": format_http_date(
+                    datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC) + timedelta(days=365)
+                )
+            },
+            True,
+        ),
+        (
+            "GET",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Modified-Since": "Wed, 15 Jul 2026 10:00:04 GMT"},
+            False,
+        ),
+        (
+            "GET",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {
+                "If-None-Match": '"other"',
+                "If-Modified-Since": "Wed, 15 Jul 2027 10:00:05 GMT",
+            },
+            False,
+        ),
+        (
+            "GET",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-None-Match": "", "If-Modified-Since": "Wed, 15 Jul 2027 10:00:05 GMT"},
+            False,
+        ),
+        (
+            "PUT",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Modified-Since": "Wed, 15 Jul 2027 10:00:05 GMT"},
+            False,
+        ),
+        (
+            "DELETE",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Modified-Since": "Wed, 15 Jul 2027 10:00:05 GMT"},
+            False,
+        ),
+        (
+            "GET",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            {"If-Modified-Since": "invalid"},
+            False,
+        ),
+        (
+            "GET",
+            datetime(2026, 7, 15, 10, 0, 5, tzinfo=UTC),
+            CIMultiDict(
+                [
+                    ("If-Modified-Since", "Wed, 15 Jul 2027 10:00:05 GMT"),
+                    ("If-Modified-Since", "Wed, 15 Jul 2027 10:00:05 GMT"),
+                ]
+            ),
+            False,
+        ),
+        (
+            "GET",
+            None,
+            {"If-Modified-Since": "Wed, 15 Jul 2027 10:00:05 GMT"},
+            False,
+        ),
+    ],
+)
+def test_is_not_modified_since(
+    method: str,
+    last_modified: datetime | None,
+    headers: dict[str, str] | CIMultiDict[str],
+    expected: bool,
+) -> None:
+    """is_not_modified_since follows RFC 9110 §13.1.3 and 1s truncation."""
+    req = make_mocked_request(method, "/work/e.ics", headers=headers)
+    assert (
+        is_not_modified_since(req, _make_dated_resource('"e1"', last_modified))
+        is expected
+    )

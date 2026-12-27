@@ -26,6 +26,7 @@ from icaldav.webdav.server.access import (
     current_user,
     reject_unexpected_body,
 )
+from icaldav.webdav.server.conditional_dates import is_not_modified_since
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.copymove_ops import (
     cleanup_resource_sidecars,
@@ -42,6 +43,7 @@ from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
 from icaldav.webdav.server.http import (
     DavHttpError,
     evaluate_if_match,
+    evaluate_if_unmodified_since,
     evaluate_preconditions,
     get_request_target,
     if_none_match_matches,
@@ -135,8 +137,9 @@ class ResourceHandler:
             return web.Response(status=404, text="Resource Not Found")
 
         evaluate_if_match(request, meta)
+        evaluate_if_unmodified_since(request, meta)
         headers = _resource_headers(self.ctx, request, meta)
-        if if_none_match_matches(request, meta):
+        if if_none_match_matches(request, meta) or is_not_modified_since(request, meta):
             not_modified_headers = {
                 k: v
                 for k, v in headers.items()
