@@ -42,6 +42,7 @@ from icaldav.webdav.server.digest_auth import (
 from icaldav.webdav.server.http import (
     REQUEST_PROPFIND_KEY,
     DavHttpError,
+    request_has_trailing_slash,
 )
 from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.types import PropertyTag
@@ -333,9 +334,7 @@ def _is_exempt_request(
     stripped = strip_base_path_segments(decoded, base_path)
     if stripped is None:
         return False
-    trailing = (
-        "/" if stripped and request.raw_path.split("?", 1)[0].endswith("/") else ""
-    )
+    trailing = "/" if stripped and request_has_trailing_slash(request) else ""
     local_path = f"/{'/'.join(stripped)}{trailing}" if stripped else "/"
     return local_path in config.exempt_paths
 

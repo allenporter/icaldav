@@ -221,6 +221,11 @@ def get_request_target(request: web.Request) -> RequestTarget:
     return request[REQUEST_TARGET_KEY]
 
 
+def request_has_trailing_slash(request: web.Request) -> bool:
+    """Return True iff the request wire path (excluding query string) ends with `'/'`."""
+    return request.raw_path.split("?", 1)[0].endswith("/")
+
+
 def get_request_segments(request: web.Request) -> tuple[str, ...]:
     """Return validated, single-decoded path segments attached by path middleware."""
     segments = request.get(REQUEST_SEGMENTS_KEY)

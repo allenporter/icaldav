@@ -46,6 +46,7 @@ from icaldav.webdav.server.http import (
     RequestTarget,
     dav_error_response,
     get_request_segments,
+    request_has_trailing_slash,
     xml_response,
 )
 from icaldav.webdav.server.middleware import (
@@ -138,6 +139,28 @@ class _Closable(Protocol):
     def close(self) -> object: ...
 
 
+def validate_router_args(
+    *,
+    max_resource_size: int | None,
+    client_max_size: int,
+    auth: HttpAuthConfig | None,
+    default_user: str | None,
+) -> None:
+    """Validate common size and authentication arguments for `WebDavRouter` and `CalDavRouter`."""
+    if max_resource_size is not None and max_resource_size <= 0:
+        raise ValueError(
+            f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
+        )
+    if client_max_size <= 0:
+        raise ValueError(
+            f"client_max_size must be a positive integer, got {client_max_size!r}"
+        )
+    if auth is not None and default_user is not None:
+        raise ValueError("Cannot combine auth with default_user")
+    if default_user is not None and not default_user.strip():
+        raise ValueError("default_user must be a non-empty user ID")
+
+
 def normalize_owner_href(owner_href: str | None) -> str | None:
     """Normalize an optional principal `owner_href` to `/.../` or raise `ValueError`."""
     if owner_href is None:
@@ -188,18 +211,12 @@ class WebDavRouter:
         for anonymous callers), or if `acl_store` is configured without
         `principal_store`.
         """
-        if max_resource_size is not None and max_resource_size <= 0:
-            raise ValueError(
-                f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
-            )
-        if client_max_size <= 0:
-            raise ValueError(
-                f"client_max_size must be a positive integer, got {client_max_size!r}"
-            )
-        if auth is not None and default_user is not None:
-            raise ValueError("Cannot combine auth with default_user")
-        if default_user is not None and not default_user.strip():
-            raise ValueError("default_user must be a non-empty user ID")
+        validate_router_args(
+            max_resource_size=max_resource_size,
+            client_max_size=client_max_size,
+            auth=auth,
+            default_user=default_user,
+        )
         if acl_store is not None and principal_store is None:
             raise ValueError("acl_store requires principal_store")
         if acl_store is not None and auth is None and default_user is None:
@@ -248,6 +265,17 @@ class WebDavRouter:
             HttpMethod.OPTIONS: self._handle_options,
             HttpMethod.MKCOL: self.collection_handler.handle_mkcol,
         }
+        self._static_handlers: dict[
+            str, Callable[[web.Request], Awaitable[web.StreamResponse]]
+        ] = {
+            HttpMethod.PROPFIND: self.propfind_handler.handle_root,
+            HttpMethod.COPY: self.collection_handler.handle_copy,
+            HttpMethod.MOVE: self.collection_handler.handle_move,
+            HttpMethod.REPORT: self.report_handler.handle_report,
+            HttpMethod.ACL: self.acl_handler.handle_acl,
+            HttpMethod.LOCK: self.lock_handler.handle_lock,
+            HttpMethod.UNLOCK: self.lock_handler.handle_unlock,
+        }
         self._dispatch_map: dict[
             tuple[str, bool], Callable[[web.Request], Awaitable[web.StreamResponse]]
         ] = {
@@ -279,20 +307,27 @@ class WebDavRouter:
         """Register an additional HTTP method handler (e.g. `MKCALENDAR`) on the catch-all router."""
         self._method_handlers[method] = handler
 
+    def _set_static_target(
+        self,
+        request: web.Request,
+        segments: tuple[str, ...],
+        *,
+        is_principal: bool,
+    ) -> None:
+        request[REQUEST_TARGET_KEY] = RequestTarget(
+            segments=segments,
+            is_collection=True,
+            has_trailing_slash=request_has_trailing_slash(request),
+            is_principal=is_principal,
+        )
+
     async def _handle_options(self, request: web.Request) -> web.StreamResponse:
         if self.ctx.acl_store is not None:
             segments = get_request_segments(request)
             if not segments:
-                request[REQUEST_TARGET_KEY] = RequestTarget(
-                    segments=(), is_collection=True, has_trailing_slash=True
-                )
+                self._set_static_target(request, (), is_principal=False)
             elif self.ctx.principal_store is not None and segments[0] == "principals":
-                request[REQUEST_TARGET_KEY] = RequestTarget(
-                    segments=segments,
-                    is_collection=True,
-                    has_trailing_slash=request.raw_path.split("?", 1)[0].endswith("/"),
-                    is_principal=True,
-                )
+                self._set_static_target(request, segments, is_principal=True)
             else:
                 await self._classify_target(request, segments)
         return await handle_options(self.ctx, request)
@@ -305,24 +340,10 @@ class WebDavRouter:
         is_principal: bool,
         allow_delete: bool = False,
     ) -> web.StreamResponse:
-        request[REQUEST_TARGET_KEY] = RequestTarget(
-            segments=segments,
-            is_collection=True,
-            has_trailing_slash=request.raw_path.split("?", 1)[0].endswith("/"),
-            is_principal=is_principal,
-        )
-        handlers = {
-            HttpMethod.PROPFIND: self.propfind_handler.handle_root,
-            HttpMethod.COPY: self.collection_handler.handle_copy,
-            HttpMethod.MOVE: self.collection_handler.handle_move,
-            HttpMethod.REPORT: self.report_handler.handle_report,
-            HttpMethod.ACL: self.acl_handler.handle_acl,
-            HttpMethod.LOCK: self.lock_handler.handle_lock,
-            HttpMethod.UNLOCK: self.lock_handler.handle_unlock,
-        }
-        if allow_delete:
-            handlers[HttpMethod.DELETE] = self.collection_handler.handle_delete
-        if (handler := handlers.get(request.method)) is not None:
+        self._set_static_target(request, segments, is_principal=is_principal)
+        if allow_delete and request.method == HttpMethod.DELETE:
+            return await self.collection_handler.handle_delete(request)
+        if (handler := self._static_handlers.get(request.method)) is not None:
             return await handler(request)
         if (priv := _METHOD_NOT_ALLOWED_PRIV.get(request.method)) is not None:
             href = f"/{'/'.join(segments)}/" if segments else "/"
@@ -335,33 +356,31 @@ class WebDavRouter:
 
     async def _classify_target(
         self, request: web.Request, segments: tuple[str, ...]
-    ) -> RequestTarget:
+    ) -> tuple[RequestTarget, bool]:
         norm_path = f"/{'/'.join(segments)}"
-        has_trailing_slash = request.raw_path.split("?", 1)[0].endswith("/")
-        coll_meta = await self.ctx.store.get_collection_meta(
-            CollectionPath(path=norm_path)
+        has_trailing_slash = request_has_trailing_slash(request)
+        coll_exists = (
+            await self.ctx.store.get_collection_meta(CollectionPath(path=norm_path))
+            is not None
         )
         target = RequestTarget(
             segments=segments,
             is_collection=(
-                coll_meta is not None
+                coll_exists
                 or has_trailing_slash
                 or (not self._allow_root_resources and len(segments) == 1)
             ),
             has_trailing_slash=has_trailing_slash,
         )
         request[REQUEST_TARGET_KEY] = target
-        return target
+        return target, coll_exists
 
     async def _dispatch_get(
-        self, request: web.Request, target: RequestTarget
+        self, request: web.Request, target: RequestTarget, *, coll_exists: bool
     ) -> web.StreamResponse:
         if target.is_collection:
             await check_privileges(request, self.ctx, [(target.href, _READ_PRIV)])
-            if (
-                await self.ctx.store.get_collection_meta(target.collection_path)
-                is not None
-            ):
+            if coll_exists:
                 return web.Response(
                     status=405,
                     text="Method Not Allowed",
@@ -403,11 +422,11 @@ class WebDavRouter:
         )
 
     async def _dispatch_target(
-        self, request: web.Request, target: RequestTarget
+        self, request: web.Request, target: RequestTarget, *, coll_exists: bool
     ) -> web.StreamResponse:
         method = HttpMethod.GET if request.method == HttpMethod.HEAD else request.method
         if method == HttpMethod.GET:
-            return await self._dispatch_get(request, target)
+            return await self._dispatch_get(request, target, coll_exists=coll_exists)
         if method == HttpMethod.POST:
             return await self._dispatch_post(request, target)
         if method == HttpMethod.PUT:
@@ -435,8 +454,8 @@ class WebDavRouter:
                 text="Method Not Allowed",
                 headers={HttpHeader.ALLOW: build_resource_allow_header(self.ctx)},
             )
-        target = await self._classify_target(request, segments)
-        return await self._dispatch_target(request, target)
+        target, coll_exists = await self._classify_target(request, segments)
+        return await self._dispatch_target(request, target, coll_exists=coll_exists)
 
     async def _close_stores(self, _app: web.Application) -> None:
         try:

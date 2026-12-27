@@ -14,7 +14,7 @@ from icaldav.server.asgi import AsgiApp
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
 from icaldav.server.extensions import build_caldav_extensions
-from icaldav.server.handlers.collection import CollectionHandler
+from icaldav.server.handlers.collection import ALLOW_WELL_KNOWN, CollectionHandler
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.policy import CalDavPolicy
@@ -27,9 +27,14 @@ from icaldav.webdav.server.http import (
     DavHttpError,
     get_request_segments,
     parse_destination_and_overwrite,
+    request_has_trailing_slash,
 )
 from icaldav.webdav.server.observers import MutationObserver
-from icaldav.webdav.server.router import WebDavRouter, normalize_owner_href
+from icaldav.webdav.server.router import (
+    WebDavRouter,
+    normalize_owner_href,
+    validate_router_args,
+)
 from icaldav.webdav.store.protocols import (
     AclStore,
     LockStore,
@@ -38,10 +43,6 @@ from icaldav.webdav.store.protocols import (
     WebDavStore,
 )
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
-
-_ALLOW_WELL_KNOWN = ", ".join(
-    (HttpMethod.OPTIONS, HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PROPFIND)
-)
 
 
 def _check_destination_segments(request: web.Request, base_path: str) -> None:
@@ -66,11 +67,10 @@ def _check_destination_segments(request: web.Request, base_path: str) -> None:
 def _validate_request_collection_segments(
     request: web.Request, segments: tuple[str, ...], base_path: str
 ) -> None:
-    has_trailing_slash = request.raw_path.split("?", 1)[0].endswith("/")
     coll_segments = (
         segments
         if (
-            has_trailing_slash
+            request_has_trailing_slash(request)
             or len(segments) == 1
             or request.method == HttpMethod.MKCOL
         )
@@ -91,14 +91,9 @@ async def _handle_well_known_middleware_request(
     if request.method == HttpMethod.MKCALENDAR:
         return await handler(request)
     if request.method == HttpMethod.MKCOL:
-        try:
-            await collection_handler.reject_well_known_create(
-                request, list(segments), is_calendar=False
-            )
-        except DavHttpError as err:
-            if err.status == 405:
-                raise err.with_header(HttpHeader.ALLOW, _ALLOW_WELL_KNOWN) from err
-            raise
+        await collection_handler.reject_well_known_create(
+            request, list(segments), is_calendar=False
+        )
     if segments == (".well-known", "caldav") and request.method in (
         HttpMethod.GET,
         HttpMethod.HEAD,
@@ -109,7 +104,7 @@ async def _handle_well_known_middleware_request(
     return web.Response(
         status=405,
         text="Method Not Allowed",
-        headers={HttpHeader.ALLOW: _ALLOW_WELL_KNOWN},
+        headers={HttpHeader.ALLOW: ALLOW_WELL_KNOWN},
     )
 
 
@@ -161,10 +156,12 @@ def _validate_caldav_router_args(
     auth: HttpAuthConfig | None,
     default_user: str | None,
 ) -> None:
-    if max_resource_size is not None and max_resource_size <= 0:
-        raise ValueError(
-            f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
-        )
+    validate_router_args(
+        max_resource_size=max_resource_size,
+        client_max_size=client_max_size,
+        auth=auth,
+        default_user=default_user,
+    )
     if max_multiget_hrefs is not None and (
         not isinstance(max_multiget_hrefs, int)
         or isinstance(max_multiget_hrefs, bool)
@@ -177,14 +174,6 @@ def _validate_caldav_router_args(
         raise ValueError(
             f"max_free_busy_instances must be a positive integer, got {max_free_busy_instances!r}"
         )
-    if client_max_size <= 0:
-        raise ValueError(
-            f"client_max_size must be a positive integer, got {client_max_size!r}"
-        )
-    if auth is not None and default_user is not None:
-        raise ValueError("Cannot combine auth with default_user")
-    if default_user is not None and not default_user.strip():
-        raise ValueError("default_user must be a non-empty user ID")
 
 
 class CalDavRouter:
