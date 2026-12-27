@@ -96,6 +96,68 @@ class PropertySpec:
     collection_only: bool = False
     read_privilege: PropertyTag = _READ_PRIV
 
+    @classmethod
+    def for_collection(
+        cls,
+        collection_kind: str,
+        resolver: PropertyResolver,
+        *,
+        include_in_allprop: bool = True,
+        protected: bool = True,
+    ) -> PropertySpec:
+        """Build a live spec that evaluates `resolver` only on collections of `collection_kind` (default `include_in_allprop=True`)."""
+        return cls(
+            resolver=lambda ctx: (
+                resolver(ctx) if ctx.collection_kind == collection_kind else None
+            ),
+            include_in_allprop=include_in_allprop,
+            protected=protected,
+        )
+
+    @classmethod
+    def constant_for_collection(
+        cls,
+        collection_kind: str,
+        value: BasePropertyValue | None,
+        *,
+        include_in_allprop: bool = False,
+        protected: bool = True,
+    ) -> PropertySpec:
+        """Build a live spec returning constant `value` on collections of `collection_kind` (default `include_in_allprop=False`)."""
+        return cls(
+            resolver=(
+                None
+                if value is None
+                else lambda ctx: (
+                    value if ctx.collection_kind == collection_kind else None
+                )
+            ),
+            include_in_allprop=include_in_allprop,
+            protected=protected,
+        )
+
+    @classmethod
+    def for_principal(
+        cls,
+        resolver: Callable[
+            [WebDavResourceTarget, WebDavPrincipal], BasePropertyValue | None
+        ],
+        *,
+        include_in_allprop: bool = False,
+        protected: bool = True,
+    ) -> PropertySpec:
+        """Build a live spec that evaluates `resolver` only on principal targets."""
+        return cls(
+            resolver=lambda ctx: (
+                resolver(ctx, ctx.target_principal)
+                if ctx.kind == WebDavResourceKind.PRINCIPAL
+                and ctx.target_principal is not None
+                else None
+            ),
+            include_in_allprop=include_in_allprop,
+            protected=protected,
+        )
+
 
 _BASE_RESOURCETYPES: dict[WebDavResourceKind, tuple[str, ...]] = {
     WebDavResourceKind.ROOT: (DavTag.COLLECTION,),
@@ -262,35 +324,14 @@ WEBDAV_PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         resolver=_resolve_principal_url,
         protected=True,
     ),
-    PropertyTag(DAV, DavProp.ALTERNATE_URI_SET): PropertySpec(
-        resolver=lambda ctx: (
-            list(ctx.target_principal.alternate_uris)
-            if ctx.kind == WebDavResourceKind.PRINCIPAL
-            and ctx.target_principal is not None
-            else None
-        ),
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.ALTERNATE_URI_SET): PropertySpec.for_principal(
+        lambda _ctx, p: list(p.alternate_uris),
     ),
-    PropertyTag(DAV, DavProp.GROUP_MEMBER_SET): PropertySpec(
-        resolver=lambda ctx: (
-            list(ctx.target_group_members)
-            if ctx.kind == WebDavResourceKind.PRINCIPAL
-            and ctx.target_principal is not None
-            else None
-        ),
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.GROUP_MEMBER_SET): PropertySpec.for_principal(
+        lambda ctx, _p: list(ctx.target_group_members),
     ),
-    PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP): PropertySpec(
-        resolver=lambda ctx: (
-            list(ctx.target_group_membership)
-            if ctx.kind == WebDavResourceKind.PRINCIPAL
-            and ctx.target_principal is not None
-            else None
-        ),
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP): PropertySpec.for_principal(
+        lambda ctx, _p: list(ctx.target_group_membership),
     ),
     PropertyTag(DAV, DavProp.OWNER): PropertySpec(
         resolver=_resolve_owner,

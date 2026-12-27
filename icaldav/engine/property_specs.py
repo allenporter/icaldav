@@ -8,7 +8,7 @@ RFC References:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
 from icaldav.engine.filter_spec import Collation
@@ -170,6 +170,12 @@ def classify_caldav_collection(meta: CollectionMeta) -> str | None:
     return None
 
 
+def _format_optional[T](
+    value: T | None, formatter: Callable[[T], str] = str
+) -> str | None:
+    return formatter(value) if value is not None else None
+
+
 def build_caldav_property_specs(
     max_resource_size: int | None = None,
     *,
@@ -177,35 +183,14 @@ def build_caldav_property_specs(
 ) -> dict[PropertyTag, PropertySpec]:
     """Build CalDAV extension `PropertySpec` entries for merging onto WebDAV specs."""
     active_limits = limits if limits is not None else CalendarLimits()
-    min_dt_str = (
-        format_utc_datetime(active_limits.min_date_time)
-        if active_limits.min_date_time is not None
-        else None
-    )
-    max_dt_str = (
-        format_utc_datetime(active_limits.max_date_time)
-        if active_limits.max_date_time is not None
-        else None
-    )
-    max_instances_str = (
-        str(active_limits.max_instances)
-        if active_limits.max_instances is not None
-        else None
-    )
-    max_attendees_str = (
-        str(active_limits.max_attendees_per_instance)
-        if active_limits.max_attendees_per_instance is not None
-        else None
-    )
+    cal_const = PropertySpec.constant_for_collection
     return {
         PropertyTag(DAV, DavProp.DISPLAYNAME): PropertySpec(
             resolver=_resolve_caldav_displayname
         ),
-        PropertyTag(DAV, DavProp.SYNC_TOKEN): PropertySpec(
-            resolver=lambda ctx: (
-                ctx.sync_token if ctx.collection_kind == CalDavTag.CALENDAR else None
-            ),
-            protected=True,
+        PropertyTag(DAV, DavProp.SYNC_TOKEN): PropertySpec.for_collection(
+            CalDavTag.CALENDAR,
+            lambda ctx: ctx.sync_token,
         ),
         PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET): PropertySpec(
             resolver=lambda ctx: (
@@ -223,52 +208,29 @@ def build_caldav_property_specs(
             include_in_allprop=False,
             protected=True,
         ),
-        PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA): PropertySpec(
-            resolver=lambda ctx: (
-                list(DEFAULT_SUPPORTED_CALENDAR_DATA)
-                if ctx.collection_kind == CalDavTag.CALENDAR
-                else None
-            ),
-            include_in_allprop=False,
-            protected=True,
+        PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA): cal_const(
+            CalDavTag.CALENDAR,
+            DEFAULT_SUPPORTED_CALENDAR_DATA,
         ),
-        PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE): PropertySpec(
-            resolver=lambda ctx: (
-                str(max_resource_size)
-                if ctx.collection_kind == CalDavTag.CALENDAR
-                and max_resource_size is not None
-                else None
-            ),
-            include_in_allprop=False,
-            protected=True,
+        PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE): cal_const(
+            CalDavTag.CALENDAR,
+            _format_optional(max_resource_size),
         ),
-        PropertyTag(CALDAV, CalDavProp.MIN_DATE_TIME): PropertySpec(
-            resolver=lambda ctx: (
-                min_dt_str if ctx.collection_kind == CalDavTag.CALENDAR else None
-            ),
-            include_in_allprop=False,
-            protected=True,
+        PropertyTag(CALDAV, CalDavProp.MIN_DATE_TIME): cal_const(
+            CalDavTag.CALENDAR,
+            _format_optional(active_limits.min_date_time, format_utc_datetime),
         ),
-        PropertyTag(CALDAV, CalDavProp.MAX_DATE_TIME): PropertySpec(
-            resolver=lambda ctx: (
-                max_dt_str if ctx.collection_kind == CalDavTag.CALENDAR else None
-            ),
-            include_in_allprop=False,
-            protected=True,
+        PropertyTag(CALDAV, CalDavProp.MAX_DATE_TIME): cal_const(
+            CalDavTag.CALENDAR,
+            _format_optional(active_limits.max_date_time, format_utc_datetime),
         ),
-        PropertyTag(CALDAV, CalDavProp.MAX_INSTANCES): PropertySpec(
-            resolver=lambda ctx: (
-                max_instances_str if ctx.collection_kind == CalDavTag.CALENDAR else None
-            ),
-            include_in_allprop=False,
-            protected=True,
+        PropertyTag(CALDAV, CalDavProp.MAX_INSTANCES): cal_const(
+            CalDavTag.CALENDAR,
+            _format_optional(active_limits.max_instances),
         ),
-        PropertyTag(CALDAV, CalDavProp.MAX_ATTENDEES_PER_INSTANCE): PropertySpec(
-            resolver=lambda ctx: (
-                max_attendees_str if ctx.collection_kind == CalDavTag.CALENDAR else None
-            ),
-            include_in_allprop=False,
-            protected=True,
+        PropertyTag(CALDAV, CalDavProp.MAX_ATTENDEES_PER_INSTANCE): cal_const(
+            CalDavTag.CALENDAR,
+            _format_optional(active_limits.max_attendees_per_instance),
         ),
         PropertyTag(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET): PropertySpec(
             resolver=lambda ctx: (
@@ -280,13 +242,9 @@ def build_caldav_property_specs(
             include_in_allprop=False,
             protected=True,
         ),
-        PropertyTag(CALSERVER, CalServerProp.GETCTAG): PropertySpec(
-            resolver=lambda ctx: (
-                f'"ctag-{ctx.sync_token or "default"}"'
-                if ctx.collection_kind == CalDavTag.CALENDAR
-                else None
-            ),
-            protected=True,
+        PropertyTag(CALSERVER, CalServerProp.GETCTAG): PropertySpec.for_collection(
+            CalDavTag.CALENDAR,
+            lambda ctx: f'"ctag-{ctx.sync_token or "default"}"',
         ),
         PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION): PropertySpec(
             include_in_allprop=False,
