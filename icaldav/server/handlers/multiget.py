@@ -9,24 +9,14 @@ from aiohttp import web
 
 from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import ExpansionLimitError
-from icaldav.engine.models import CalendarMultigetQuery, ResourceTarget
-from icaldav.engine.properties import (
-    load_calendar_resource_target,
-    resolve_caller_principal_and_groups,
-)
+from icaldav.engine.models import CalendarMultigetQuery
+from icaldav.engine.property_specs import load_calendar_resource_target
 from icaldav.engine.reports import (
     build_multiget_prop_mode_multistatus,
     fetch_multiget_resources,
     project_multiget_resources,
     resolve_collection_default_tz,
     resolve_multiget_resource_path,
-)
-from icaldav.server.access import (
-    canonical_target_href,
-    check_privileges,
-    current_user,
-    filter_hrefs_by_privileges,
-    resolve_owner_href,
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.principal_reports import ensure_report_target
@@ -40,7 +30,16 @@ from icaldav.server.http import (
 )
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.models import PropfindMode
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError
+from icaldav.webdav.server.access import (
+    canonical_target_href,
+    check_privileges,
+    current_user,
+    filter_hrefs_by_privileges,
+    resolve_owner_href,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.protocols import WebDavStore
@@ -73,7 +72,7 @@ async def snapshot_all_resource_targets(
     resources: Sequence[CalendarResource],
     user_id: str | None,
     owner_href: str | None,
-) -> tuple[dict[str, ResourceTarget], bool]:
+) -> tuple[dict[str, WebDavResourceTarget], bool]:
     """Snapshot full metadata (props, ACL, locks) for `allprop`/`propname` evaluation."""
     caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
         ctx.principal_store, user_id
@@ -106,8 +105,8 @@ async def _resolve_default_tz(
 
 async def _load_resources(
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     request: web.Request,
-    webdav_store: WebDavStore,
     collection_id: str,
     target_href: str,
     query: CalendarMultigetQuery,
@@ -117,7 +116,7 @@ async def _load_resources(
     origin = request_origin(request)
     if is_leaf:
         res_path = ResourcePath(path=target_href)
-        res = await require_leaf_calendar_resource(ctx, webdav_store, res_path)
+        res = await require_leaf_calendar_resource(ctx, webdav_ctx.store, res_path)
         if (
             resolve_multiget_resource_path(
                 query.hrefs[0], origin, base_path=ctx.base_path
@@ -132,7 +131,7 @@ async def _load_resources(
         return [res], [], res_path.collection_path
 
     await ensure_report_target(
-        ctx, webdav_store, target_href, collection_id, allow_ordinary=False
+        ctx, webdav_ctx.store, target_href, collection_id, allow_ordinary=False
     )
     validate_calendar_data_spec_http(query.calendar_data_spec)
     coll = CollectionPath(path=f"/{collection_id}") if collection_id else None
@@ -143,7 +142,7 @@ async def _load_resources(
         is not None
     ]
     allowed_hrefs = await filter_hrefs_by_privileges(
-        request, ctx, canonical_hrefs, (_READ_PRIV,)
+        request, webdav_ctx, canonical_hrefs, (_READ_PRIV,)
     )
     try:
         found, missing = await fetch_multiget_resources(
@@ -178,19 +177,19 @@ async def handle_calendar_multiget(
     try:
         query = parser(body_bytes, max_hrefs=ctx.max_multiget_hrefs)
     except ValueError as err:
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
     prop_mode_ms = None
     async with ctx.store.transaction(write=False):
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
         found, missing, coll = await _load_resources(
             ctx,
+            webdav_ctx,
             request,
-            webdav_ctx.store,
             collection_id,
             target_href,
             query,
@@ -198,7 +197,7 @@ async def handle_calendar_multiget(
         )
         default_tz = await _resolve_default_tz(ctx, coll, query.calendar_data_spec)
         if query.prop_mode != PropfindMode.PROP:
-            owner_href = await resolve_owner_href(ctx)
+            owner_href = await resolve_owner_href(webdav_ctx)
             prop_mode_targets, caller_known = await snapshot_all_resource_targets(
                 ctx, found, current_user(request), owner_href
             )

@@ -8,7 +8,6 @@ from aiohttp import web
 
 from icaldav.engine.proppatch import validate_calendar_collection_props
 from icaldav.protocol import CALDAV, CalDavError, CalDavProp
-from icaldav.server.access import check_privileges
 from icaldav.server.collections import (
     check_bind_on_parent,
     has_calendar_ancestor,
@@ -24,6 +23,7 @@ from icaldav.server.http import (
 )
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
+from icaldav.webdav.server.access import check_privileges
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
@@ -122,7 +122,9 @@ class CollectionHandler:
         coll: CollectionPath,
         parent: CollectionPath,
     ) -> None:
-        parent_kind = await check_bind_on_parent(request, self.ctx, parent)
+        parent_kind = await check_bind_on_parent(
+            request, self.ctx, self.webdav_ctx, parent
+        )
         parsed_if = await evaluate_if_header(
             request,
             self.webdav_ctx,
@@ -157,7 +159,7 @@ class CollectionHandler:
     async def _reject_create_principals(
         self, request: web.Request, segments: list[str]
     ) -> NoReturn:
-        await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        await check_privileges(request, self.webdav_ctx, [("/", _BIND_PRIV)])
         target_path = f"/{'/'.join(segments)}/"
         await evaluate_if_header(
             request,
@@ -181,7 +183,7 @@ class CollectionHandler:
         self, request: web.Request, segments: list[str], *, is_calendar: bool
     ) -> NoReturn:
         """Reject `MKCOL`/`MKCALENDAR` under `/.well-known/` after ACL and `If` checks."""
-        await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        await check_privileges(request, self.webdav_ctx, [("/", _BIND_PRIV)])
         target_path = f"/{'/'.join(segments)}/"
         auth = (target_path, "/") if is_calendar else (target_path,)
         await evaluate_if_header(
@@ -200,7 +202,7 @@ class CollectionHandler:
         if not all(is_valid_collection_segment(seg) for seg in segments):
             raise DavHttpError(400, "Bad Request: Invalid MKCALENDAR path")
         if not segments:
-            await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+            await check_privileges(request, self.webdav_ctx, [("/", _BIND_PRIV)])
             await evaluate_if_header(
                 request, self.webdav_ctx, "/", authorized_paths=("/",)
             )

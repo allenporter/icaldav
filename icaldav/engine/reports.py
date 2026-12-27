@@ -41,16 +41,12 @@ from icaldav.engine.models import (
     FreeBusyQuery,
     ReportMultiStatus,
     ReportResource,
-    ResourceTarget,
 )
 from icaldav.engine.property_specs import (
     evaluate_resource_properties,
     evaluate_target,
-    required_privilege_for_prop,
-)
-from icaldav.engine.target_loader import (
     load_calendar_resource_target,
-    resolve_caller_principal_and_groups,
+    required_privilege_for_prop,
 )
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.protocol import CALDAV, CalDavProp
@@ -62,6 +58,8 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -157,7 +155,7 @@ async def _evaluate_matched_query_responses(
     resolved_tz: tzinfo,
     user_id: str | None,
     owner_href: str | None,
-    resource_targets: Mapping[str, ResourceTarget] | None,
+    resource_targets: Mapping[str, WebDavResourceTarget] | None,
     caller_known: bool | None,
 ) -> WebDavMultiStatus:
     """Evaluate requested props or ALLPROP/PROPNAME for matched `calendar-query` resources."""
@@ -239,7 +237,7 @@ async def evaluate_calendar_query(
     owner_href: str | None = None,
     allowed_hrefs: Collection[str] | None = None,
     resources: Sequence[CalendarResource] | None = None,
-    resource_targets: Mapping[str, ResourceTarget] | None = None,
+    resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
     default_tz: tzinfo | None = None,
     caller_known: bool | None = None,
 ) -> WebDavMultiStatus:
@@ -301,7 +299,7 @@ async def evaluate_calendar_query(
 def build_multiget_prop_mode_multistatus(
     found_resources: Sequence[CalendarResource],
     missing_hrefs: Sequence[str],
-    resource_targets: Mapping[str, ResourceTarget],
+    resource_targets: Mapping[str, WebDavResourceTarget],
     prop_mode: PropfindMode,
     *,
     caller_known: bool,

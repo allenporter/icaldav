@@ -10,17 +10,17 @@ from icaldav.engine.collections import (
     list_child_collections,
     list_descendant_collections,
 )
-from icaldav.server.access import (
-    check_privileges,
-    collection_href,
-    filter_collection_paths,
-    filter_collection_resources,
-    filter_hrefs_by_privileges,
-    has_any_privilege,
-)
 from icaldav.server.context import ServerContext
 from icaldav.server.http import collection_ancestors
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
+from icaldav.webdav.server.access import (
+    check_privileges,
+    collection_href,
+    filter_collection_paths,
+    filter_hrefs_by_privileges,
+    has_any_privilege,
+)
+from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
@@ -42,9 +42,31 @@ async def has_child_collections(store: CalendarStore, coll: CollectionPath) -> b
     return bool(await list_descendant_collections(store, coll))
 
 
+async def filter_collection_resources(
+    request: web.Request,
+    ctx: ServerContext,
+    webdav_ctx: WebDavContext,
+    coll: CollectionPath,
+    privileges: Sequence[PropertyTag],
+    *,
+    require_all: bool = False,
+) -> list[CalendarResource]:
+    """Return child resources in `coll` for which the caller satisfies `privileges`."""
+    resources = await ctx.store.get_resources(coll)
+    allowed = await filter_hrefs_by_privileges(
+        request,
+        webdav_ctx,
+        (res.href for res in resources),
+        privileges,
+        require_all=require_all,
+    )
+    return [res for res in resources if res.href in allowed]
+
+
 async def check_bind_on_parent(
     request: web.Request,
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     parent: CollectionPath,
 ) -> CollectionKind | None:
     """Enforce `DAV:bind` on `parent` without leaking private parent existence.
@@ -54,18 +76,20 @@ async def check_bind_on_parent(
     so unauthorized probes match missing-parent `403 <D:href>/</D:href>` responses.
     """
     if parent.canonical == "/":
-        await check_privileges(request, ctx, [("/", _BIND_PRIV)])
+        await check_privileges(request, webdav_ctx, [("/", _BIND_PRIV)])
         return CollectionKind.COLLECTION
     parent_kind = await ctx.store.get_collection_kind(parent)
     if parent_kind is None:
-        await check_privileges(request, ctx, [("/", _BIND_PRIV)])
+        await check_privileges(request, webdav_ctx, [("/", _BIND_PRIV)])
         return None
     parent_href = collection_href(parent)
     if parent_kind == CollectionKind.COLLECTION and await has_any_privilege(
-        request, ctx, parent_href, (_BIND_PRIV,)
+        request, webdav_ctx, parent_href, (_BIND_PRIV,)
     ):
         return parent_kind
-    await check_privileges(request, ctx, [("/", _BIND_PRIV), (parent_href, _BIND_PRIV)])
+    await check_privileges(
+        request, webdav_ctx, [("/", _BIND_PRIV), (parent_href, _BIND_PRIV)]
+    )
     return parent_kind
 
 
@@ -127,6 +151,7 @@ async def is_valid_copymove_dest(
 async def load_expand_depth_targets(
     request: web.Request,
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     target_href: str,
     required_privs: tuple[PropertyTag, ...],
     *,
@@ -140,7 +165,7 @@ async def load_expand_depth_targets(
     if coll_kind == CollectionKind.CALENDAR:
         return (
             await filter_collection_resources(
-                request, ctx, target_coll, required_privs, require_all=True
+                request, ctx, webdav_ctx, target_coll, required_privs, require_all=True
             ),
             None,
         )
@@ -149,7 +174,7 @@ async def load_expand_depth_targets(
             None,
             await filter_collection_paths(
                 request,
-                ctx,
+                webdav_ctx,
                 await list_child_collections(ctx.store, target_coll),
                 required_privs,
                 require_all=True,
@@ -161,6 +186,7 @@ async def load_expand_depth_targets(
 async def collect_calendar_resources_under(
     request: web.Request,
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     root: CollectionPath | None,
     privileges: Sequence[PropertyTag],
 ) -> list[tuple[CollectionPath, list[CalendarResource]]]:
@@ -175,7 +201,7 @@ async def collect_calendar_resources_under(
     ]
     allowed_coll_hrefs = await filter_hrefs_by_privileges(
         request,
-        ctx,
+        webdav_ctx,
         (collection_href(coll) for coll in calendar_colls),
         privileges,
     )
@@ -183,7 +209,9 @@ async def collect_calendar_resources_under(
     for coll in calendar_colls:
         if collection_href(coll) not in allowed_coll_hrefs:
             continue
-        resources = await filter_collection_resources(request, ctx, coll, privileges)
+        resources = await filter_collection_resources(
+            request, ctx, webdav_ctx, coll, privileges
+        )
         if resources:
             collected.append((coll, resources))
     return collected

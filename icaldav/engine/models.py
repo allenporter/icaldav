@@ -9,105 +9,13 @@ RFC References:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
-from enum import StrEnum
-from typing import Literal
 
 from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.validation import extract_calendar_uid
-from icaldav.store.types import CollectionKind, PrincipalInfo
-from icaldav.webdav.engine.acl import AccessControlEntry
-from icaldav.webdav.engine.models import PropfindMode, SpecialPropertyValue
+from icaldav.webdav.engine.models import PropfindMode
 from icaldav.webdav.protocol import unquote_etag
-from icaldav.webdav.store.types import LockRecord, PropertyTag, ResourcePath
-
-
-class ResourceKind(StrEnum):
-    """Resource entity classification for WebDAV/CalDAV resources."""
-
-    PRINCIPAL = "principal"
-    COLLECTION = "collection"
-    ROOT = "root"
-    CALENDAR = "calendar"
-    RESOURCE = "resource"
-
-
-@dataclass(frozen=True)
-class ResourceTarget:
-    """Domain model capturing target resource context for WebDAV property responses.
-
-    Attributes:
-        href: Canonical relative URI path string (e.g. "/", "/principals/user/", "/work/").
-        kind: Explicit ResourceKind classification.
-        displayname: Optional human-readable display name string.
-        etag: Optional entity tag string for cache control.
-        sync_token: Optional synchronization token URI for RFC 6578 WebDAV Sync.
-        principal: Optional PrincipalInfo metadata object for WebDAV autodiscovery properties.
-        custom_properties: Optional mapping of custom property tags to string values.
-    """
-
-    href: str
-    kind: ResourceKind
-    displayname: str | None = None
-    etag: str | None = None
-    content_type: str | None = None
-    """Optional HTTP Content-Type media type returned by GET (RFC 4918 §15.5)."""
-
-    content_length: int | None = None
-    """Optional HTTP Content-Length byte count returned by GET (RFC 4918 §15.4)."""
-
-    created_at: datetime | None = None
-    """Optional UTC creation timestamp (RFC 4918 §15.1)."""
-
-    last_modified: datetime | None = None
-    """Optional UTC timestamp of the last body change (RFC 4918 §15.7)."""
-
-    sync_token: str | None = None
-    principal: PrincipalInfo | None = None
-    custom_properties: dict[PropertyTag, str] | None = None
-    max_resource_size: int | None = None
-    """Optional maximum calendar object resource size in octets (RFC 4791 §5.2.5)."""
-
-    acl: tuple[AccessControlEntry, ...] | None = None
-    """Optional deserialized per-resource ACL (`()` is explicit fail-closed empty; `None` falls back to default owner ACL)."""
-
-    owner_href: str | None = None
-    """Optional canonical owner principal URL for ACL evaluation and DAV:owner (RFC 3744 §5.1)."""
-
-    active_locks: tuple[LockRecord, ...] = ()
-    """Active WebDAV write locks covering this resource (RFC 4918 §15.8)."""
-
-    target_principal: PrincipalInfo | None = None
-    """Principal metadata for `ResourceKind.PRINCIPAL` resources, distinct from caller `principal`."""
-
-    principal_groups: frozenset[str] = frozenset()
-    """Recursive group principal URLs containing the authenticated caller (RFC 3744 §2, §5.5.1)."""
-
-    target_group_members: tuple[str, ...] = ()
-    """Direct registered member principal URLs for `ResourceKind.PRINCIPAL` resources (RFC 3744 §4.3)."""
-
-    target_group_membership: tuple[str, ...] = ()
-    """Direct group principal URLs containing a `ResourceKind.PRINCIPAL` target (RFC 3744 §4.4)."""
-
-    parent_collection_kind: CollectionKind | None = None
-    """Kind of the enclosing collection for `ResourceKind.RESOURCE` targets."""
-
-    @property
-    def principal_path(self) -> str | None:
-        """Return the authenticated caller's principal URL, or None if unauthenticated."""
-        return self.principal.principal_path if self.principal else None
-
-    @property
-    def current_user_principal(
-        self,
-    ) -> str | Literal[SpecialPropertyValue.UNAUTHENTICATED]:
-        """Return authenticated principal URL or `UNAUTHENTICATED` (RFC 5397 §3)."""
-        return (
-            self.principal.principal_path
-            if self.principal
-            else SpecialPropertyValue.UNAUTHENTICATED
-        )
+from icaldav.webdav.store.types import PropertyTag, ResourcePath
 
 
 @dataclass

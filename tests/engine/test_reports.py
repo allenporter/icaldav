@@ -12,8 +12,6 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
-    ResourceKind,
-    ResourceTarget,
     SyncCollectionQuery,
 )
 from icaldav.engine.reports import (
@@ -30,6 +28,10 @@ from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.engine.property_specs import (
+    WebDavResourceKind,
+    WebDavResourceTarget,
+)
 from icaldav.webdav.protocol import Depth
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV
@@ -209,9 +211,9 @@ async def test_evaluate_calendar_query_projects_live_dead_and_missing_props() ->
     assert [ps.status_code for ps in only_missing.responses[0].propstats] == [404]
 
     get_props = AsyncMock(return_value={})
-    snapshot_target = ResourceTarget(
+    snapshot_target = WebDavResourceTarget(
         href=res.href,
-        kind=ResourceKind.RESOURCE,
+        kind=WebDavResourceKind.RESOURCE,
         etag="snap-etag",
         custom_properties={custom_tag: "green"},
     )

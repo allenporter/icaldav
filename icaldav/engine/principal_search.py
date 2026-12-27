@@ -9,7 +9,6 @@ from icaldav.engine.collections import (
     resolve_internal_href,
 )
 from icaldav.engine.expand import _ExpandState, extract_property_hrefs
-from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.engine.principal_reports import (
     UnsupportedReportError,
     evaluate_privileged_props,
@@ -18,7 +17,6 @@ from icaldav.engine.property_specs import (
     required_privilege_for_prop,
     resolve_single_prop,
 )
-from icaldav.engine.target_loader import resolve_caller_principal_and_groups
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.principal import PrincipalInfo
 from icaldav.store.types import CalendarStore, PrincipalStore
@@ -29,7 +27,14 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.engine.principals import principal_display_name
+from icaldav.webdav.engine.principals import (
+    principal_display_name,
+    resolve_caller_principal_and_groups,
+)
+from icaldav.webdav.engine.property_specs import (
+    WebDavResourceKind,
+    WebDavResourceTarget,
+)
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
 from icaldav.webdav.store.types import PropertyTag
 
@@ -89,7 +94,7 @@ def _matches_criterion(principal: PrincipalInfo, criterion: SearchCriteria) -> b
 
 async def _resolve_search_scopes(
     state: _ExpandState,
-    target: ResourceTarget,
+    target: WebDavResourceTarget,
     canonical_href: str,
     apply_to_pcs: bool,
 ) -> tuple[str, ...]:
@@ -142,7 +147,9 @@ async def _evaluate_search_candidate(
     p_target = await state.load_target(principal.principal_path)
     if p_target is None:
         return None
-    return evaluate_privileged_props(p_target, props, granted)
+    return evaluate_privileged_props(
+        p_target, props, granted, max_resource_size=state.max_resource_size
+    )
 
 
 async def _collect_principal_search_responses(
@@ -210,13 +217,11 @@ async def evaluate_principal_search(
                 max_resource_size=max_resource_size,
                 origin=origin,
                 include_locks=_LOCKDISCOVERY_TAG in spec_tags,
-                include_group_members=_GROUP_MEMBER_SET_TAG in spec_tags,
-                include_group_membership=_GROUP_MEMBERSHIP_TAG in spec_tags,
             )
             target = await state.load_target(canonical_href)
             if target is None:
                 raise FileNotFoundError(f"Resource not found: {query.href}")
-            if target.kind == ResourceKind.RESOURCE:
+            if target.kind == WebDavResourceKind.RESOURCE:
                 raise UnsupportedReportError(
                     f"DAV:principal-property-search REPORT is not supported on {target.kind}"
                 )

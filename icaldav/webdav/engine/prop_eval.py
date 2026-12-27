@@ -247,18 +247,31 @@ def evaluate_resource_properties(
     specs: Mapping[PropertyTag, PropertySpec],
     *,
     granted: set[PropertyTag] | None = None,
+    overrides: Mapping[PropertyTag, PropertyValue] | None = None,
+    caller_known: bool | None = None,
 ) -> WebDavResourceStatus:
-    """Evaluate deduplicated explicit properties on `ctx`, enforcing `granted` if supplied."""
+    """Evaluate deduplicated explicit properties on `ctx`, enforcing ACL grants if supplied."""
     ok_props: dict[PropertyTag, PropertyValue] = {}
     forbidden_props: dict[PropertyTag, PropertyValue | None] = {}
     err_props: dict[PropertyTag, PropertyValue | None] = {}
+    lazy_granted: set[PropertyTag] | None = None
     for tag in dict.fromkeys(requested_props):
-        if (
-            granted is not None
-            and ctx.acl_enabled
-            and required_privilege_for_prop(tag, specs) not in granted
-        ):
-            forbidden_props[tag] = None
+        if granted is not None:
+            if (
+                ctx.acl_enabled
+                and required_privilege_for_prop(tag, specs) not in granted
+            ):
+                forbidden_props[tag] = None
+                continue
+        elif caller_known is not None:
+            allowed, lazy_granted = _is_prop_allowed(
+                specs.get(tag), lazy_granted, ctx, caller_known=caller_known
+            )
+            if not allowed:
+                forbidden_props[tag] = None
+                continue
+        if overrides is not None and tag in overrides:
+            ok_props[tag] = overrides[tag]
             continue
         val = resolve_single_prop(ctx, tag, specs)
         if val is not None:

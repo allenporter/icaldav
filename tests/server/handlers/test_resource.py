@@ -10,13 +10,13 @@ from aiohttp.base_protocol import BaseProtocol
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
-from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.acl import serialize_acl
+from icaldav.webdav.server.access import USER_REQUEST_KEY
 from icaldav.webdav.server.http import REQUEST_TARGET_KEY, DavHttpError, RequestTarget
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavProp, qname

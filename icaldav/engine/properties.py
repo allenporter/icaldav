@@ -1,19 +1,9 @@
-"""WebDAV / CalDAV PROPFIND evaluation and property resolution facade.
-
-RFC References:
-    - RFC 4918: WebDAV Core (PROPFIND)
-    - RFC 3253 Section 3.8: DAV:expand-property REPORT
-    - RFC 4791: CalDAV Core
-    - RFC 3744: WebDAV Access Control Protocol
-"""
+"""CalDAV PROPFIND evaluation facade built on `icaldav.webdav.engine.propfind`."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 
-from icaldav.engine.collections import (
-    select_child_collections,
-)
 from icaldav.engine.expand import (
     MAX_EXPAND_PROPERTY_EXPANSIONS as MAX_EXPAND_PROPERTY_EXPANSIONS,
 )
@@ -23,114 +13,25 @@ from icaldav.engine.expand import (
 from icaldav.engine.expand import (
     evaluate_expand_property as evaluate_expand_property,
 )
-from icaldav.engine.models import ResourceKind
 from icaldav.engine.principal_search import (
     evaluate_principal_search as evaluate_principal_search,
-)
-from icaldav.engine.property_specs import (
-    DEFAULT_SUPPORTED_CALENDAR_DATA as DEFAULT_SUPPORTED_CALENDAR_DATA,
-)
-from icaldav.engine.property_specs import (
-    DEFAULT_SUPPORTED_COMPONENTS as DEFAULT_SUPPORTED_COMPONENTS,
 )
 from icaldav.engine.property_specs import (
     PROPERTY_SPECS as PROPERTY_SPECS,
 )
 from icaldav.engine.property_specs import (
-    SUPPORTED_COLLATIONS as SUPPORTED_COLLATIONS,
-)
-from icaldav.engine.property_specs import (
-    PropertySpec as PropertySpec,
+    build_caldav_propfind_deps,
 )
 from icaldav.engine.property_specs import (
     evaluate_resource_properties as evaluate_resource_properties,
 )
 from icaldav.engine.property_specs import (
-    evaluate_target,
-)
-from icaldav.engine.property_specs import (
-    required_privilege_for_prop as required_privilege_for_prop,
-)
-from icaldav.engine.property_specs import (
     required_privileges_for_propfind as required_privileges_for_propfind,
 )
-from icaldav.engine.property_specs import (
-    required_privileges_for_props as required_privileges_for_props,
-)
-from icaldav.engine.target_loader import (
-    PRINCIPALS_COLLECTION_PATH as PRINCIPALS_COLLECTION_PATH,
-)
-from icaldav.engine.target_loader import (
-    RESERVED_TOP_LEVEL_SEGMENTS as RESERVED_TOP_LEVEL_SEGMENTS,
-)
-from icaldav.engine.target_loader import (
-    build_target_context,
-    load_root_child_target,
-)
-from icaldav.engine.target_loader import (
-    is_direct_child_collection as is_direct_child_collection,
-)
-from icaldav.engine.target_loader import (
-    list_root_child_collections as list_root_child_collections,
-)
-from icaldav.engine.target_loader import (
-    load_calendar_resource_target as load_calendar_resource_target,
-)
-from icaldav.engine.target_loader import (
-    resolve_caller_principal_and_groups as resolve_caller_principal_and_groups,
-)
-from icaldav.store.principal import PrincipalInfo, PrincipalStore
-from icaldav.store.types import CalendarResource, CalendarStore
-from icaldav.webdav.engine.models import (
-    PropfindMode,
-    PropfindQuery,
-    PropfindRequest,
-    WebDavMultiStatus,
-    WebDavResourceStatus,
-)
-from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
-from icaldav.webdav.store.types import CollectionPath, PropertyTag
-
-_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
-_LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
-_GROUP_MEMBER_SET_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBER_SET)
-_GROUP_MEMBERSHIP_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP)
-
-
-async def _evaluate_child_collections(
-    store: CalendarStore,
-    parent: CollectionPath,
-    req: PropfindRequest,
-    *,
-    principal: PrincipalInfo | None,
-    principal_groups: frozenset[str],
-    caller_known: bool,
-    owner_href: str | None,
-    max_resource_size: int | None,
-    allowed_child_hrefs: Collection[str] | None,
-    collections: Sequence[CollectionPath] | None,
-    include_locks: bool,
-    include_acl: bool,
-) -> list[WebDavResourceStatus]:
-    """Evaluate direct child collections of `parent`, deduplicating by canonical path."""
-    child_colls = await select_child_collections(
-        store, parent, collections, allowed_child_hrefs
-    )
-    results: list[WebDavResourceStatus] = []
-    for coll in child_colls:
-        child_ctx = await load_root_child_target(
-            store,
-            coll,
-            principal=principal,
-            principal_groups=principal_groups,
-            owner_href=owner_href,
-            max_resource_size=max_resource_size,
-            include_locks=include_locks,
-            include_acl=include_acl,
-        )
-        if child_ctx is not None:
-            results.append(evaluate_target(child_ctx, req, caller_known=caller_known))
-    return results
+from icaldav.store.types import CalendarResource, CalendarStore, PrincipalStore
+from icaldav.webdav.engine.models import PropfindQuery, WebDavMultiStatus
+from icaldav.webdav.engine.propfind import evaluate_webdav_propfind
+from icaldav.webdav.store.types import CollectionPath
 
 
 async def evaluate_propfind(
@@ -140,86 +41,40 @@ async def evaluate_propfind(
     *,
     owner_href: str | None = None,
     max_resource_size: int | None = None,
-    allowed_child_hrefs: Collection[str] | None = None,
     resources: Sequence[CalendarResource] | None = None,
     collections: Sequence[CollectionPath] | None = None,
 ) -> WebDavMultiStatus:
-    """Perform a logical WebDAV PROPFIND query against the storage layer."""
-    req = query.request
-    include_locks = req.mode == PropfindMode.ALLPROP or (
-        req.mode == PropfindMode.PROP and _LOCKDISCOVERY_TAG in req.props
+    """Evaluate a CalDAV PROPFIND query via `evaluate_webdav_propfind`."""
+    deps = build_caldav_propfind_deps(
+        store,
+        principal_store,
+        owner_href=owner_href,
+        max_resource_size=max_resource_size,
     )
-    include_acl = req.mode == PropfindMode.PROPNAME or any(
-        required_privilege_for_prop(tag) != _READ_PRIV for tag in req.props
+    allowed_res = {res.href for res in resources} if resources is not None else None
+    allowed_colls = (
+        {f"{c.canonical}/" for c in collections if c.canonical != "/.well-known"}
+        if collections is not None
+        else None
     )
-    include_group_members = _GROUP_MEMBER_SET_TAG in req.props
-    include_group_membership = _GROUP_MEMBERSHIP_TAG in req.props
-    # Lock order is always store -> principal_store to prevent AB-BA deadlocks with handlers.
-    async with store.transaction(write=False):
-        async with principal_store.transaction(write=False):
-            (
-                caller_known,
-                principal,
-                principal_groups,
-            ) = await resolve_caller_principal_and_groups(
-                principal_store, query.user_id
-            )
-            ctx = await build_target_context(
-                store,
-                principal_store,
-                query.href,
-                principal,
-                principal_groups,
-                owner_href,
-                max_resource_size,
-                include_locks=include_locks,
-                include_acl=include_acl,
-                include_group_members=include_group_members,
-                include_group_membership=include_group_membership,
-            )
-    responses: list[WebDavResourceStatus] = [
-        evaluate_target(ctx, req, caller_known=caller_known)
-    ]
+    seen: set[str] = set()
 
-    parent_coll = CollectionPath(path=query.href.rstrip("/") or "/")
-    if (
-        query.depth > 0
-        and ctx.kind in (ResourceKind.ROOT, ResourceKind.COLLECTION)
-        and parent_coll.canonical != "/principals"
-    ):
-        responses.extend(
-            await _evaluate_child_collections(
-                store,
-                parent_coll,
-                req,
-                principal=principal,
-                principal_groups=principal_groups,
-                caller_known=caller_known,
-                owner_href=owner_href,
-                max_resource_size=max_resource_size,
-                allowed_child_hrefs=allowed_child_hrefs,
-                collections=collections,
-                include_locks=include_locks,
-                include_acl=include_acl,
-            )
-        )
-    elif query.depth > 0 and ctx.kind == ResourceKind.CALENDAR:
-        child_list = (
-            await store.get_resources(parent_coll) if resources is None else resources
-        )
-        for res in child_list:
-            if allowed_child_hrefs is not None and res.href not in allowed_child_hrefs:
-                continue
-            child_ctx = await load_calendar_resource_target(
-                store,
-                res,
-                caller=principal,
-                owner_href=owner_href,
-                include_props=True,
-                include_acl=include_acl,
-                include_locks=include_locks,
-                principal_groups=principal_groups,
-            )
-            responses.append(evaluate_target(child_ctx, req, caller_known=caller_known))
+    def _allow_member(href: str, _raw_acl: str | None) -> bool:
+        if href == "/.well-known/" or href in seen:
+            return False
+        if (
+            allowed_res is not None
+            and not href.endswith("/")
+            and href not in allowed_res
+        ):
+            return False
+        if (
+            allowed_colls is not None
+            and href.endswith("/")
+            and href not in allowed_colls
+        ):
+            return False
+        seen.add(href)
+        return True
 
-    return WebDavMultiStatus(responses=responses)
+    return await evaluate_webdav_propfind(deps, query, allow_member=_allow_member)
