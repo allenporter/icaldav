@@ -37,6 +37,7 @@ from icaldav.webdav.server.http import (
     RequestTarget,
     get_request_segments,
     parse_depth_header,
+    request_has_trailing_slash,
     resolve_canonical_uri_path,
     xml_response,
 )
@@ -78,7 +79,7 @@ def _resolve_target(request: web.Request) -> RequestTarget:
     return RequestTarget(
         segments=segments,
         is_collection=not segments,
-        has_trailing_slash=not segments or request.raw_path.endswith("/"),
+        has_trailing_slash=not segments or request_has_trailing_slash(request),
         is_principal=bool(segments),
     )
 
