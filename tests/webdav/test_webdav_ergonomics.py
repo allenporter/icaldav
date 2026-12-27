@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.webdav.server import (
     DavHttpError,
@@ -18,6 +17,8 @@ from icaldav.webdav.store.memory_sidecars import MemoryLockStore
 from icaldav.webdav.store.types import CollectionPath, ResourceMeta, ResourcePath
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
 from tests.webdav.test_minimal_virtual_fs import MinimalVirtualFsStore
+
+from .conftest import AiohttpClientFactory
 
 _ALLOWED_EXTENSIONS = (".note", ".pdf")
 
@@ -99,7 +100,9 @@ def test_supernote_ergonomics_has_zero_ical_imports() -> None:
     )
 
 
-async def test_virtual_fs_streaming_range_nosniff_locks_and_policy() -> None:
+async def test_virtual_fs_streaming_range_nosniff_locks_and_policy(
+    aiohttp_client: AiohttpClientFactory,
+) -> None:
     store = MinimalVirtualFsStore()
     await store.create_collection(CollectionPath(path="/Note"))
     await store.create_collection(CollectionPath(path="/Archive"))
@@ -110,74 +113,72 @@ async def test_virtual_fs_streaming_range_nosniff_locks_and_policy() -> None:
         policy=SupernotePolicy(),
         max_resource_size=4 * 1024 * 1024,
     )
-    async with TestServer(router.create_app()) as server, TestClient(server) as client:
-        block = bytes(range(256)) * 1024  # 256 KiB
-        payload = block * 6  # 1.5 MiB
+    client = await aiohttp_client(router.create_app())
+    block = bytes(range(256)) * 1024  # 256 KiB
+    payload = block * 6  # 1.5 MiB
 
-        async def _chunks() -> AsyncIterator[bytes]:
-            for _ in range(6):
-                yield block
+    async def _chunks() -> AsyncIterator[bytes]:
+        for _ in range(6):
+            yield block
 
-        put_resp = await client.put(
-            "/Note/sketch.note",
-            data=_chunks(),
-            headers={"Content-Type": "application/octet-stream"},
-        )
-        assert put_resp.status == 201
-        etag = put_resp.headers["ETag"]
+    put_resp = await client.put(
+        "/Note/sketch.note",
+        data=_chunks(),
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert put_resp.status == 201
+    etag = put_resp.headers["ETag"]
 
-        range_resp = await client.get(
-            "/Note/sketch.note",
-            headers={"Range": "bytes=1024-2047", "If-Range": etag},
-        )
-        assert range_resp.status == 206
-        assert range_resp.headers["Accept-Ranges"] == "bytes"
-        assert range_resp.headers["X-Content-Type-Options"] == "nosniff"
-        assert range_resp.headers["Content-Range"] == f"bytes 1024-2047/{len(payload)}"
-        assert await range_resp.read() == payload[1024:2048]
+    range_resp = await client.get(
+        "/Note/sketch.note",
+        headers={"Range": "bytes=1024-2047", "If-Range": etag},
+    )
+    assert range_resp.status == 206
+    assert range_resp.headers["Accept-Ranges"] == "bytes"
+    assert range_resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert range_resp.headers["Content-Range"] == f"bytes 1024-2047/{len(payload)}"
+    assert await range_resp.read() == payload[1024:2048]
 
-        # Policy rejections: read-only /Archive and disallowed extension.
-        assert (await client.put("/Archive/old.pdf", data=b"%PDF")).status == 403
-        assert (await client.request("MKCOL", "/Archive/sub")).status == 403
-        assert (await client.delete("/Archive/old.pdf")).status == 403
-        assert (
-            await client.delete("/Archive/old.pdf", headers={"If-Match": '"stale"'})
-        ).status == 403
-        assert (await client.put("/Note/script.sh", data=b"#!/bin/sh")).status == 415
+    # Policy rejections: read-only /Archive and disallowed extension.
+    assert (await client.put("/Archive/old.pdf", data=b"%PDF")).status == 403
+    assert (await client.request("MKCOL", "/Archive/sub")).status == 403
+    assert (await client.delete("/Archive/old.pdf")).status == 403
+    assert (
+        await client.delete("/Archive/old.pdf", headers={"If-Match": '"stale"'})
+    ).status == 403
+    assert (await client.put("/Note/script.sh", data=b"#!/bin/sh")).status == 415
 
-        # Unmapped LOCK creates empty .note resource (201) and collection LOCK supports indirect refresh.
-        lock_body = build_lock_request_xml(scope="exclusive", owner="supernote")
-        unmapped_resp = await client.request(
-            "LOCK", "/Note/draft.note", data=lock_body, headers={"Depth": "0"}
+    # Unmapped LOCK creates empty .note resource (201) and collection LOCK supports indirect refresh.
+    lock_body = build_lock_request_xml(scope="exclusive", owner="supernote")
+    unmapped_resp = await client.request(
+        "LOCK", "/Note/draft.note", data=lock_body, headers={"Depth": "0"}
+    )
+    assert unmapped_resp.status == 201
+    draft_token = unmapped_resp.headers["Lock-Token"].strip("<>")
+    assert parse_lock_response_xml(await unmapped_resp.read())[0].token == draft_token
+    assert (
+        await client.put(
+            "/Note/draft.note",
+            data=b"note-bytes",
+            headers={"If": f"(<{draft_token}>)"},
         )
-        assert unmapped_resp.status == 201
-        draft_token = unmapped_resp.headers["Lock-Token"].strip("<>")
-        assert (
-            parse_lock_response_xml(await unmapped_resp.read())[0].token == draft_token
+    ).status == 204
+    assert (
+        await client.request(
+            "UNLOCK", "/Note/draft.note", headers={"Lock-Token": f"<{draft_token}>"}
         )
-        assert (
-            await client.put(
-                "/Note/draft.note",
-                data=b"note-bytes",
-                headers={"If": f"(<{draft_token}>)"},
-            )
-        ).status == 204
-        assert (
-            await client.request(
-                "UNLOCK", "/Note/draft.note", headers={"Lock-Token": f"<{draft_token}>"}
-            )
-        ).status == 204
+    ).status == 204
 
-        coll_lock_resp = await client.request(
-            "LOCK", "/Note/", data=lock_body, headers={"Depth": "infinity"}
-        )
-        assert coll_lock_resp.status == 200
-        coll_token = coll_lock_resp.headers["Lock-Token"].strip("<>")
-        refresh_resp = await client.request(
-            "LOCK",
-            "/Note/sketch.note",
-            headers={"If": f"(<{coll_token}>)", "Depth": "0"},
-        )
-        assert refresh_resp.status == 200
-        assert "Lock-Token" not in refresh_resp.headers
-        assert parse_lock_response_xml(await refresh_resp.read())[0].token == coll_token
+    coll_lock_resp = await client.request(
+        "LOCK", "/Note/", data=lock_body, headers={"Depth": "infinity"}
+    )
+    assert coll_lock_resp.status == 200
+    coll_token = coll_lock_resp.headers["Lock-Token"].strip("<>")
+    refresh_resp = await client.request(
+        "LOCK",
+        "/Note/sketch.note",
+        headers={"If": f"(<{coll_token}>)", "Depth": "0"},
+    )
+    assert refresh_resp.status == 200
+    assert "Lock-Token" not in refresh_resp.headers
+    assert parse_lock_response_xml(await refresh_resp.read())[0].token == coll_token
