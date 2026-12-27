@@ -1179,6 +1179,8 @@ async def test_lock_and_unlock_hold_write_transaction() -> None:
         ("create_lock", True),
         ("get_lock", True),
         ("refresh_lock", True),
+        # Pre-lock read verifies caller privilege before probing for unexpected body bytes.
+        ("get_lock", False),
         ("get_lock", True),
         ("delete_lock", True),
     ]

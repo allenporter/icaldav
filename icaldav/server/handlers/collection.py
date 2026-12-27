@@ -25,13 +25,13 @@ from icaldav.server.http import (
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.http import read_xml_request_body
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
     enforce_write_locks,
     evaluate_if_header,
 )
 from icaldav.webdav.server.observers import notify_collection_created
+from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.proppatch import build_proppatch_response_xml
 from icaldav.xml.proppatch import (

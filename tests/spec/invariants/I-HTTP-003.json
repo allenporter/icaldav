@@ -1,0 +1,151 @@
+{
+  "id": "I-HTTP-003",
+  "title": "Non-Cacheable Responses on WebDAV/CalDAV Authoring Methods",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.2",
+      "line_start": 2450,
+      "line_end": 2451,
+      "quote": "This method is idempotent, but not safe (see Section 9.1 of [RFC2616]).  Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2593,
+      "line_end": 2594,
+      "quote": "This method is idempotent, but not safe (see Section 9.1 of [RFC2616]).  Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8",
+      "line_start": 2838,
+      "line_end": 2839,
+      "quote": "This method is idempotent, but not safe (see Section 9.1 of [RFC2616]).  Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9",
+      "line_start": 3157,
+      "line_end": 3158,
+      "quote": "This method is idempotent, but not safe (see Section 9.1 of [RFC2616]).  Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.10",
+      "line_start": 3391,
+      "line_end": 3392,
+      "quote": "This method is neither idempotent nor safe (see Section 9.1 of [RFC2616]).  Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.11",
+      "line_start": 3784,
+      "line_end": 3785,
+      "quote": "This method is idempotent, but not safe (see Section 9.1 of [RFC2616]).  Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.1",
+      "line_start": 1168,
+      "line_end": 1168,
+      "quote": "The response MUST include a Cache-Control:no-cache header."
+    }
+  ],
+  "statement": "Responses (including 2xx, 400, 401, 403, 404, 405, 412, 413, 415, and 423) to COPY, MOVE, PROPPATCH, MKCOL, LOCK, and UNLOCK MUST include a bare Cache-Control directive of no-store or no-cache (not parameterized no-cache=\"field\"). MKCALENDAR responses MUST include bare Cache-Control: no-cache (or no-store on 401 Unauthorized).",
+  "rationale": "Intermediate caches serving stored authoring-method responses cause stale state and skipped side effects on retries; 401 Unauthorized responses on MKCALENDAR permit no-store to stay aligned with credential-protection rules.",
+  "check": "http_non_cacheable_header",
+  "positive_examples": [
+    {
+      "name": "copy-201-sends-no-store",
+      "operation": {
+        "kind": "non_cacheable_method",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      }
+    },
+    {
+      "name": "proppatch-207-sends-no-cache",
+      "operation": {
+        "kind": "non_cacheable_method",
+        "method": "PROPPATCH"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "private, no-cache"
+      }
+    },
+    {
+      "name": "mkcalendar-201-sends-no-cache",
+      "operation": {
+        "kind": "mkcalendar_no_cache",
+        "method": "MKCALENDAR"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-cache"
+      }
+    },
+    {
+      "name": "mkcalendar-401-sends-no-store",
+      "operation": {
+        "kind": "mkcalendar_no_cache",
+        "method": "MKCALENDAR"
+      },
+      "response": {
+        "status": 401,
+        "cache_control": "no-store"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "move-405-omits-cache-control",
+      "operation": {
+        "kind": "non_cacheable_method",
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 405
+      }
+    },
+    {
+      "name": "copy-uses-parameterized-no-cache",
+      "operation": {
+        "kind": "non_cacheable_method",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 204,
+        "cache_control": "no-cache=\"Set-Cookie\""
+      }
+    },
+    {
+      "name": "mkcalendar-201-sends-no-store-instead-of-no-cache",
+      "operation": {
+        "kind": "mkcalendar_no_cache",
+        "method": "MKCALENDAR"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      }
+    },
+    {
+      "name": "mkcalendar-401-omits-cache-control",
+      "operation": {
+        "kind": "mkcalendar_no_cache",
+        "method": "MKCALENDAR"
+      },
+      "response": {
+        "status": 401,
+        "cache_control": "public"
+      }
+    }
+  ]
+}

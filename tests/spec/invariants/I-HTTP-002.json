@@ -1,0 +1,83 @@
+{
+  "id": "I-HTTP-002",
+  "title": "Reject Unexpected Request Bodies with 415 Unsupported Media Type",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "8.4",
+      "line_start": 1815,
+      "line_end": 1821,
+      "quote": "Some of these new methods do not define bodies.  Servers MUST examine all requests for a body, even when a body was not expected.  In cases where a request body is present but would be ignored by a server, the server MUST reject the request with 415 (Unsupported Media Type). This informs the client (which may have been attempting to use an extension) that the body could not be processed as the client intended."
+    }
+  ],
+  "statement": "Authorized DELETE, COPY, MOVE, and UNLOCK requests carrying an unexpected non-empty request body (fixed-length or chunked) or non-identity Content-Encoding MUST be rejected with 415 Unsupported Media Type without modifying server state or removing locks. Empty bodies (including zero-length chunked encodings) MUST NOT be rejected with 415 and MUST return the expected method status.",
+  "rationale": "Silently ignoring unexpected bodies hides unsupported extensions and causes clients to assume unrecognized payload directives succeeded.",
+  "check": "http_unexpected_body_415",
+  "positive_examples": [
+    {
+      "name": "delete-with-unexpected-body-returns-415-and-preserves-state",
+      "operation": {
+        "kind": "nonempty_body",
+        "method": "DELETE"
+      },
+      "response": {
+        "status": 415
+      },
+      "after": {
+        "state_unchanged": true
+      }
+    },
+    {
+      "name": "unlock-with-empty-body-returns-204",
+      "operation": {
+        "kind": "empty_body",
+        "method": "UNLOCK",
+        "expected_status": 204
+      },
+      "response": {
+        "status": 204
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "copy-ignores-unexpected-body-and-returns-201",
+      "operation": {
+        "kind": "nonempty_body",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "state_unchanged": true
+      }
+    },
+    {
+      "name": "delete-returns-415-but-mutates-state",
+      "operation": {
+        "kind": "nonempty_body",
+        "method": "DELETE"
+      },
+      "response": {
+        "status": 415
+      },
+      "after": {
+        "state_unchanged": false
+      }
+    },
+    {
+      "name": "empty-chunked-delete-wrongly-rejected-with-415",
+      "operation": {
+        "kind": "empty_body",
+        "method": "DELETE",
+        "expected_status": 204
+      },
+      "response": {
+        "status": 415
+      }
+    }
+  ]
+}

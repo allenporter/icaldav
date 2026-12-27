@@ -509,32 +509,36 @@ async def test_report_calendar_multiget_enforces_configured_href_cap() -> None:
 
 
 async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> None:
-    """Default cap rejects DEFAULT_MAX_MULTIGET_HREFS + 1 with 400 before ACL; None disables cap."""
+    """Anonymous callers get 403 before cap; authorized callers get 400; None disables cap."""
     store = MemoryStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     over_xml = build_calendar_multiget_xml(
         hrefs=[f"/work/e{i}.ics" for i in range(DEFAULT_MAX_MULTIGET_HREFS + 1)]
     )
 
-    # No default_user so ACL would deny with 403 if reached before href cap check.
-    default_app = create_app(store, auth=ANON_AUTH)
-    async with TestClient(TestServer(default_app)) as client:
-        resp = await client.request("REPORT", "/work/", data=over_xml)
+    # RFC 4918 §8.1: anonymous caller gets 403 <D:need-privileges/> before href cap validation.
+    anon_app = create_app(store, auth=ANON_AUTH)
+    capped_app = create_app(store, default_user="user")
+    unlimited_app = create_app(store, max_multiget_hrefs=None, default_user="user")
+    async with (
+        TestClient(TestServer(anon_app)) as anon_client,
+        TestClient(TestServer(capped_app)) as capped_client,
+        TestClient(TestServer(unlimited_app)) as unlimited_client,
+    ):
+        denied = await anon_client.request("REPORT", "/work/", data=over_xml)
+        assert denied.status == 403
+        resp = await capped_client.request("REPORT", "/work/", data=over_xml)
         assert resp.status == 400
         assert (
             f"href element count exceeds limit of {DEFAULT_MAX_MULTIGET_HREFS}"
             in await resp.text()
         )
-
-        unlimited_app = create_app(store, max_multiget_hrefs=None, default_user="user")
-        async with TestClient(TestServer(unlimited_app)) as unlimited_client:
-            resp = await unlimited_client.request("REPORT", "/work/", data=over_xml)
-            assert resp.status == 207
-            root = ET.fromstring(await resp.read())
-            assert (
-                len(root.findall(qname(DAV, "response")))
-                == DEFAULT_MAX_MULTIGET_HREFS + 1
-            )
+        ok = await unlimited_client.request("REPORT", "/work/", data=over_xml)
+        assert ok.status == 207
+        root = ET.fromstring(await ok.read())
+        assert (
+            len(root.findall(qname(DAV, "response"))) == DEFAULT_MAX_MULTIGET_HREFS + 1
+        )
 
 
 @pytest.mark.parametrize(

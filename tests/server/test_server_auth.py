@@ -516,11 +516,20 @@ async def test_xml_endpoints_reject_non_identity_content_encoding() -> None:
         owner_href=_ALICE.principal_path,
     )
     async with TestClient(TestServer(app)) as client:
+        alice_auth = f"Basic {base64.b64encode(b'alice:secret').decode('ascii')}"
         for encoding in ("gzip", "identity, gzip"):
-            resp = await client.request(
+            # RFC 4918 §8.1: anonymous caller lacks DAV:read, so 403 precedes 415.
+            denied = await client.request(
                 "PROPFIND",
                 "/",
                 headers={"Content-Encoding": encoding},
+                data=gzip.compress(b""),
+            )
+            assert denied.status == 403
+            resp = await client.request(
+                "PROPFIND",
+                "/",
+                headers={"Content-Encoding": encoding, "Authorization": alice_auth},
                 data=gzip.compress(b""),
             )
             assert resp.status == 415

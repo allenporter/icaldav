@@ -112,26 +112,26 @@ async def handle_sync_collection(
     body_bytes: bytes,
 ) -> web.Response:
     """Evaluate a `<DAV:sync-collection>` REPORT (RFC 6578)."""
-    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
+    target_href = canonical_target_href(request)
     try:
         query = parse_sync_collection(body_bytes)
     except ValueError as err:
+        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
-    if query.sync_level not in (SyncLevel.ONE, SyncLevel.INFINITE):
-        return web.Response(
-            status=400,
-            text="sync-collection REPORT requires DAV:sync-level of '1' or 'infinite'",
-        )
-
     coll = CollectionPath(path=f"/{collection_id}" if collection_id else "/")
-    target_href = canonical_target_href(request)
     user_id = current_user(request)
     owner_href = await resolve_owner_href(ctx)
 
     # Share one read transaction so ACLs, changes, and property metadata share a snapshot.
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
+        if query.sync_level not in (SyncLevel.ONE, SyncLevel.INFINITE):
+            return web.Response(
+                status=400,
+                text="sync-collection REPORT requires DAV:sync-level of '1' or 'infinite'",
+            )
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )

@@ -1,0 +1,152 @@
+{
+  "id": "I-HTTP-001",
+  "title": "Cross-Method Authorization and ACL Error Precedence",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "8.1",
+      "line_start": 1691,
+      "line_end": 1694,
+      "quote": "Servers MUST return authorization errors in preference to other errors.  This avoids leaking information about protected resources (e.g., a client that finds that a hidden resource exists by seeing a 423 Locked response to an anonymous request to the resource)."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.5",
+      "line_start": 1831,
+      "line_end": 1832,
+      "quote": "The server MUST do authorization checks before checking any HTTP conditional header."
+    }
+  ],
+  "statement": "Unauthenticated requests to protected resources MUST return 401 Unauthorized with a WWW-Authenticate challenge and Cache-Control: no-store. Unauthorized requests MUST return 403 Forbidden with <DAV:need-privileges/> in preference to existence (404), conflict (409), precondition (412), unsupported-body/encoding (415), payload-size (413), malformed-request (400), method-not-allowed (405), or lock (423) errors. Authorized requests proceed past authorization checks and return their expected method status.",
+  "rationale": "Returning non-authorization errors before checking credentials and privileges leaks resource existence, lock state, and precondition outcomes on protected targets.",
+  "check": "http_auth_precedence",
+  "positive_examples": [
+    {
+      "name": "unauthenticated-returns-401-with-challenge-and-no-store",
+      "operation": {
+        "kind": "unauthenticated",
+        "method": "DELETE"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"WebDAV\", charset=\"UTF-8\"",
+        "cache_control": "no-store"
+      }
+    },
+    {
+      "name": "unauthorized-returns-403-need-privileges-before-423",
+      "operation": {
+        "kind": "unauthorized",
+        "method": "PUT"
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/a.ics</D:href><D:privilege><D:write-content/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "unauthorized-head-returns-bodyless-403",
+      "operation": {
+        "kind": "unauthorized",
+        "method": "HEAD"
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "authorized-returns-expected-status",
+      "operation": {
+        "kind": "authorized",
+        "method": "DELETE",
+        "expected_status": 404
+      },
+      "response": {
+        "status": 404
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "unauthenticated-leaks-423-instead-of-401",
+      "operation": {
+        "kind": "unauthenticated",
+        "method": "PUT"
+      },
+      "response": {
+        "status": 423,
+        "www_authenticate": "Basic realm=\"WebDAV\"",
+        "cache_control": "no-store"
+      }
+    },
+    {
+      "name": "unauthenticated-401-missing-www-authenticate",
+      "operation": {
+        "kind": "unauthenticated",
+        "method": "GET"
+      },
+      "response": {
+        "status": 401,
+        "cache_control": "no-store"
+      }
+    },
+    {
+      "name": "unauthenticated-401-missing-no-store",
+      "operation": {
+        "kind": "unauthenticated",
+        "method": "PROPFIND"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"WebDAV\"",
+        "cache_control": "no-cache"
+      }
+    },
+    {
+      "name": "unauthorized-leaks-404-instead-of-403",
+      "operation": {
+        "kind": "unauthorized",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "unauthorized-403-missing-need-privileges",
+      "operation": {
+        "kind": "unauthorized",
+        "method": "REPORT"
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:supported-report/></D:error>"
+      }
+    },
+    {
+      "name": "unauthorized-head-403-with-body",
+      "operation": {
+        "kind": "unauthorized",
+        "method": "HEAD"
+      },
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      }
+    },
+    {
+      "name": "authorized-returns-wrong-status",
+      "operation": {
+        "kind": "authorized",
+        "method": "DELETE",
+        "expected_status": 404
+      },
+      "response": {
+        "status": 403
+      }
+    }
+  ]
+}

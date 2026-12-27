@@ -14,6 +14,7 @@ from icaldav.webdav.server.access import (
     collection_href,
     current_user,
     has_any_privilege,
+    reject_unexpected_body,
 )
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.copymove_ops import (
@@ -33,7 +34,6 @@ from icaldav.webdav.server.http import (
     get_request_target,
     parse_depth_header,
     parse_destination_and_overwrite,
-    read_xml_request_body,
     xml_response,
 )
 from icaldav.webdav.server.locks import (
@@ -45,6 +45,11 @@ from icaldav.webdav.server.observers import (
     emit_mutations,
     notify_collection_created,
     notify_collection_deleted,
+)
+from icaldav.webdav.server.streams import (
+    has_non_identity_content_encoding,
+    has_request_body,
+    read_xml_request_body,
 )
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -58,7 +63,6 @@ from icaldav.webdav.xml.error import build_error_multistatus_xml
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _NO_STORE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-store"}
-_NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
 _DEPTH_INFINITY_ONLY: frozenset[Depth] = frozenset({Depth.INFINITY})
 _DEPTH_COPY_ALLOWED: frozenset[Depth] = frozenset({Depth.ZERO, Depth.INFINITY})
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
@@ -156,54 +160,47 @@ class CollectionHandler:
 
     async def handle_mkcol(self, request: web.Request) -> web.Response:
         """Handle `MKCOL` (RFC 4918 §9.3), rejecting non-empty request bodies with `415`."""
-        try:
-            segments = get_request_segments(request)
-            if not segments:
-                await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
-                await evaluate_if_header(
-                    request, self.ctx, "/", authorized_paths=("/",)
+        segments = get_request_segments(request)
+        if not segments:
+            await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+            await evaluate_if_header(request, self.ctx, "/", authorized_paths=("/",))
+            allow = [
+                m
+                for m in build_allow_methods(self.ctx).split(", ")
+                if m
+                in (
+                    HttpMethod.OPTIONS,
+                    HttpMethod.PROPFIND,
+                    HttpMethod.REPORT,
+                    HttpMethod.ACL,
+                    HttpMethod.LOCK,
+                    HttpMethod.UNLOCK,
                 )
-                allow = [
-                    m
-                    for m in build_allow_methods(self.ctx).split(", ")
-                    if m
-                    in (
-                        HttpMethod.OPTIONS,
-                        HttpMethod.PROPFIND,
-                        HttpMethod.REPORT,
-                        HttpMethod.ACL,
-                        HttpMethod.LOCK,
-                        HttpMethod.UNLOCK,
-                    )
-                ]
-                raise DavHttpError(
-                    405,
-                    "Method Not Allowed: Collection already exists",
-                    headers={HttpHeader.ALLOW: ", ".join(allow)},
-                )
-            coll = CollectionPath(path=f"/{'/'.join(segments)}")
-            parent = collection_parent(coll)
+            ]
+            raise DavHttpError(
+                405,
+                "Method Not Allowed: Collection already exists",
+                headers={HttpHeader.ALLOW: ", ".join(allow)},
+            )
+        coll = CollectionPath(path=f"/{'/'.join(segments)}")
+        parent = collection_parent(coll)
+        await self._check_mkcol_state(request, coll, parent)
+        has_body = has_non_identity_content_encoding(request) or await has_request_body(
+            request
+        )
+        async with self.ctx.locked_transaction(write=True):
             await self._check_mkcol_state(request, coll, parent)
-            has_body = (
-                HttpHeader.TRANSFER_ENCODING not in request.headers
-                and request.content_length is not None
-                and request.content_length > 0
-            ) or bool(await request.content.read(1))
-            async with self.ctx.locked_transaction(write=True):
-                await self._check_mkcol_state(request, coll, parent)
-                if has_body:
-                    return web.Response(
-                        status=415,
-                        text="Unsupported Media Type: MKCOL body not supported",
-                        headers=_NO_STORE,
-                    )
-                created_meta = await self.ctx.store.create_collection(coll)
-                if self.ctx.external_sync_store is not None:
-                    await self.ctx.external_sync_store.init_collection(coll)
-            await notify_collection_created(self.ctx.observers, coll, created_meta)
-            return web.Response(status=201, headers=_NO_STORE)
-        except DavHttpError as err:
-            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-store") from err
+            if has_body:
+                return web.Response(
+                    status=415,
+                    text="Unsupported Media Type: MKCOL body not supported",
+                    headers=_NO_STORE,
+                )
+            created_meta = await self.ctx.store.create_collection(coll)
+            if self.ctx.external_sync_store is not None:
+                await self.ctx.external_sync_store.init_collection(coll)
+        await notify_collection_created(self.ctx.observers, coll, created_meta)
+        return web.Response(status=201, headers=_NO_STORE)
 
     async def _check_proppatch_state(
         self, request: web.Request, coll: CollectionPath
@@ -225,16 +222,13 @@ class CollectionHandler:
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle `PROPPATCH` (RFC 4918 §9.2) on a collection."""
         coll = get_request_target(request).collection_path
-        try:
+        await self._check_proppatch_state(request, coll)
+        body_bytes = await read_xml_request_body(request)
+        async with self.ctx.locked_transaction(write=True):
             await self._check_proppatch_state(request, coll)
-            body_bytes = await read_xml_request_body(request)
-            async with self.ctx.locked_transaction(write=True):
-                await self._check_proppatch_state(request, coll)
-                return await apply_proppatch(
-                    self.ctx, request, body_bytes, coll, is_collection=True
-                )
-        except DavHttpError as err:
-            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-cache") from err
+            return await apply_proppatch(
+                self.ctx, request, body_bytes, coll, is_collection=True
+            )
 
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Handle `DELETE` (RFC 4918 §9.6.1) for a non-root collection subtree."""
@@ -262,6 +256,9 @@ class CollectionHandler:
         parent = collection_parent(coll)
         parent_href = collection_href(parent)
         coll_href = collection_href(coll)
+        await reject_unexpected_body(
+            request, self.ctx, [(parent_href, _UNBIND_PRIV)], HttpMethod.DELETE
+        )
         async with self.ctx.locked_transaction(write=True):
             await check_privileges(request, self.ctx, [(parent_href, _UNBIND_PRIV)])
             parse_depth_header(
@@ -547,6 +544,19 @@ class CollectionHandler:
         self, request: web.Request, *, is_move: bool
     ) -> web.Response:
         src_coll = get_request_target(request).collection_path
+        src_href = collection_href(src_coll)
+        if src_coll.canonical == "/":
+            src_checks = [("/", _UNBIND_PRIV if is_move else _READ_PRIV)]
+        elif is_move:
+            src_checks = [(collection_href(collection_parent(src_coll)), _UNBIND_PRIV)]
+        else:
+            src_checks = [(src_href, _READ_PRIV)]
+        await reject_unexpected_body(
+            request,
+            self.ctx,
+            src_checks,
+            HttpMethod.MOVE if is_move else HttpMethod.COPY,
+        )
         if src_coll.canonical == "/":
             raise DavHttpError(403, "Forbidden: Cannot copy or move root collection")
         allowed_depths = _DEPTH_INFINITY_ONLY if is_move else _DEPTH_COPY_ALLOWED
@@ -629,14 +639,8 @@ class CollectionHandler:
 
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle `COPY` (RFC 4918 §9.8.3) for a collection."""
-        try:
-            return await self._handle_copymove(request, is_move=False)
-        except DavHttpError as err:
-            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-store") from err
+        return await self._handle_copymove(request, is_move=False)
 
     async def handle_move(self, request: web.Request) -> web.Response:
         """Handle `MOVE` (RFC 4918 §9.9.2) for a collection."""
-        try:
-            return await self._handle_copymove(request, is_move=True)
-        except DavHttpError as err:
-            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-store") from err
+        return await self._handle_copymove(request, is_move=True)
