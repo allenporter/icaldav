@@ -263,14 +263,14 @@ class SQLiteSidecar:
             await self._base.close()
 
 
-class _SQLiteConnMixin:
+class SQLiteConnMixin:
     def acquire_connection(
         self, *, write: bool = False
     ) -> AbstractAsyncContextManager[aiosqlite.Connection]:
         raise NotImplementedError
 
 
-class SQLitePropertyMixin(_SQLiteConnMixin):
+class SQLitePropertyMixin(SQLiteConnMixin):
     """Shared `PropertyStore` methods for any owner providing `acquire_connection`."""
 
     async def get_properties(
@@ -316,7 +316,7 @@ class SQLitePropertyMixin(_SQLiteConnMixin):
             )
 
 
-class SQLiteAclMixin(_SQLiteConnMixin):
+class SQLiteAclMixin(SQLiteConnMixin):
     """Shared `AclStore` methods for any owner providing `acquire_connection`."""
 
     async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
@@ -351,7 +351,7 @@ class SQLiteAclMixin(_SQLiteConnMixin):
             await delete_acl_in_tx(conn, normalize_path(path), recursive=recursive)
 
 
-class SQLiteLockMixin(_SQLiteConnMixin):
+class SQLiteLockMixin(SQLiteConnMixin):
     """Shared `LockStore` methods for any owner providing `acquire_connection`."""
 
     async def create_lock(self, lock: NewLock) -> LockRecord:

@@ -25,8 +25,39 @@ from icaldav.store.sqlite_sync import (
     upsert_resource,
 )
 from icaldav.store.types import CollectionKind
-from icaldav.webdav.store.sqlite_sidecars import UPSERT_PROPERTY_SQL
+from icaldav.webdav.store.sqlite_locks import delete_locks_in_subtree_in_tx
+from icaldav.webdav.store.sqlite_sidecars import (
+    UPSERT_PROPERTY_SQL,
+    delete_acl_in_tx,
+    delete_properties_in_tx,
+    set_acl_in_tx,
+)
 from icaldav.webdav.store.types import ResourcePath
+
+
+async def ensure_non_collection_pair_in_tx(
+    conn: aiosqlite.Connection, src_str: str, dst_str: str
+) -> None:
+    """Raise `IsADirectoryError` if either path refers to `'/'` or a collection."""
+    for candidate in (src_str, dst_str):
+        if (
+            candidate == "/"
+            or await get_collection_kind_in_tx(conn, candidate) is not None
+        ):
+            raise IsADirectoryError(f"Path is a collection: {candidate}")
+
+
+async def ensure_non_resource_pair_in_tx(
+    conn: aiosqlite.Connection, src_str: str, dst_str: str
+) -> None:
+    """Raise `NotADirectoryError` if either path refers to an existing resource."""
+    for candidate in (src_str, dst_str):
+        async with conn.execute(
+            "SELECT 1 FROM resources WHERE path = ?",
+            (candidate,),
+        ) as cursor:
+            if await cursor.fetchone() is not None:
+                raise NotADirectoryError(f"Path is a resource: {candidate}")
 
 
 async def delete_collection_in_tx(
@@ -38,26 +69,15 @@ async def delete_collection_in_tx(
     """Delete a collection subtree and its properties, ACLs, locks, resources, and tombstones."""
     # Clear properties and ACLs before deleting collections because neither table
     # has a foreign key and ON DELETE CASCADE removes descendant resources/tombstones.
-    await conn.execute(
-        "DELETE FROM properties "
-        "WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'",
-        (coll_str, coll_str, coll_str),
-    )
-    await conn.execute(
-        "DELETE FROM acls WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'",
-        (coll_str, coll_str, coll_str),
-    )
+    await delete_properties_in_tx(conn, coll_str, recursive=True)
+    await delete_acl_in_tx(conn, coll_str, recursive=True)
     if preserve_root_lock:
         await conn.execute(
             "DELETE FROM locks WHERE substr(lock_root, 1, length(?) + 1) = ? || '/'",
             (coll_str, coll_str),
         )
     else:
-        await conn.execute(
-            "DELETE FROM locks "
-            "WHERE lock_root = ? OR substr(lock_root, 1, length(?) + 1) = ? || '/'",
-            (coll_str, coll_str, coll_str),
-        )
+        await delete_locks_in_subtree_in_tx(conn, coll_str)
     async with conn.execute(
         "DELETE FROM collections "
         "WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'",
@@ -79,11 +99,7 @@ async def _restore_resource_metadata(
             [(dst_str, p["namespace"], p["name"], p["value"]) for p in src_props],
         )
     if src_acl_row is not None:
-        await conn.execute(
-            "INSERT INTO acls (path, acl_json) VALUES (?, ?) "
-            "ON CONFLICT(path) DO UPDATE SET acl_json = excluded.acl_json",
-            (dst_str, src_acl_row["acl_json"]),
-        )
+        await set_acl_in_tx(conn, dst_str, str(src_acl_row["acl_json"]))
 
 
 async def _snapshot_collection_header(

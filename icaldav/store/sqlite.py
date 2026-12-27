@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncIterator
 from datetime import timedelta
+from itertools import batched
 from pathlib import Path
 
 import aiosqlite
@@ -20,39 +21,28 @@ from icaldav.store.sqlite_base import (
 )
 from icaldav.store.sqlite_sync import (
     delete_resource_in_tx,
-    delta_sync_changes,
-    initial_sync_changes,
-    resolve_sync_sequence,
     upsert_resource,
 )
 from icaldav.store.sqlite_transfers import (
     copy_resource_in_tx,
     delete_collection_in_tx,
+    ensure_non_collection_pair_in_tx,
+    ensure_non_resource_pair_in_tx,
     get_collection_kind_in_tx,
     move_resource_in_tx,
     transfer_collection_in_tx,
 )
 from icaldav.store.sqlite_webdav import (
-    create_collection_in_tx,
-    delete_collection_sync_in_tx,
-    ensure_non_collection_pair_in_tx,
-    ensure_non_resource_pair_in_tx,
+    SQLiteWebDavMixin,
     fetch_resource_meta_required_in_tx,
-    get_calendar_sync_token_in_tx,
-    get_collection_meta_in_tx,
-    get_resource_meta_in_tx,
     get_sync_changes_in_tx,
-    init_collection_sync_in_tx,
-    list_children_in_tx,
-    prune_tombstones_in_tx,
-    read_byte_slice_in_tx,
-    record_change_in_tx,
     resource_exists_in_tx,
     stage_stream,
     validate_write_target_in_tx,
 )
 from icaldav.store.types import CalendarResource, CollectionKind, SyncChanges
 from icaldav.webdav.protocol import Depth
+from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE
 from icaldav.webdav.store.sqlite_sidecars import (
     SQLiteAclMixin,
     SQLiteLockMixin,
@@ -61,20 +51,21 @@ from icaldav.webdav.store.sqlite_sidecars import (
 from icaldav.webdav.store.types import (
     DEFAULT_TOMBSTONE_MAX_AGE,
     DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
-    CollectionMeta,
     CollectionPath,
-    InvalidSyncTokenError,
     ResourceMeta,
     ResourcePath,
-    SyncDelta,
-    SyncToken,
     normalize_content_type,
-    validate_byte_range,
     validate_tombstone_retention,
 )
 
 
-class SQLiteStore(SQLiteBase, SQLitePropertyMixin, SQLiteAclMixin, SQLiteLockMixin):
+class SQLiteStore(
+    SQLiteBase,
+    SQLiteWebDavMixin,
+    SQLitePropertyMixin,
+    SQLiteAclMixin,
+    SQLiteLockMixin,
+):
     """Persistent CalDAV/WebDAV store implementing `WebDavStore` and all sidecars directly."""
 
     def __init__(
@@ -92,68 +83,6 @@ class SQLiteStore(SQLiteBase, SQLitePropertyMixin, SQLiteAclMixin, SQLiteLockMix
 
     async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
         await migrate_server_schema(conn)
-
-    async def prune_tombstones(
-        self, collection: CollectionPath | str | None = None
-    ) -> int:
-        """Prune expired or excess deletion tombstones using configured limits."""
-        if (
-            self._tombstone_max_age is None
-            and self._tombstone_max_per_collection is None
-        ):
-            return 0
-        coll_str = (
-            CollectionPath.parse(collection).canonical
-            if collection is not None
-            else None
-        )
-        async with self._acquire(write=True) as conn:
-            return await prune_tombstones_in_tx(
-                conn,
-                coll_str,
-                max_age=self._tombstone_max_age,
-                max_per_collection=self._tombstone_max_per_collection,
-            )
-
-    async def get_resource_meta(self, path: ResourcePath | str) -> ResourceMeta | None:
-        """Return lightweight metadata for `path`, or `None` if absent or a collection."""
-        async with self._acquire(write=False) as conn:
-            return await get_resource_meta_in_tx(
-                conn, ResourcePath.parse(path).canonical
-            )
-
-    async def get_collection_meta(
-        self, path: CollectionPath | str
-    ) -> CollectionMeta | None:
-        """Return metadata for `path` (synthesizing root `'/'`), or `None` if absent."""
-        async with self._acquire(write=False) as conn:
-            return await get_collection_meta_in_tx(
-                conn, CollectionPath.parse(path).canonical
-            )
-
-    async def list_children(
-        self, collection: CollectionPath | str
-    ) -> list[CollectionMeta | ResourceMeta]:
-        """Return direct child collections and resources sorted by canonical path."""
-        async with self._acquire(write=False) as conn:
-            return await list_children_in_tx(
-                conn, CollectionPath.parse(collection).canonical
-            )
-
-    async def open_read(
-        self,
-        path: ResourcePath | str,
-        *,
-        start: int = 0,
-        end: int | None = None,
-    ) -> AsyncGenerator[bytes]:
-        """Stream raw bytes in the half-open range `[start, end)` from `path`."""
-        validate_byte_range(start, end)
-        res_str = ResourcePath.parse(path).canonical
-        async with self._acquire(write=False) as conn:
-            data = await read_byte_slice_in_tx(conn, res_str, start, end)
-        if data:
-            yield data
 
     async def write_resource(
         self,
@@ -206,57 +135,6 @@ class SQLiteStore(SQLiteBase, SQLitePropertyMixin, SQLiteAclMixin, SQLiteLockMix
                 body=body,
             )
             return await fetch_resource_meta_required_in_tx(conn, res_path.canonical)
-
-    async def get_sync_token(self, collection: CollectionPath | str) -> str | None:
-        """Return the latest sync token URI for a calendar collection, or `None`."""
-        async with self._acquire(write=False) as conn:
-            return await get_calendar_sync_token_in_tx(
-                conn, CollectionPath.parse(collection).canonical
-            )
-
-    async def init_collection(self, collection: CollectionPath | str) -> str:
-        """Return the sync token URI for an existing collection (or synthetic `'/'`)."""
-        async with self._acquire(write=False) as conn:
-            return await init_collection_sync_in_tx(
-                conn, CollectionPath.parse(collection).canonical
-            )
-
-    async def get_sync_changes(
-        self,
-        collection: CollectionPath | str,
-        sync_token: str | None = None,
-        limit: int | None = None,
-    ) -> SyncDelta:
-        """Return metadata-free changed and deleted paths since `sync_token`."""
-        async with self._acquire(write=False) as conn:
-            return await get_sync_changes_in_tx(
-                conn, CollectionPath.parse(collection).canonical, sync_token, limit
-            )
-
-    async def record_change(
-        self,
-        collection: CollectionPath | str,
-        path: ResourcePath | str,
-        *,
-        deleted: bool,
-    ) -> str:
-        """Record a sync upsert (`deleted=False`) or tombstone (`deleted=True`)."""
-        async with self._acquire(write=True) as conn:
-            return await record_change_in_tx(
-                conn,
-                CollectionPath.parse(collection).canonical,
-                ResourcePath.parse(path).canonical,
-                deleted=deleted,
-                max_age=self._tombstone_max_age,
-                max_per_collection=self._tombstone_max_per_collection,
-            )
-
-    async def delete_collection_sync(self, collection: CollectionPath | str) -> None:
-        """Clear tombstones and invalidate prior sync tokens beneath `collection`."""
-        async with self._acquire(write=True) as conn:
-            await delete_collection_sync_in_tx(
-                conn, CollectionPath.parse(collection).canonical
-            )
 
     async def get_etags(self, collection: CollectionPath | str) -> dict[str, str]:
         """Retrieve a mapping of resource href to etag for all items in a CollectionPath."""
@@ -394,16 +272,6 @@ class SQLiteStore(SQLiteBase, SQLitePropertyMixin, SQLiteAclMixin, SQLiteLockMix
                 conn, CollectionPath.parse(collection).canonical
             )
 
-    async def create_collection(
-        self,
-        path: CollectionPath | str,
-        *,
-        kind: CollectionKind = CollectionKind.COLLECTION,
-    ) -> CollectionMeta:
-        """Create a new empty collection of the specified `kind`."""
-        async with self._acquire(write=True) as conn:
-            return await create_collection_in_tx(conn, CollectionPath.parse(path), kind)
-
     async def list_collections(self) -> list[CollectionPath]:
         """List all stored non-root collections ordered by canonical path."""
         async with self._acquire(write=False) as conn:
@@ -448,26 +316,26 @@ class SQLiteStore(SQLiteBase, SQLitePropertyMixin, SQLiteAclMixin, SQLiteLockMix
         """Retrieve modified and deleted resources in a CollectionPath since a sync token."""
         coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=False) as conn:
-            async with conn.execute(
-                "SELECT sync_token_counter, min_sync_token FROM collections WHERE path = ?",
-                (coll_str,),
-            ) as cursor:
-                coll_row = await cursor.fetchone()
-            curr_counter = coll_row["sync_token_counter"] if coll_row else 0
-            min_sync_token = int(coll_row["min_sync_token"]) if coll_row else 0
-            curr_token_str = SyncToken.for_collection(coll_str, curr_counter).uri
-            if sync_token is None or not sync_token.strip():
-                return await initial_sync_changes(
-                    conn, coll_str, curr_token_str, limit, min_sync_token
-                )
-            if coll_row is None:
-                raise InvalidSyncTokenError(
-                    f"Invalid sync token {sync_token!r} for non-existent collection {coll_str!r}"
-                )
-            seq = resolve_sync_sequence(
-                coll_str, sync_token, curr_counter, min_sync_token
+            delta = await get_sync_changes_in_tx(conn, coll_str, sync_token, limit)
+            by_path: dict[str, CalendarResource] = {}
+            changed_keys = [p.canonical for p in delta.changed_paths]
+            for chunk in batched(changed_keys, SQLITE_IN_CHUNK_SIZE):
+                placeholders = ",".join("?" for _ in chunk)
+                async with conn.execute(
+                    "SELECT path, etag, ics_data, uid, content_type, content_length, "
+                    "created_at, updated_at FROM resources "
+                    f"WHERE path IN ({placeholders})",
+                    chunk,
+                ) as cursor:
+                    for row in await cursor.fetchall():
+                        res = row_to_stored_resource(row)
+                        by_path[res.path.canonical] = res
+            return SyncChanges(
+                sync_token=delta.sync_token,
+                changed=[by_path[k] for k in changed_keys if k in by_path],
+                deleted_hrefs=[p.canonical for p in delta.deleted_paths],
+                has_more=delta.has_more,
             )
-            return await delta_sync_changes(conn, coll_str, seq, curr_token_str, limit)
 
     async def copy_resource(
         self,

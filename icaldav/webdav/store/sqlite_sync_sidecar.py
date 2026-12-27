@@ -163,9 +163,8 @@ class SQLiteSyncStore(SQLiteSidecar):
 
     async def init_collection(self, collection: CollectionPath) -> str:
         """Idempotently initialize sync state for `collection` and return its token URI."""
-        await self.initialize()
         coll_str = collection.canonical
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             await conn.execute(
                 "INSERT INTO webdav_sync_collections (collection_path, sync_token_counter) "
                 "VALUES (?, 0) ON CONFLICT(collection_path) DO NOTHING",
@@ -183,9 +182,8 @@ class SQLiteSyncStore(SQLiteSidecar):
 
     async def get_sync_token(self, collection: CollectionPath) -> str | None:
         """Return the latest sync token URI for `collection`, or `None` if uninitialized."""
-        await self.initialize()
         coll_str = collection.canonical
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             async with conn.execute(
                 "SELECT sync_token_counter FROM webdav_sync_collections WHERE collection_path = ?",
                 (coll_str,),
@@ -204,9 +202,8 @@ class SQLiteSyncStore(SQLiteSidecar):
         limit: int | None = None,
     ) -> SyncDelta:
         """Return changed and deleted paths since `sync_token` (`None` for initial sync)."""
-        await self.initialize()
         coll_str = collection.canonical
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             async with conn.execute(
                 "SELECT sync_token_counter, min_sync_token "
                 "FROM webdav_sync_collections WHERE collection_path = ?",
@@ -247,9 +244,8 @@ class SQLiteSyncStore(SQLiteSidecar):
         deleted: bool,
     ) -> str:
         """Record an upsert (`deleted=False`) or tombstone (`deleted=True`)."""
-        await self.initialize()
         coll_str = collection.canonical
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             async with conn.execute(
                 "INSERT INTO webdav_sync_collections (collection_path, sync_token_counter) "
                 "VALUES (?, 1) ON CONFLICT(collection_path) DO UPDATE SET "
@@ -273,9 +269,8 @@ class SQLiteSyncStore(SQLiteSidecar):
 
     async def delete_collection_sync(self, collection: CollectionPath) -> None:
         """Remove sync state and tombstones for `collection` and all descendants."""
-        await self.initialize()
         coll_str = collection.canonical
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             await conn.execute(
                 "DELETE FROM webdav_sync_collections "
                 f"WHERE {DESCENDANT_OR_SELF_SQL.format(col='collection_path')}",
