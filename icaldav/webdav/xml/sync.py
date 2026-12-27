@@ -13,7 +13,7 @@ from icaldav.webdav.engine.paths import (
     matches_target_hrefs,
     parse_href_target,
 )
-from icaldav.webdav.protocol import SyncLevel
+from icaldav.webdav.protocol import DAV, DavProp, DavTag, SyncLevel, unquote_etag
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import (
     append_prop_elements,
@@ -22,18 +22,10 @@ from icaldav.webdav.xml.codec import (
     parse_property_tag,
     parse_xml,
     serialize_xml,
-    unquote_etag,
 )
 from icaldav.webdav.xml.dom import Ns, XmlReader, el
 from icaldav.webdav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
-from icaldav.webdav.xml.namespaces import (
-    DAV,
-    DAV_PROP,
-    DAV_SYNC_COLLECTION,
-    DAV_SYNC_TOKEN,
-    DavProp,
-    DavTag,
-)
+from icaldav.webdav.xml.namespaces import DAV_PROP, DAV_SYNC_COLLECTION, DAV_SYNC_TOKEN
 
 _D = Ns(DAV)
 _DAV_SYNC_LEVEL = _D(DavTag.SYNC_LEVEL)

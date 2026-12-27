@@ -19,7 +19,6 @@ import icaldav.store.sqlite as sqlite_mod
 from icaldav.store import sqlite_principal as sp_mod
 from icaldav.store import sqlite_webdav as sqlite_webdav_mod
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.sqlite_base import migrate_schema
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import (
     CalendarResource,
@@ -27,6 +26,7 @@ from icaldav.store.types import (
     PrincipalInfo,
 )
 from icaldav.webdav.store import sqlite_base as sqlite_base_mod
+from icaldav.webdav.store.sqlite_base import migrate_schema
 from icaldav.webdav.store.types import (
     CollectionPath,
     InvalidSyncTokenError,

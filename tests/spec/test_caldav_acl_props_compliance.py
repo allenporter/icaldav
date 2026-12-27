@@ -17,9 +17,9 @@ from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarStore
+from icaldav.store.types import CalendarStore, PrincipalInfo
 from icaldav.xml.propfind import PropfindItem
 
 from .caldav_bridge import CalDavWireBridge

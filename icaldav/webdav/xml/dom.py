@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Collection, Mapping
 from typing import TypeVar
 
+from icaldav.webdav.protocol import DAV, qname
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     XML_WHITESPACE,
@@ -17,7 +18,7 @@ from icaldav.webdav.xml.codec import (
     encode_infoset,
     parse_clark_tag,
 )
-from icaldav.webdav.xml.namespaces import DAV, DAV_HREF, XML_LANG, qname
+from icaldav.webdav.xml.namespaces import DAV_HREF, XML_LANG
 
 _T = TypeVar("_T")
 

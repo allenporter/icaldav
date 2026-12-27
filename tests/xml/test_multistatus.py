@@ -2,8 +2,8 @@
 
 import pytest
 
+from icaldav.webdav.protocol import DAV, qname
 from icaldav.webdav.xml.multistatus import parse_multistatus
-from icaldav.webdav.xml.namespaces import DAV, qname
 
 
 def test_parse_multistatus_ignores_spoofed_namespaces() -> None:

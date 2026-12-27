@@ -12,7 +12,7 @@ from typing import NoReturn
 from aiohttp import web
 
 from icaldav.webdav.engine.principals import principal_collection_exists
-from icaldav.webdav.protocol import Depth, HttpHeader, HttpMethod
+from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
     check_bind_on_parent,
     check_privileges,
@@ -49,7 +49,6 @@ from icaldav.webdav.server.streams import (
     has_request_body,
 )
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _DEPTH_INFINITY_ONLY: frozenset[Depth] = frozenset({Depth.INFINITY})
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)

@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from icaldav.webdav.protocol import LockScope, LockType
+from icaldav.webdav.protocol import DAV, LockScope, LockType, qname
 from icaldav.webdav.store.types import LockRecord
 from icaldav.webdav.xml.codec import decode_infoset
 from icaldav.webdav.xml.lock import (
@@ -16,7 +16,7 @@ from icaldav.webdav.xml.lock import (
     parse_lockdiscovery_element,
     parse_supportedlock_element,
 )
-from icaldav.webdav.xml.namespaces import DAV, XML_LANG, qname
+from icaldav.webdav.xml.namespaces import XML_LANG
 
 
 def test_parse_lock_request_exclusive_and_shared() -> None:

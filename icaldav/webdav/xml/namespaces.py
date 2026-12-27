@@ -1,40 +1,10 @@
-"""WebDAV XML namespace constants, ElementTree prefix registration, and Clark notation utilities.
-
-Re-exports the zero-dependency WebDAV protocol vocabulary from `icaldav.webdav.protocol`
-and registers the standard `d` ElementTree prefix for `DAV:`.
+"""Shared WebDAV Clark-notation XML structural tag constants.
 
 RFC References:
   - RFC 4918 Section 14: WebDAV XML Element Definitions (Namespace: DAV:).
 """
 
-import xml.etree.ElementTree as ET
-
-from icaldav.webdav.protocol import (
-    DAV as DAV,
-)
-from icaldav.webdav.protocol import (
-    XML_NS as XML_NS,
-)
-from icaldav.webdav.protocol import (
-    DavPrivilege as DavPrivilege,
-)
-from icaldav.webdav.protocol import (
-    DavProp as DavProp,
-)
-from icaldav.webdav.protocol import (
-    DavReport as DavReport,
-)
-from icaldav.webdav.protocol import (
-    DavTag as DavTag,
-)
-from icaldav.webdav.protocol import (
-    qname as qname,
-)
-from icaldav.webdav.protocol import (
-    strip_ns as strip_ns,
-)
-
-ET.register_namespace("d", DAV)
+from icaldav.webdav.protocol import DAV, XML_NS, DavProp, DavReport, DavTag, qname
 
 # Shared Clark-notation structural tag constants
 DAV_MULTISTATUS = qname(DAV, DavTag.MULTISTATUS)

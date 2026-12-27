@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import (
     DAV_NEED_PRIVILEGES,
@@ -20,7 +21,6 @@ from icaldav.webdav.xml.error import (
     DavErrorCondition,
     MultiStatusErrorItem,
 )
-from icaldav.webdav.xml.namespaces import DAV
 
 _TCHAR_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _TOKEN68_BODY_RE = re.compile(r"[0-9A-Za-z\-._~+/]+")

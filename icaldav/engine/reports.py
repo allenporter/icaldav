@@ -13,18 +13,12 @@ from datetime import UTC, tzinfo
 
 from icaldav.engine.calendar_data import (
     CalendarDataSpec,
-    ExpansionBudget,
     apply_calendar_data_spec,
     validate_calendar_data_spec,
 )
-from icaldav.engine.filter import (
-    MAX_EXPANSION_RANGE,
-    CompFilter,
-    ExpansionLimitError,
-    matches_comp_filter,
-    parse_time_range,
-    validate_comp_filter,
-)
+from icaldav.engine.duration import ExpansionBudget, ExpansionLimitError
+from icaldav.engine.filter import matches_comp_filter
+from icaldav.engine.filter_spec import CompFilter, validate_comp_filter
 from icaldav.engine.freebusy import (
     MAX_FREE_BUSY_INSTANCES,
     build_free_busy_calendar,
@@ -41,6 +35,7 @@ from icaldav.engine.property_specs import (
     load_calendar_resource_target,
     required_privilege_for_prop,
 )
+from icaldav.engine.time_range import MAX_EXPANSION_RANGE, parse_time_range
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.types import (

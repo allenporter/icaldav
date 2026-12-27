@@ -2,11 +2,11 @@
 
 import pytest
 
+from icaldav.protocol import CALDAV, CalDavPrivilege
 from icaldav.webdav.engine.acl import PrincipalMatchKind
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.acl import parse_acl_request
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp
-from icaldav.xml.namespaces import CALDAV, CalDavPrivilege
 
 
 def test_parse_acl_request_empty_acl() -> None:

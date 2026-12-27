@@ -5,19 +5,19 @@ import xml.etree.ElementTree as ET
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.protocol import CALDAV, CalDavProp, CalDavReport
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import CalendarResource, CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     serialize_acl,
 )
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport, qname
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import MAX_XML_DEPTH
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, DavReport, qname
-from icaldav.xml.namespaces import CALDAV, CalDavProp, CalDavReport
 
 from ..conftest import ANON_AUTH
 

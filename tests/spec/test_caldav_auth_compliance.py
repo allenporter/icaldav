@@ -17,8 +17,9 @@ from icaldav.server.auth import (
 )
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.client.exceptions import parse_www_authenticate
 
 from .invariant_registry import evaluate_raw

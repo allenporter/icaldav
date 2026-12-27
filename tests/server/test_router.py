@@ -12,6 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
+from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.server import MutationObserver
 from icaldav.server.auth import (
     HttpAuthConfig,
@@ -21,14 +22,15 @@ from icaldav.server.auth import (
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalDavCollectionMeta, CollectionKind
+from icaldav.store.types import CalDavCollectionMeta, CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     serialize_acl,
 )
+from icaldav.webdav.protocol import DAV, DavPrivilege, qname
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -36,8 +38,6 @@ from icaldav.webdav.store.types import (
     ResourceMeta,
     ResourcePath,
 )
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
-from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 from .conftest import ANON_AUTH

@@ -24,7 +24,17 @@ from icaldav.webdav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.webdav.engine.paths import prefix_wire_href
-from icaldav.webdav.protocol import encode_wire_href
+from icaldav.webdav.protocol import (
+    DAV,
+    DavProp,
+    DavTag,
+    encode_wire_href,
+    format_etag,
+    is_infoset_value,
+    qname,
+    strip_infoset_prefix,
+    unquote_etag,
+)
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.acl import build_dav_acl_property
 from icaldav.webdav.xml.codec import (
@@ -33,16 +43,12 @@ from icaldav.webdav.xml.codec import (
     assert_empty_reserved_element,
     decode_infoset,
     effective_xml_lang,
-    format_etag,
-    is_infoset_value,
     parse_clark_tag,
     parse_prop_tag_list,
     parse_property_tag,
     parse_xml,
     qname_tag,
     serialize_xml,
-    strip_infoset_prefix,
-    unquote_etag,
 )
 from icaldav.webdav.xml.dom import Ns, XmlReader, el, href_el
 from icaldav.webdav.xml.lock import (
@@ -58,15 +64,7 @@ from icaldav.webdav.xml.multistatus import (
     build_response_element,
     parse_multistatus,
 )
-from icaldav.webdav.xml.namespaces import (
-    DAV,
-    DAV_HREF,
-    DAV_PROP,
-    DAV_RESPONSE,
-    DavProp,
-    DavTag,
-    qname,
-)
+from icaldav.webdav.xml.namespaces import DAV_HREF, DAV_PROP, DAV_RESPONSE
 
 type PropertyBuilder = Callable[[PropertyTag, Any], ET.Element | None]
 

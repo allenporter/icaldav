@@ -15,15 +15,9 @@ from icaldav.webdav.store.sqlite_sidecars import (
     delete_acl_in_tx,
     delete_properties_in_tx,
 )
-from icaldav.webdav.store.sqlite_sync_sidecar import (
-    fetch_sync_page as fetch_sync_page,
-)
 from icaldav.webdav.store.types import (
     ResourcePath,
     normalize_content_type,
-)
-from icaldav.webdav.store.types import (
-    resolve_sync_sequence as resolve_sync_sequence,
 )
 
 _UPSERT_RESOURCE_SQL = """

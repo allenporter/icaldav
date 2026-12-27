@@ -15,7 +15,7 @@ from icaldav.store.common import (
     validate_collection_pair,
 )
 from icaldav.store.sqlite_base import (
-    SQLiteBase,
+    get_collection_kind_in_tx,
     migrate_server_schema,
     row_to_stored_resource,
 )
@@ -28,7 +28,6 @@ from icaldav.store.sqlite_transfers import (
     delete_collection_in_tx,
     ensure_non_collection_pair_in_tx,
     ensure_non_resource_pair_in_tx,
-    get_collection_kind_in_tx,
     move_resource_in_tx,
     transfer_collection_in_tx,
 )
@@ -42,7 +41,7 @@ from icaldav.store.sqlite_webdav import (
 )
 from icaldav.store.types import CalendarResource, CollectionKind, SyncChanges
 from icaldav.webdav.protocol import Depth
-from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE
+from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE, SQLiteBase
 from icaldav.webdav.store.sqlite_sidecars import (
     SQLiteAclMixin,
     SQLiteLockMixin,

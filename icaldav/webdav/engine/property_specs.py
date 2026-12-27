@@ -29,18 +29,7 @@ from icaldav.webdav.engine.models import (
     SpecialPropertyValue,
 )
 from icaldav.webdav.engine.principals import principal_display_name
-from icaldav.webdav.engine.prop_eval import (
-    evaluate_resource_properties as evaluate_resource_properties,
-)
-from icaldav.webdav.engine.prop_eval import (
-    evaluate_target as evaluate_target,
-)
-from icaldav.webdav.engine.prop_eval import (
-    required_privilege_for_prop as required_privilege_for_prop,
-)
-from icaldav.webdav.engine.prop_eval import (
-    resolve_single_prop as resolve_single_prop,
-)
+from icaldav.webdav.engine.prop_eval import required_privilege_for_prop
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,

@@ -10,9 +10,15 @@ import aiohttp
 from icaldav.webdav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.webdav.client.auth.oauth.config import discover_oauth_config
 from icaldav.webdav.client.exceptions import parse_www_authenticate
-from icaldav.webdav.protocol import Depth, HttpHeader, HttpMethod, MediaType
+from icaldav.webdav.protocol import (
+    DAV,
+    DavProp,
+    Depth,
+    HttpHeader,
+    HttpMethod,
+    MediaType,
+)
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.webdav.xml.propfind import build_propfind_xml
 
 _LOGGER = logging.getLogger(__name__)

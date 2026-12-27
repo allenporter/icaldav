@@ -18,6 +18,7 @@ from ical.types.recur import RecurrenceId
 from icaldav.engine.duration import (
     COMP_LIST_ATTRS,
     ExpansionBudget,
+    ExpansionLimitError,
     RecurringItem,
     bounded_overlapping,
     pad_time_window,
@@ -26,7 +27,6 @@ from icaldav.engine.duration import (
 )
 from icaldav.engine.time_range import (
     MAX_EXPANSION_RANGE,
-    ExpansionLimitError,
     TimeRange,
     item_overlaps_window,
     parse_ical_temporal,

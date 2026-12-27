@@ -12,7 +12,7 @@ from icaldav.webdav.engine.models import (
     PropertyExpandSpec,
     SearchCriteria,
 )
-from icaldav.webdav.protocol import DavAttr
+from icaldav.webdav.protocol import DAV, DavAttr, DavProp, DavTag
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     append_prop_elements,
@@ -23,7 +23,6 @@ from icaldav.webdav.xml.codec import (
 )
 from icaldav.webdav.xml.dom import Ns, RecursionBudget, XmlReader, el
 from icaldav.webdav.xml.namespaces import (
-    DAV,
     DAV_ACL_PRINCIPAL_PROP_SET,
     DAV_EXPAND_PROPERTY,
     DAV_PRINCIPAL_MATCH,
@@ -31,8 +30,6 @@ from icaldav.webdav.xml.namespaces import (
     DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
     DAV_PROP,
     XML_LANG,
-    DavProp,
-    DavTag,
 )
 
 MAX_EXPAND_PROPERTY_DEPTH = 8

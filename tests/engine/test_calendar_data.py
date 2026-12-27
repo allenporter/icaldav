@@ -11,11 +11,11 @@ from icaldav.engine.calendar_data import (
     CalendarCompSpec,
     CalendarDataSpec,
     CalendarPropSpec,
-    ExpansionBudget,
     apply_calendar_data_spec,
     validate_calendar_data_spec,
 )
-from icaldav.engine.filter import ExpansionLimitError, TimeRange
+from icaldav.engine.duration import ExpansionBudget, ExpansionLimitError
+from icaldav.engine.time_range import TimeRange
 
 _SAMPLE_RECURRING_ICS = (
     "BEGIN:VCALENDAR\r\n"

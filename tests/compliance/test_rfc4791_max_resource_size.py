@@ -5,12 +5,12 @@ import xml.etree.ElementTree as ET
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.protocol import DAV, qname
 from icaldav.webdav.store.types import ResourcePath
-from icaldav.webdav.xml.namespaces import DAV, qname
-from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 
 def _event_of_exact_octet_size(uid: str, target_bytes: int) -> bytes:

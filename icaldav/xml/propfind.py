@@ -7,12 +7,20 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from icaldav.protocol import CalDavAttr, CalDavTag
+from icaldav.protocol import (
+    CALDAV,
+    CALSERVER,
+    CalDavAttr,
+    CalDavProp,
+    CalDavTag,
+    CalServerProp,
+)
 from icaldav.webdav.engine.models import WebDavMultiStatus
+from icaldav.webdav.protocol import DAV, DavProp, DavTag
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.dom import Ns, el, href_el
 from icaldav.webdav.xml.multistatus import RawPropstat, parse_multistatus
-from icaldav.webdav.xml.namespaces import DAV, DAV_HREF, DavProp, DavTag
+from icaldav.webdav.xml.namespaces import DAV_HREF
 from icaldav.webdav.xml.propfind import (
     PropfindItem as WebDavPropfindItem,
 )
@@ -27,7 +35,6 @@ from icaldav.webdav.xml.propfind import (
 from icaldav.webdav.xml.propfind import (
     parse_multistatus_xml as _parse_webdav_multistatus_xml,
 )
-from icaldav.xml.namespaces import CALDAV, CALSERVER, CalDavProp, CalServerProp
 from icaldav.xml.proppatch import build_supported_calendar_component_set_element
 
 _D = Ns(DAV)

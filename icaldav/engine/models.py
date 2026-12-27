@@ -11,7 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from icaldav.engine.calendar_data import CalendarDataSpec
-from icaldav.engine.filter import CompFilter, TimeRange
+from icaldav.engine.filter_spec import CompFilter
+from icaldav.engine.time_range import TimeRange
 from icaldav.engine.validation import extract_calendar_uid
 from icaldav.webdav.engine.models import PropfindMode
 from icaldav.webdav.protocol import unquote_etag

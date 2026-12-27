@@ -16,22 +16,11 @@ from icaldav.webdav.protocol import (
 from icaldav.webdav.protocol import (
     InfosetCodec,
     encode_wire_href,
+    is_infoset_value,
+    qname,
     register_infoset_codec,
-)
-from icaldav.webdav.protocol import (
-    format_etag as format_etag,
-)
-from icaldav.webdav.protocol import (
-    format_http_date as format_http_date,
-)
-from icaldav.webdav.protocol import (
-    is_infoset_value as is_infoset_value,
-)
-from icaldav.webdav.protocol import (
-    strip_infoset_prefix as strip_infoset_prefix,
-)
-from icaldav.webdav.protocol import (
-    unquote_etag as unquote_etag,
+    strip_infoset_prefix,
+    strip_ns,
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import (
@@ -42,8 +31,6 @@ from icaldav.webdav.xml.namespaces import (
     DAV_RESPONSE,
     DAV_STATUS,
     XML_LANG,
-    qname,
-    strip_ns,
 )
 
 MAX_XML_DEPTH = 64

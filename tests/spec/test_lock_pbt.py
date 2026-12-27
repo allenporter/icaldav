@@ -37,8 +37,9 @@ from hypothesis.stateful import (
     run_state_machine_as_test,
 )
 
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 from icaldav.webdav.server.router import WebDavRouter
 from icaldav.webdav.store.memory import MemoryWebDavStore

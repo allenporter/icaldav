@@ -8,7 +8,7 @@ from icaldav.engine.calendar_data import (
     CalendarDataSpec,
     validate_calendar_data_spec,
 )
-from icaldav.engine.filter import InvalidFilterError
+from icaldav.engine.time_range import InvalidFilterError
 from icaldav.webdav.engine.models import WebDavMultiStatus
 from icaldav.webdav.server.http import DavHttpError, xml_response
 from icaldav.webdav.store.types import CollectionPath

@@ -14,7 +14,8 @@ from aiohttp.typedefs import Handler
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
@@ -65,9 +66,8 @@ _EDITORS = PrincipalInfo(
 )
 
 _SNAPSHOT_PROPFIND = (
-    f'<?xml version="1.0" encoding="utf-8"?>'
-    f'<D:propfind xmlns:D="DAV:" xmlns:X="{NS_X}">'
-    f"<D:prop><D:lockdiscovery/><D:sync-token/>"
+    f'<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:" xmlns:X="{NS_X}">'
+    "<D:prop><D:lockdiscovery/><D:sync-token/>"
     + "".join(f"<X:{n}/>" for n in DEAD_PROP_NAMES)
     + "</D:prop></D:propfind>"
 ).encode()

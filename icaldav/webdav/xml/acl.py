@@ -12,10 +12,11 @@ from icaldav.webdav.engine.acl import (
     SupportedPrivilege,
 )
 from icaldav.webdav.engine.models import SpecialPropertyValue
+from icaldav.webdav.protocol import DAV, DavProp, DavTag
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import parse_xml, qname_tag
 from icaldav.webdav.xml.dom import Ns, XmlReader, el, href_el
-from icaldav.webdav.xml.namespaces import DAV, DAV_HREF, XML_LANG, DavProp, DavTag
+from icaldav.webdav.xml.namespaces import DAV_HREF, XML_LANG
 
 _D = Ns(DAV)
 _EMPTY_PRINCIPAL_MAP: dict[str, PrincipalMatchKind] = {

@@ -1,26 +1,22 @@
-"""CalDAV MKCALENDAR XML helpers and compatibility re-exports of `icaldav.webdav.xml.proppatch`."""
+"""CalDAV MKCALENDAR XML helpers."""
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 
-from icaldav.protocol import CalDavAttr, CalDavDataTag, CalDavTag
+from icaldav.protocol import CALDAV, CalDavAttr, CalDavDataTag, CalDavProp, CalDavTag
+from icaldav.webdav.protocol import DAV, DavTag, is_infoset_value
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     decode_infoset,
     encode_infoset,
-    is_infoset_value,
     qname_tag,
     serialize_xml,
 )
 from icaldav.webdav.xml.dom import Ns, el
-from icaldav.webdav.xml.namespaces import DAV, DAV_PROP, DavTag
+from icaldav.webdav.xml.namespaces import DAV_PROP
 from icaldav.webdav.xml.proppatch import parse_property_update
-from icaldav.xml.codec import (
-    parse_supported_calendar_component_set as parse_supported_calendar_component_set,
-)
-from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 _C = Ns(CALDAV)
 _D = Ns(DAV)

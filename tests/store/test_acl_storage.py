@@ -3,8 +3,9 @@
 `CalendarStore` ACL contract tests live in `tests/store/conformance.py`.
 """
 
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
+from icaldav.store.types import PrincipalInfo
 
 
 async def test_principal_stores_get_principal_by_path_trailing_slash() -> None:

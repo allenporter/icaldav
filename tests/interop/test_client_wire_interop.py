@@ -23,13 +23,13 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from multidict import CIMultiDictProxy
 
+from icaldav.protocol import CALDAV
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, CollectionKind
+from icaldav.webdav.protocol import DAV, qname
 from icaldav.webdav.store.types import CollectionPath
-from icaldav.webdav.xml.namespaces import DAV, qname
-from icaldav.xml.namespaces import CALDAV
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 FIXTURE_PATHS = sorted(FIXTURES_DIR.glob("*.json"))

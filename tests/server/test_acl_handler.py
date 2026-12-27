@@ -16,8 +16,8 @@ from icaldav.webdav.engine.acl import (
     deserialize_acl,
     serialize_acl,
 )
+from icaldav.webdav.protocol import DAV, DavPrivilege, qname
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 
 from .conftest import ANON_AUTH, ClientFactory, ServerTestClient, StalledBodyFactory
 

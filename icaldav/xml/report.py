@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from icaldav.engine.calendar_data import CalendarDataSpec
-from icaldav.engine.filter import Collation, TimeRange
+from icaldav.engine.filter_spec import Collation
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
@@ -24,19 +24,33 @@ from icaldav.engine.models import (
     ReportResource,
     SyncCollectionQuery,
 )
-from icaldav.protocol import CalDavAttr, ICalComponent, ICalProp
+from icaldav.engine.time_range import TimeRange
+from icaldav.protocol import (
+    CALDAV,
+    CalDavAttr,
+    CalDavFilterTag,
+    CalDavProp,
+    CalDavReport,
+    ICalComponent,
+    ICalProp,
+)
 from icaldav.webdav.engine.models import PropfindMode
-from icaldav.webdav.protocol import DavError
+from icaldav.webdav.protocol import (
+    DAV,
+    DavError,
+    DavProp,
+    DavTag,
+    format_etag,
+    unquote_etag,
+)
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     XML_WHITESPACE,
     append_prop_elements,
     append_propstat,
     assert_empty_reserved_element,
-    format_etag,
     parse_xml,
     serialize_xml,
-    unquote_etag,
 )
 from icaldav.webdav.xml.dom import Ns, XmlReader, el
 from icaldav.webdav.xml.multistatus import (
@@ -45,32 +59,15 @@ from icaldav.webdav.xml.multistatus import (
     build_response_element,
     parse_multistatus,
 )
-from icaldav.webdav.xml.namespaces import DAV, DAV_HREF, DAV_PROP, DavProp, DavTag
-from icaldav.webdav.xml.sync import (
-    build_sync_collection_xml as build_sync_collection_xml,
-)
+from icaldav.webdav.xml.namespaces import DAV_HREF, DAV_PROP
 from icaldav.webdav.xml.sync import (
     parse_sync_collection_elements,
 )
 from icaldav.webdav.xml.sync import (
     parse_sync_collection_page as _parse_webdav_sync_collection_page,
 )
-from icaldav.xml.calendar_data import (
-    MAX_CALENDAR_DATA_NODES as MAX_CALENDAR_DATA_NODES,
-)
-from icaldav.xml.calendar_data import (
-    MAX_COMP_FILTER_DEPTH as MAX_COMP_FILTER_DEPTH,
-)
 from icaldav.xml.calendar_data import parse_report_props
 from icaldav.xml.filter import parse_calendar_filter
-from icaldav.xml.namespaces import (
-    CALDAV,
-    CALDAV_CALENDAR_MULTIGET,
-    CALDAV_CALENDAR_QUERY,
-    CALDAV_FREE_BUSY_QUERY,
-    CalDavFilterTag,
-    CalDavProp,
-)
 
 DEFAULT_MAX_MULTIGET_HREFS = 1000
 """Default maximum number of direct href elements (any namespace) allowed in a calendar-multiget REPORT."""
@@ -79,6 +76,10 @@ _INVALID_XML_UID_CHAR_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]
 
 _C = Ns(CALDAV)
 _D = Ns(DAV)
+
+CALDAV_CALENDAR_QUERY = _C(CalDavReport.CALENDAR_QUERY)
+CALDAV_CALENDAR_MULTIGET = _C(CalDavReport.CALENDAR_MULTIGET)
+CALDAV_FREE_BUSY_QUERY = _C(CalDavReport.FREE_BUSY_QUERY)
 
 _CALDAV_FILTER = _C(CalDavFilterTag.FILTER)
 _CALDAV_TIME_RANGE = _C(CalDavFilterTag.TIME_RANGE)

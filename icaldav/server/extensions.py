@@ -6,18 +6,15 @@ from functools import partial
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
 from icaldav.engine.calendar_data import UnsupportedCalendarDataError
-from icaldav.engine.filter import (
-    ExpansionLimitError,
-    InvalidFilterError,
-    UnsupportedCollationError,
-    UnsupportedFilterError,
-)
+from icaldav.engine.duration import ExpansionLimitError
+from icaldav.engine.filter_spec import UnsupportedCollationError, UnsupportedFilterError
 from icaldav.engine.property_specs import (
     CALDAV_PRINCIPAL_REPORT_CONFIG,
     build_caldav_property_specs,
     classify_caldav_collection,
     resolve_caldav_supported_reports,
 )
+from icaldav.engine.time_range import InvalidFilterError
 from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.protocol import (
     CALDAV,
@@ -31,12 +28,12 @@ from icaldav.webdav.protocol import DAV, DavError, HttpMethod, qname
 from icaldav.webdav.server.http import DomainErrorMapper, dav_error_response
 from icaldav.webdav.server.policy import WebDavExtensions
 from icaldav.webdav.xml.namespaces import DAV_SYNC_COLLECTION
-from icaldav.xml.namespaces import (
+from icaldav.xml.propfind import build_caldav_extension_property
+from icaldav.xml.report import (
     CALDAV_CALENDAR_MULTIGET,
     CALDAV_CALENDAR_QUERY,
     CALDAV_FREE_BUSY_QUERY,
 )
-from icaldav.xml.propfind import build_caldav_extension_property
 
 _CALDAV_ERROR_MAPPERS: dict[type[Exception], DomainErrorMapper] = {
     ExpansionLimitError: lambda _err, _bp: dav_error_response(

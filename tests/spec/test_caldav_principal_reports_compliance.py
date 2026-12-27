@@ -16,9 +16,9 @@ from aiohttp.typedefs import Handler
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarStore
+from icaldav.store.types import CalendarStore, PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend, parse_multistatus_verbatim

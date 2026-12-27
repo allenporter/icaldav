@@ -23,6 +23,7 @@ from icaldav.engine.duration import (
     MAX_DT,
     MAX_DT_US,
     MIN_DT,
+    ExpansionLimitError,
     RecurringItem,
     add_duration_utc,
     bounded_overlapping,
@@ -34,9 +35,6 @@ from icaldav.engine.duration import (
     to_utc_clamped,
     todo_duration_overlaps,
     with_override_exdates,
-)
-from icaldav.engine.duration import (
-    ExpansionLimitError as ExpansionLimitError,
 )
 from icaldav.protocol import ICalComponent, ICalParam
 

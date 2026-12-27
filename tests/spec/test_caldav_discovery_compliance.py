@@ -17,7 +17,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.client.auth import BasicAuth, BearerAuth
-from icaldav.client.client import CalDavClient, CalendarInfo
+from icaldav.client.client import CalDavClient
+from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.server.asgi import AsgiMessage
 from icaldav.server.auth import (
@@ -27,9 +28,9 @@ from icaldav.server.auth import (
 )
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarStore, CollectionKind
+from icaldav.store.types import CalendarStore, CollectionKind, PrincipalInfo
 from icaldav.webdav.server.router import WebDavRouter
 from icaldav.webdav.store.memory import MemoryWebDavStore
 

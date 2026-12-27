@@ -4,24 +4,21 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from icaldav.engine.filter import (
-    MAX_EXPANSION_RANGE,
-    ExpansionLimitError,
-    parse_time_range,
-)
+from icaldav.engine.duration import ExpansionLimitError
 from icaldav.engine.models import FreeBusyQuery
 from icaldav.engine.reports import (
     evaluate_free_busy_collections,
     evaluate_free_busy_query,
 )
-from icaldav.protocol import CALENDAR_CONTENT_TYPE
+from icaldav.engine.time_range import MAX_EXPANSION_RANGE, parse_time_range
+from icaldav.protocol import CALDAV, CALENDAR_CONTENT_TYPE, CalDavPrivilege
 from icaldav.server.collections import (
     collect_calendar_resources_under,
     filter_collection_resources,
 )
 from icaldav.server.context import ServerContext
 from icaldav.store.types import CollectionKind
-from icaldav.webdav.protocol import DavError, Depth
+from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, Depth
 from icaldav.webdav.server.access import (
     canonical_target_href,
     has_any_privilege,
@@ -35,8 +32,6 @@ from icaldav.webdav.server.http import (
 )
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
-from icaldav.xml.namespaces import CALDAV, CalDavPrivilege
 from icaldav.xml.report import parse_free_busy_query
 
 _FREE_BUSY_PRIVS = (

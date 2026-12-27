@@ -5,6 +5,7 @@ from functools import partial
 import pytest
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
+from icaldav.protocol import CALDAV, CalDavPrivilege
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     AclPrecondition,
@@ -23,9 +24,8 @@ from icaldav.webdav.engine.acl import (
     validate_acl_aces as _webdav_validate_acl_aces,
 )
 from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp
-from icaldav.xml.namespaces import CALDAV, CalDavPrivilege
 
 ALL_NON_ABSTRACT_PRIVILEGES = tuple(
     flatten_non_abstract_privileges(DEFAULT_SUPPORTED_PRIVILEGES)

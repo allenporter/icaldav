@@ -23,7 +23,8 @@ from icaldav.server.auth import (
 )
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.client import RetryPolicy, WebDavClient
 from icaldav.webdav.client.exceptions import WebDavAuthError, parse_www_authenticate
 

@@ -5,8 +5,8 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from icaldav.engine.models import ReportMultiStatus, ReportResource
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV
 from icaldav.webdav.xml.sync import (
     parse_sync_collection_page as parse_webdav_sync_collection_page,
 )

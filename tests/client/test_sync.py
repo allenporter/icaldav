@@ -42,9 +42,9 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.error import build_dav_error_xml
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.xml.propfind import build_propfind_response_xml
 from icaldav.xml.report import (
     build_report_response,

@@ -7,11 +7,12 @@ import pytest
 from ical.calendar_stream import IcsCalendarStream
 from ical.types.period import FreeBusyType
 
-from icaldav.engine.filter import ExpansionLimitError, TimeRange, parse_time_range
+from icaldav.engine.duration import ExpansionLimitError
 from icaldav.engine.freebusy import (
     build_free_busy_calendar,
     build_free_busy_calendar_rollup,
 )
+from icaldav.engine.time_range import TimeRange, parse_time_range
 
 _WINDOW = TimeRange(start="20260104T140000Z", end="20260105T220000Z")
 _NOW = datetime(2026, 1, 4, 12, 0, 0, tzinfo=UTC)

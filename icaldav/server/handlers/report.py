@@ -6,7 +6,7 @@ from datetime import UTC, tzinfo
 
 from aiohttp import web
 
-from icaldav.engine.filter import validate_comp_filter
+from icaldav.engine.filter_spec import validate_comp_filter
 from icaldav.engine.models import CalendarQuery
 from icaldav.engine.property_specs import required_privileges_for_props
 from icaldav.engine.reports import (
@@ -33,7 +33,7 @@ from icaldav.server.http import (
 )
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.engine.models import PropfindMode
-from icaldav.webdav.protocol import Depth, SyncLevel
+from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, SyncLevel
 from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -48,7 +48,6 @@ from icaldav.webdav.server.http import (
 )
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.report import parse_calendar_query, parse_sync_collection
 
 _DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
