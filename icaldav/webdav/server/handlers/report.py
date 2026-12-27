@@ -8,10 +8,7 @@ from typing import TypeVar
 
 from aiohttp import web
 
-from icaldav.webdav.engine.expand import (
-    ExpandLimitError,
-    evaluate_expand_property,
-)
+from icaldav.webdav.engine.expand import evaluate_expand_property
 from icaldav.webdav.engine.models import (
     AclPrincipalPropSetQuery,
     ExpandPropertyQuery,
@@ -22,14 +19,10 @@ from icaldav.webdav.engine.models import (
     WebDavSyncQuery,
 )
 from icaldav.webdav.engine.principal_reports import (
-    UnsupportedReportError,
     evaluate_acl_principal_prop_set,
     evaluate_principal_match,
 )
-from icaldav.webdav.engine.principal_search import (
-    PrincipalCollectionPrivilegeError,
-    evaluate_principal_search,
-)
+from icaldav.webdav.engine.principal_search import evaluate_principal_search
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
@@ -66,13 +59,10 @@ from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import (
     CollectionPath,
-    InvalidSyncTokenError,
     PropertyTag,
     SyncDelta,
-    SyncLimitError,
 )
 from icaldav.webdav.xml.codec import peek_root_tag
-from icaldav.webdav.xml.error import build_need_privileges_xml
 from icaldav.webdav.xml.namespaces import (
     DAV_ACL_PRINCIPAL_PROP_SET,
     DAV_EXPAND_PROPERTY,
@@ -260,18 +250,11 @@ class ReportHandler:
         )
         if await self.ctx.store.get_collection_meta(coll) is None:
             raise DavHttpError(404, "Collection not found")
-        try:
-            delta = await self.ctx.sync_store.get_sync_changes(
-                coll,
-                sync_token=query.sync_token or None,
-                limit=query.limit,
-            )
-        except InvalidSyncTokenError:
-            return dav_error_response(DAV, DavError.VALID_SYNC_TOKEN)
-        except SyncLimitError:
-            return dav_error_response(
-                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-            )
+        delta = await self.ctx.sync_store.get_sync_changes(
+            coll,
+            sync_token=query.sync_token or None,
+            limit=query.limit,
+        )
         responses = await self._build_sync_responses(request, delta, query, target_href)
         return self._multistatus(
             WebDavMultiStatus(responses=responses, sync_token=delta.sync_token)
@@ -324,10 +307,6 @@ class ReportHandler:
                 base_path=self.ctx.base_path,
                 config=self.ctx.extensions.principal_report_config,
             )
-        except ExpandLimitError:
-            return dav_error_response(
-                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-            )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
         return self._multistatus(result)
@@ -358,22 +337,9 @@ class ReportHandler:
     async def _run_principal_report(
         self, coro: Awaitable[WebDavMultiStatus]
     ) -> web.Response:
-        """Await a principal REPORT evaluator and map domain errors to WebDAV HTTP responses."""
+        """Await a principal REPORT evaluator, mapping missing target to 404."""
         try:
             result = await coro
-        except PrincipalCollectionPrivilegeError as err:
-            return xml_response(
-                build_need_privileges_xml(
-                    [(err.href, _READ_PRIV)], base_path=self.ctx.base_path
-                ),
-                status=403,
-            )
-        except UnsupportedReportError:
-            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
-        except ExpandLimitError:
-            return dav_error_response(
-                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-            )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
         return self._multistatus(result)

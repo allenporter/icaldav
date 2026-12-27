@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import UTC, tzinfo
 
 from aiohttp import web
 
-from icaldav.engine.filter import (
-    ExpansionLimitError,
-    InvalidFilterError,
-    UnsupportedCollationError,
-    UnsupportedFilterError,
-    validate_comp_filter,
-)
+from icaldav.engine.filter import validate_comp_filter
 from icaldav.engine.models import CalendarQuery
 from icaldav.engine.property_specs import required_privileges_for_props
 from icaldav.engine.reports import (
@@ -22,11 +15,7 @@ from icaldav.engine.reports import (
     evaluate_sync_collection,
     resolve_collection_default_tz,
 )
-from icaldav.engine.validation import (
-    InvalidCalendarTimezoneError,
-    parse_calendar_timezone,
-)
-from icaldav.protocol import CALDAV, CalDavError
+from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.server.collections import (
     filter_collection_resources,
     require_calendar_collection,
@@ -39,14 +28,12 @@ from icaldav.server.handlers.multiget import (
     require_leaf_calendar_resource,
 )
 from icaldav.server.http import (
-    expansion_limit_response,
     multistatus_response,
     validate_calendar_data_spec_http,
 )
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.engine.models import PropfindMode
-from icaldav.webdav.engine.property_specs import WebDavResourceTarget
-from icaldav.webdav.protocol import DavError, Depth, SyncLevel
+from icaldav.webdav.protocol import Depth, SyncLevel
 from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -57,27 +44,14 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.handlers.report import parse_report_or_deny
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
-    DavHttpError,
     RequestTarget,
-    dav_error_response,
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
-from icaldav.webdav.store.types import (
-    CollectionPath,
-    InvalidSyncTokenError,
-    PropertyTag,
-    ResourcePath,
-    SyncLimitError,
-)
+from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.report import parse_calendar_query, parse_sync_collection
 
-_FILTER_ERROR_CONDITIONS: dict[type[Exception], CalDavError] = {
-    UnsupportedFilterError: CalDavError.SUPPORTED_FILTER,
-    UnsupportedCollationError: CalDavError.SUPPORTED_COLLATION,
-    InvalidFilterError: CalDavError.VALID_FILTER,
-}
 _DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
@@ -93,29 +67,8 @@ def _is_leaf_target(target: RequestTarget | None) -> bool:
 
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
     """Validate filter tree, calendar-data spec, and optional request timezone."""
-    try:
-        validate_comp_filter(query.comp_filter)
-        tz = (
-            parse_calendar_timezone(query.timezone)
-            if query.timezone is not None
-            else None
-        )
-    except InvalidCalendarTimezoneError as err:
-        raise DavHttpError.from_dav_error(
-            CALDAV, CalDavError.VALID_CALENDAR_DATA
-        ) from err
-    except ExpansionLimitError as err:
-        raise DavHttpError.from_dav_error(
-            DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-        ) from err
-    except (
-        UnsupportedFilterError,
-        UnsupportedCollationError,
-        InvalidFilterError,
-    ) as err:
-        raise DavHttpError.from_dav_error(
-            CALDAV, _FILTER_ERROR_CONDITIONS[type(err)]
-        ) from err
+    validate_comp_filter(query.comp_filter)
+    tz = parse_calendar_timezone(query.timezone) if query.timezone is not None else None
     validate_calendar_data_spec_http(query.calendar_data_spec)
     return tz
 
@@ -137,43 +90,6 @@ class ReportHandler:
     ) -> web.Response:
         """Handle `CALDAV:free-busy-query` REPORT (RFC 4791 §7.10)."""
         return await handle_free_busy_query(self.ctx, webdav_ctx, request, body_bytes)
-
-    async def _run_calendar_query(
-        self,
-        coll: CollectionPath,
-        query: CalendarQuery,
-        *,
-        depth: Depth,
-        user_id: str | None,
-        owner_href: str | None,
-        resources: Sequence[CalendarResource] | None,
-        resource_targets: dict[str, WebDavResourceTarget] | None,
-        default_tz: tzinfo | None,
-        caller_known: bool | None,
-    ) -> web.Response:
-        try:
-            result = await evaluate_calendar_query(
-                self.ctx.store,
-                self.ctx.principal_store,
-                coll,
-                query,
-                depth=depth,
-                user_id=user_id,
-                owner_href=owner_href,
-                resources=resources,
-                resource_targets=resource_targets,
-                default_tz=default_tz,
-                caller_known=caller_known,
-            )
-        except ExpansionLimitError:
-            return expansion_limit_response()
-        except (
-            UnsupportedFilterError,
-            UnsupportedCollationError,
-            InvalidFilterError,
-        ) as err:
-            return dav_error_response(CALDAV, _FILTER_ERROR_CONDITIONS[type(err)])
-        return multistatus_response(result, base_path=self.ctx.base_path)
 
     async def handle_calendar_query(
         self, webdav_ctx: WebDavContext, request: web.Request, body_bytes: bytes
@@ -250,7 +166,9 @@ class ReportHandler:
                 prop_mode=query.prop_mode,
             )
 
-        return await self._run_calendar_query(
+        result = await evaluate_calendar_query(
+            self.ctx.store,
+            self.ctx.principal_store,
             coll,
             query,
             depth=effective_depth,
@@ -261,6 +179,7 @@ class ReportHandler:
             default_tz=default_tz,
             caller_known=caller_known,
         )
+        return multistatus_response(result, base_path=self.ctx.base_path)
 
     async def handle_sync_collection(
         self, webdav_ctx: WebDavContext, request: web.Request, body_bytes: bytes
@@ -297,16 +216,11 @@ class ReportHandler:
                 request, self.ctx, webdav_ctx, coll, (_READ_PRIV,)
             )
             allowed_hrefs = {res.href for res in allowed_resources}
-            try:
-                changes = await self.ctx.store.get_changes_since(
-                    collection=coll,
-                    sync_token=query.sync_token,
-                    limit=query.limit,
-                )
-            except InvalidSyncTokenError:
-                return dav_error_response(DAV, DavError.VALID_SYNC_TOKEN)
-            except SyncLimitError:
-                return expansion_limit_response()
+            changes = await self.ctx.store.get_changes_since(
+                collection=coll,
+                sync_token=query.sync_token,
+                limit=query.limit,
+            )
 
             matched = [res for res in changes.changed if res.href in allowed_hrefs]
             resource_targets, caller_known = await snapshot_report_targets(
@@ -323,20 +237,17 @@ class ReportHandler:
                 else UTC
             )
 
-        try:
-            result = await evaluate_sync_collection(
-                self.ctx.store,
-                coll,
-                query,
-                principal_store=self.ctx.principal_store,
-                user_id=user_id,
-                owner_href=owner_href,
-                allowed_hrefs=allowed_hrefs,
-                changes=changes,
-                resource_targets=resource_targets,
-                default_tz=default_tz,
-                caller_known=caller_known,
-            )
-        except ExpansionLimitError:
-            return expansion_limit_response()
+        result = await evaluate_sync_collection(
+            self.ctx.store,
+            coll,
+            query,
+            principal_store=self.ctx.principal_store,
+            user_id=user_id,
+            owner_href=owner_href,
+            allowed_hrefs=allowed_hrefs,
+            changes=changes,
+            resource_targets=resource_targets,
+            default_tz=default_tz,
+            caller_known=caller_known,
+        )
         return multistatus_response(result, base_path=self.ctx.base_path)

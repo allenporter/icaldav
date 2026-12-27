@@ -5,20 +5,30 @@ from __future__ import annotations
 from functools import partial
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
+from icaldav.engine.calendar_data import UnsupportedCalendarDataError
+from icaldav.engine.filter import (
+    ExpansionLimitError,
+    InvalidFilterError,
+    UnsupportedCollationError,
+    UnsupportedFilterError,
+)
 from icaldav.engine.property_specs import (
     CALDAV_PRINCIPAL_REPORT_CONFIG,
     build_caldav_property_specs,
     classify_caldav_collection,
     resolve_caldav_supported_reports,
 )
+from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.protocol import (
     CALDAV,
     CALDAV_COMPLIANCE_CLASS,
+    CalDavError,
     CalDavTag,
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.report import ReportHandler
-from icaldav.webdav.protocol import HttpMethod, qname
+from icaldav.webdav.protocol import DAV, DavError, HttpMethod, qname
+from icaldav.webdav.server.http import DomainErrorMapper, dav_error_response
 from icaldav.webdav.server.policy import WebDavExtensions
 from icaldav.webdav.xml.namespaces import DAV_SYNC_COLLECTION
 from icaldav.xml.namespaces import (
@@ -27,6 +37,27 @@ from icaldav.xml.namespaces import (
     CALDAV_FREE_BUSY_QUERY,
 )
 from icaldav.xml.propfind import build_caldav_extension_property
+
+_CALDAV_ERROR_MAPPERS: dict[type[Exception], DomainErrorMapper] = {
+    ExpansionLimitError: lambda _err, _bp: dav_error_response(
+        DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
+    ),
+    UnsupportedFilterError: lambda _err, _bp: dav_error_response(
+        CALDAV, CalDavError.SUPPORTED_FILTER
+    ),
+    UnsupportedCollationError: lambda _err, _bp: dav_error_response(
+        CALDAV, CalDavError.SUPPORTED_COLLATION
+    ),
+    InvalidFilterError: lambda _err, _bp: dav_error_response(
+        CALDAV, CalDavError.VALID_FILTER
+    ),
+    InvalidCalendarTimezoneError: lambda _err, _bp: dav_error_response(
+        CALDAV, CalDavError.VALID_CALENDAR_DATA
+    ),
+    UnsupportedCalendarDataError: lambda _err, _bp: dav_error_response(
+        CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
+    ),
+}
 
 
 def build_caldav_extensions(
@@ -55,4 +86,5 @@ def build_caldav_extensions(
         supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
         supported_reports_resolver=resolve_caldav_supported_reports,
         principal_report_config=CALDAV_PRINCIPAL_REPORT_CONFIG,
+        error_mappers=_CALDAV_ERROR_MAPPERS,
     )
