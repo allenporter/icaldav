@@ -16,6 +16,7 @@ from aiohttp import web
 from icaldav.webdav.client.auth.oauth.config import (
     _OAUTH_HTTP_TIMEOUT,
     OAuthConfig,
+    is_timestamp_expired,
     read_bounded_oauth_json,
     validate_oauth_endpoint,
 )
@@ -46,9 +47,7 @@ class OAuthToken:
     @property
     def is_expired(self) -> bool:
         """Check whether the access token has expired or will expire soon (5-minute safety margin)."""
-        if self.expires_at is None:
-            return False
-        return time.time() >= self.expires_at - 300
+        return is_timestamp_expired(self.expires_at)
 
 
 def authorize_url(

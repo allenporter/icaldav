@@ -1841,7 +1841,7 @@ async def test_caldav_client_propfind_lock_properties_loopback() -> None:
         created = await client.webdav.lock(
             url,
             scope=LockScope.EXCLUSIVE,
-            depth="0",
+            depth=Depth.ZERO,
             timeout="Second-300",
             owner="alice",
         )

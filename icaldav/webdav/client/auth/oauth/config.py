@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
@@ -30,7 +31,20 @@ async def read_bounded_oauth_json(resp: aiohttp.ClientResponse) -> Any:
     return json.loads(b"".join(chunks).decode("utf-8"))
 
 
+def is_timestamp_expired(
+    expires_at: float | None, *, margin_seconds: float = 300.0
+) -> bool:
+    """Return True if UNIX timestamp `expires_at` is within `margin_seconds` of expiring."""
+    return expires_at is not None and time.time() >= expires_at - margin_seconds
+
+
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _has_unsafe_url_chars(url: str) -> bool:
+    return "\\" in url or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url
+    )
 
 
 def _parse_endpoint_url(
@@ -39,9 +53,7 @@ def _parse_endpoint_url(
     """Validate OAuth endpoint syntax and reject unsafe URL components."""
     if not isinstance(url, str) or not url:
         raise ValueError(f"{name} must be a non-empty URL string")
-    if "\\" in url or any(
-        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url
-    ):
+    if _has_unsafe_url_chars(url):
         raise ValueError(f"{name} contains disallowed characters")
 
     parsed = urllib.parse.urlsplit(url)
@@ -50,9 +62,9 @@ def _parse_endpoint_url(
     if not allow_query and (parsed.query or "?" in url):
         raise ValueError(f"{name} must not include a query string")
     if (
-        parsed.username is not None
+        "@" in parsed.netloc
+        or parsed.username is not None
         or parsed.password is not None
-        or "@" in parsed.netloc
     ):
         raise ValueError(f"{name} must not include userinfo")
     try:

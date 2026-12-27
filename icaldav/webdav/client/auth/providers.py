@@ -15,7 +15,11 @@ from icaldav.webdav.client.auth.models import AuthProfile, AuthScheme
 from icaldav.webdav.client.auth.oauth.session import _refresh_access_token
 from icaldav.webdav.client.auth.store import AuthStore
 from icaldav.webdav.client.exceptions import WebDavAuthError
-from icaldav.webdav.client.redirects import BuildRequestKwargs, send_with_safe_redirects
+from icaldav.webdav.client.redirects import (
+    BuildRequestKwargs,
+    send_with_safe_redirects,
+    set_header,
+)
 from icaldav.webdav.protocol import HttpHeader
 
 __all__ = [
@@ -99,10 +103,8 @@ class BasicAuth:
                 status=0,
                 message="Refusing to send HTTP Basic credentials over non-HTTPS URL",
             )
-        req_headers = {
-            k: v for k, v in (headers or {}).items() if k.lower() != "authorization"
-        }
-        req_headers[HttpHeader.AUTHORIZATION] = self._header
+        req_headers = dict(headers) if headers else {}
+        set_header(req_headers, HttpHeader.AUTHORIZATION, self._header)
         return await send_with_safe_redirects(
             session,
             method,

@@ -320,7 +320,7 @@ class CalDavClient:
         self,
         url: str,
         destination: str,
-        overwrite: bool = True,
+        overwrite: bool | Overwrite = True,
         etag: str | None = None,
         *,
         if_none_match: str | None = None,
@@ -340,7 +340,7 @@ class CalDavClient:
         self,
         url: str,
         destination: str,
-        overwrite: bool = True,
+        overwrite: bool | Overwrite = True,
         etag: str | None = None,
         *,
         if_none_match: str | None = None,
@@ -362,7 +362,7 @@ class CalDavClient:
         destination: str,
         *,
         depth: Depth = Depth.INFINITY,
-        overwrite: Overwrite = Overwrite.TRUE,
+        overwrite: bool | Overwrite = Overwrite.TRUE,
         if_header: str | None = None,
     ) -> int:
         """Copy a collection to `destination` via HTTP COPY (RFC 4918 §9.8.3).
@@ -383,7 +383,7 @@ class CalDavClient:
         url: str,
         destination: str,
         *,
-        overwrite: Overwrite = Overwrite.TRUE,
+        overwrite: bool | Overwrite = Overwrite.TRUE,
         if_header: str | None = None,
     ) -> int:
         """Move a collection to `destination` via HTTP MOVE with `Depth: infinity` (RFC 4918 §9.9.2).

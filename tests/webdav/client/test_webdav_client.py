@@ -577,8 +577,8 @@ async def test_lock_refresh_unlock_loopback_against_server() -> None:
         url = str(server.make_url("/work/"))
         created = await client.lock(
             url,
-            scope="exclusive",
-            depth="infinity",
+            scope=LockScope.EXCLUSIVE,
+            depth=Depth.INFINITY,
             timeout="Second-300",
             owner="user",
         )
@@ -624,7 +624,7 @@ async def test_lock_selects_matching_shared_lock_and_handles_201() -> None:
         WebDavClient(session=http.session) as client,
     ):
         url = str(server.make_url("/doc.txt"))
-        result = await client.lock(url, scope="shared", depth="0")
+        result = await client.lock(url, scope=LockScope.SHARED, depth=Depth.ZERO)
         assert result.status == 201
         assert result.token == expected_token
         assert len(result.locks) == 2
@@ -679,7 +679,7 @@ async def test_lock_rejects_207_multistatus_and_missing_lock_token() -> None:
     ],
 )
 async def test_lock_rejects_invalid_arguments(
-    kwargs: dict[str, str], match: str
+    kwargs: dict[str, Any], match: str
 ) -> None:
     """lock() validates scope, Depth, and Timeout before sending requests."""
     async with WebDavClient() as client:
