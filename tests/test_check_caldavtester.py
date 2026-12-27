@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.machinery
 import importlib.util
 import json
 import os
@@ -16,6 +15,8 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+
+from tests.conftest import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "script" / "check-caldavtester"
@@ -38,19 +39,7 @@ class _RunnerModule(Protocol):
     def main(self, argv: list[str] | None = None) -> int: ...
 
 
-def _load_runner() -> _RunnerModule:
-    loader = importlib.machinery.SourceFileLoader(
-        "check_caldavtester", str(SCRIPT_PATH)
-    )
-    spec = importlib.util.spec_from_loader("check_caldavtester", loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    loader.exec_module(module)
-    return cast(_RunnerModule, module)
-
-
-RUNNER = _load_runner()
+RUNNER = cast(_RunnerModule, load_script_module("check-caldavtester"))
 BASELINE_DATA = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
 PINNED_COMMIT: str = BASELINE_DATA["caldavtester_commit"]
 

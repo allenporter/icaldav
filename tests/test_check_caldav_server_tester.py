@@ -2,35 +2,19 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import json
 import shutil
 import sys
 from pathlib import Path
-from types import ModuleType
 from unittest.mock import patch
 
 import pytest
 
+from tests.conftest import load_script_module
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT_PATH = REPO_ROOT / "script" / "check-caldav-server-tester"
 BASELINE_PATH = REPO_ROOT / "tests" / "caldav_server_tester_baseline.json"
-
-
-def _load_runner() -> ModuleType:
-    loader = importlib.machinery.SourceFileLoader(
-        "check_caldav_server_tester", str(SCRIPT_PATH)
-    )
-    spec = importlib.util.spec_from_loader("check_caldav_server_tester", loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    loader.exec_module(module)
-    return module
-
-
-RUNNER = _load_runner()
+RUNNER = load_script_module("check-caldav-server-tester")
 
 
 def test_baseline_matches_pinned_versions() -> None:

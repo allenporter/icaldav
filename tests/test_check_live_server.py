@@ -2,33 +2,15 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import os
-import sys
 from collections.abc import Generator
-from pathlib import Path
-from types import ModuleType
 from unittest.mock import patch
 
 import pytest
 
-_SCRIPT_PATH = Path(__file__).resolve().parent.parent / "script" / "check-live-server"
+from tests.conftest import load_script_module
 
-
-def _load_script() -> ModuleType:
-    loader = importlib.machinery.SourceFileLoader(
-        "check_live_server", str(_SCRIPT_PATH)
-    )
-    spec = importlib.util.spec_from_loader("check_live_server", loader)
-    assert spec is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    loader.exec_module(mod)
-    return mod
-
-
-_SCRIPT = _load_script()
+_SCRIPT = load_script_module("check-live-server")
 
 
 @pytest.fixture

@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.machinery
-import importlib.util
 import io
 import json
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 import pytest
 import yaml
+
+from tests.conftest import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "script" / "check-rfc-coverage"
@@ -25,19 +24,7 @@ class _CoverageModule(Protocol):
     ) -> int: ...
 
 
-def _load_checker() -> _CoverageModule:
-    loader = importlib.machinery.SourceFileLoader(
-        "check_rfc_coverage", str(SCRIPT_PATH)
-    )
-    spec = importlib.util.spec_from_loader("check_rfc_coverage", loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    loader.exec_module(module)
-    return cast(_CoverageModule, module)
-
-
-CHECKER = _load_checker()
+CHECKER = cast(_CoverageModule, load_script_module("check-rfc-coverage"))
 
 
 def _write_repo(
