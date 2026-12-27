@@ -10,6 +10,7 @@ import aiohttp
 from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.webdav.client.auth.oauth.config import discover_oauth_config
+from icaldav.webdav.engine.acl import format_origin
 from icaldav.webdav.protocol import (
     DAV,
     DavProp,
@@ -37,14 +38,6 @@ KNOWN_OAUTH_ISSUERS: dict[str, str] = {
 }
 
 
-def _format_issuer_origin(scheme: str, hostname: str, port: int | None) -> str:
-    """Format `scheme://host[:port]`, bracketing IPv6 and omitting default ports."""
-    host_part = f"[{hostname}]" if ":" in hostname else hostname
-    default_port = 443 if scheme == "https" else 80
-    port_part = "" if port is None or port == default_port else f":{port}"
-    return f"{scheme}://{host_part}{port_part}"
-
-
 async def probe_auth(url: str) -> list[AuthMethod]:
     """Probe WebDAV URL with unauthenticated PROPFIND and return AuthMethods."""
     parsed_url = urlsplit(url)
@@ -59,7 +52,7 @@ async def probe_auth(url: str) -> list[AuthMethod]:
         raise ValueError("Probe URL must not include userinfo credentials")
     hostname = parsed_url.hostname.lower()
     port = parsed_url.port
-    safe_origin = _format_issuer_origin(scheme, hostname, port)
+    safe_origin = format_origin(scheme, hostname, port)
     body = build_propfind_xml([PropertyTag(DAV, DavProp.RESOURCETYPE)])
     headers: dict[str, str] = {
         HttpHeader.DEPTH: Depth.ZERO,

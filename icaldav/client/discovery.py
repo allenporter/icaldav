@@ -11,7 +11,7 @@ from yarl import URL
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import CALDAV, WELL_KNOWN_CALDAV, CalDavProp
 from icaldav.webdav.client.transport import WebDavTransport
-from icaldav.webdav.engine.acl import normalized_origin
+from icaldav.webdav.engine.acl import format_origin, normalized_origin
 from icaldav.webdav.protocol import DAV, DavProp, HttpHeader, HttpMethod, MediaType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.propfind import build_propfind_xml
@@ -114,12 +114,8 @@ def _parse_http_url(
 
 def _format_origin_url(origin: _Origin, path: str) -> _ValidatedUrl:
     """Build an origin-rooted `_ValidatedUrl`, bracketing IPv6 and omitting default ports."""
-    scheme, host, port = origin
-    host_part = f"[{host}]" if ":" in host else host
-    default_port = 443 if scheme == "https" else 80
-    netloc = host_part if port == default_port else f"{host_part}:{port}"
     return _ValidatedUrl(
-        url=f"{scheme}://{netloc}{path}", origin=origin, path=path, query=""
+        url=f"{format_origin(*origin)}{path}", origin=origin, path=path, query=""
     )
 
 

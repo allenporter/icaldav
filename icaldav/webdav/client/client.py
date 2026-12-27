@@ -178,7 +178,7 @@ class WebDavClient(WebDavTransport):
     async def propfind(
         self,
         url: str,
-        depth: int = 1,
+        depth: int | Depth = 1,
         props: Sequence[str] | None = None,
         *,
         extra_href_set_props: AbstractSet[str] = frozenset(),

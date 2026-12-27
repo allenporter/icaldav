@@ -8,6 +8,7 @@ import time
 import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from icaldav.webdav.client.auth import (
     OAuthAuth,
 )
 from icaldav.webdav.client.transport import RetryPolicy
+from icaldav.webdav.engine.acl import format_origin
 from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml
@@ -1900,3 +1902,94 @@ async def test_client_reports_raise_caldav_error_on_invalid_multistatus_xml(
             await client.calendar_query(url)
         with pytest.raises(CalDavError, match="Invalid Multi-Status response XML"):
             await client.calendar_multiget(url, ["/cal/a.ics"])
+
+
+@pytest.mark.parametrize(
+    ("scheme", "host", "port", "expected"),
+    [
+        ("https", "example.com", None, "https://example.com"),
+        ("https", "example.com", 443, "https://example.com"),
+        ("http", "example.com", 80, "http://example.com"),
+        ("https", "example.com", 8443, "https://example.com:8443"),
+        ("http", "::1", 8080, "http://[::1]:8080"),
+        ("https", "[::1]", 443, "https://[::1]"),
+    ],
+)
+def test_format_origin(scheme: str, host: str, port: int | None, expected: str) -> None:
+    """format_origin omits default HTTP/HTTPS ports and brackets IPv6 hosts once."""
+    assert format_origin(scheme, host, port) == expected
+
+
+async def test_client_queries_accept_aware_datetime_and_reject_naive() -> None:
+    """calendar_query and free_busy_query convert aware datetimes to UTC and reject naive ones."""
+    captured: list[tuple[str, bytes]] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        captured.append((request.headers.get("Depth", ""), await request.read()))
+        if b"free-busy-query" in captured[-1][1]:
+            return web.Response(
+                status=200,
+                text="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
+                content_type="text/calendar",
+            )
+        return web.Response(
+            status=207,
+            body=b'<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>',
+            content_type="application/xml",
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/cal/", handle_report)
+
+    tz_plus2 = timezone(timedelta(hours=2))
+    start = datetime(2026, 7, 1, 12, 0, tzinfo=tz_plus2)
+    end = datetime(2026, 7, 1, 14, 0, tzinfo=tz_plus2)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/cal/"))
+        await client.calendar_query(url, time_start=start, time_end=end)
+        await client.free_busy_query(
+            url, time_start=start, time_end=end, depth=Depth.ZERO
+        )
+        assert b'start="20260701T100000Z"' in captured[0][1]
+        assert b'end="20260701T120000Z"' in captured[0][1]
+        assert captured[1][0] == "0"
+        assert b'start="20260701T100000Z"' in captured[1][1]
+
+        naive = start.replace(tzinfo=None)
+        with pytest.raises(ValueError, match="timezone-aware"):
+            await client.calendar_query(url, time_start=naive)
+        with pytest.raises(ValueError, match="timezone-aware"):
+            await client.free_busy_query(url, time_start=naive, time_end=end)
+
+
+async def test_propfind_accepts_depth_enum_and_tuple_props() -> None:
+    """CalDavClient.propfind and WebDavClient.propfind accept Depth enums and Sequence[str]."""
+    seen_depths: list[str] = []
+
+    async def handle_propfind(request: web.Request) -> web.Response:
+        seen_depths.append(request.headers.get("Depth", ""))
+        return web.Response(
+            status=207,
+            body=b'<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>',
+            content_type="application/xml",
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/cal/", handle_propfind)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/cal/"))
+        await client.propfind(url, depth=Depth.ZERO, props=(DavProp.DISPLAYNAME,))
+        await client.webdav.propfind(
+            url, depth=Depth.INFINITY, props=(DavProp.GETETAG,)
+        )
+        assert seen_depths == ["0", "infinity"]

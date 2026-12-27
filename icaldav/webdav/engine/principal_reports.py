@@ -9,6 +9,7 @@ from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     default_owner_acl,
+    format_origin,
     normalize_principal_href,
     parse_safe_href,
     principal_matches,
@@ -121,22 +122,12 @@ def _extract_property_ace_href(
     return hrefs[0], is_infoset_value(raw_val)
 
 
-def _format_origin_base(origin: tuple[str, str, int]) -> str:
-    """Format `(scheme, host, port)` as a URL origin omitting default HTTP/HTTPS ports."""
-    scheme, host, port = origin
-    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
-    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
-    if port == default_port:
-        return f"{scheme}://{formatted_host}"
-    return f"{scheme}://{formatted_host}:{port}"
-
-
 def _promote_to_absolute_href(
     href: str, origin: tuple[str, str, int], base_path: str
 ) -> str:
     """Promote a validated local path-absolute `href` to a percent-encoded absolute URI."""
     return (
-        f"{_format_origin_base(origin)}"
+        f"{format_origin(*origin)}"
         f"{encode_wire_href(prefix_wire_href(href, base_path))}"
     )
 
