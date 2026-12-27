@@ -99,6 +99,10 @@ _FAKE_FILES: dict[str, str] = {
         'fd = open(self.data.nextpath if hasattr(self.data, "nextpath") else self.getFilePath(), "r")\n'
     ),
     "src/serverinfo.py": "if key and value:\n    pass\n",
+    "verifiers/calendarDataMatch.py": (
+        "from pycalendar.icalendar.calendar import Calendar\n"
+    ),
+    "verifiers/freeBusy.py": ("from pycalendar.exceptions import InvalidData\n"),
     "verifiers/propfindItems.py": (
         "temp = tostring(p)\nvalue += temp\nh = response.msg.getheaders('ETag')\n"
         "children = node.getchildren()\nitems = node.getiterator('x')\n"
@@ -214,6 +218,251 @@ def test_apply_py3_patches_transforms_targets(tmp_path: Path) -> None:
     assert "response.status // 100" in (
         checkout / "verifiers" / "statusCode.py"
     ).read_text("utf-8")
+    cal_match_src = (checkout / "verifiers" / "calendarDataMatch.py").read_text("utf-8")
+    assert "from ical.parsing.component import parse_content" in cal_match_src
+    assert "pycalendar" not in cal_match_src
+    free_busy_src = (checkout / "verifiers" / "freeBusy.py").read_text("utf-8")
+    assert "from ical.parsing.component import parse_content" in free_busy_src
+    assert "pycalendar" not in free_busy_src
+
+
+@pytest.mark.parametrize(
+    "missing_file", ["verifiers/calendarDataMatch.py", "verifiers/freeBusy.py"]
+)
+def test_apply_py3_patches_missing_verifier_marker_fails_loudly(
+    tmp_path: Path, missing_file: str
+) -> None:
+    """Abort if an upstream verifier patch marker disappears."""
+    checkout = _create_fake_checkout(tmp_path, testcaldav_body="")
+    (checkout / missing_file).write_text("# drifted\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=missing_file):
+        RUNNER.apply_py3_patches(checkout)
+
+
+def _load_patched_verifier(tmp_path: Path, name: str) -> Any:
+    checkout = _create_fake_checkout(tmp_path, testcaldav_body="")
+    RUNNER.apply_py3_patches(checkout)
+    verifier_path = checkout / "verifiers" / f"{name}.py"
+    mod_name = f"patched_verifier_{name}"
+    spec = importlib.util.spec_from_file_location(mod_name, verifier_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Verifier()
+
+
+class _FakeServerInfo:
+    def __init__(self, features: tuple[str, ...] = ()) -> None:
+        self.features = features
+        self.calendardatafilters: list[str] = []
+
+    def subs(self, text: str) -> str:
+        return text
+
+    def extrasubs(self, text: str) -> str:
+        return text
+
+
+class _FakeManager:
+    def __init__(self, features: tuple[str, ...] = ()) -> None:
+        self.data_dir = ""
+        self.server_info = _FakeServerInfo(features)
+
+
+class _FakeResponse:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+
+def test_patched_calendar_data_match_compares_semantically(tmp_path: Path) -> None:
+    """Match equivalent iCalendar data across folding, CRLF, and ordering while rejecting real diffs."""
+    verifier = _load_patched_verifier(tmp_path, "calendarDataMatch")
+    expected = (
+        "BEGIN:VCALENDAR\n"
+        "VERSION:2.0\n"
+        "BEGIN:VTIMEZONE\n"
+        "TZID:UTC\n"
+        "END:VTIMEZONE\n"
+        "BEGIN:VEVENT\n"
+        "SUMMARY:Hello World Event\n"
+        "UID:urn:x-uid:abc-123\n"
+        "ATTENDEE;CN=Alice;EMAIL=alice@example.com:mailto:alice@example.com\n"
+        "END:VEVENT\n"
+        "END:VCALENDAR\n"
+    )
+    actual_same = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\n"
+        "ATTENDEE;EMAIL=alice@example.com;CN=Alice:mailto:alice@example.com\r\n"
+        "UID:urn:uuid:abc-123\r\n"
+        "SUMMARY:Hello\r\n"
+        "  World Event\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    ok, msg = verifier.verify(
+        _FakeManager(features=("timezones-by-reference",)),
+        "/cal/1.ics",
+        _FakeResponse(200),
+        actual_same,
+        {"data": [expected]},
+    )
+    assert ok is True, msg
+
+    actual_diff = actual_same.replace("Hello\r\n  World Event", "Different Summary")
+    ok_diff, msg_diff = verifier.verify(
+        _FakeManager(features=("timezones-by-reference",)),
+        "/cal/1.ics",
+        _FakeResponse(200),
+        actual_diff,
+        {"data": [expected]},
+    )
+    assert ok_diff is False
+    assert "does not exactly match" in msg_diff
+
+    # Exact `urn:x-uid:` round-trip must also match (not fail from eager rewrite).
+    actual_xuid = actual_same.replace("urn:uuid:abc-123", "urn:x-uid:abc-123")
+    ok_xuid, msg_xuid = verifier.verify(
+        _FakeManager(features=("timezones-by-reference",)),
+        "/cal/1.ics",
+        _FakeResponse(200),
+        actual_xuid,
+        {"data": [expected]},
+    )
+    assert ok_xuid is True, msg_xuid
+
+
+def test_patched_calendar_data_match_applies_filters_and_dotimezones(
+    tmp_path: Path,
+) -> None:
+    """Apply PROP:PARAM, PROP=VAL, !negation filters, and list-valued doTimezones."""
+    verifier = _load_patched_verifier(tmp_path, "calendarDataMatch")
+    expected = (
+        "BEGIN:VCALENDAR\n"
+        "VERSION:2.0\n"
+        "BEGIN:VTIMEZONE\n"
+        "TZID:UTC\n"
+        "END:VTIMEZONE\n"
+        "BEGIN:VEVENT\n"
+        "UID:1\n"
+        "SUMMARY:Drop me\n"
+        "ATTENDEE;CN=Alice;ROLE=REQ-PARTICIPANT:mailto:alice@example.com\n"
+        "END:VEVENT\n"
+        "END:VCALENDAR\n"
+    )
+    actual = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "BEGIN:VTIMEZONE\r\n"
+        "TZID:UTC\r\n"
+        "END:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:1\r\n"
+        "ATTENDEE;CN=Alice:mailto:alice@example.com\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    ok, msg = verifier.verify(
+        _FakeManager(features=("timezones-by-reference",)),
+        "/cal/1.ics",
+        _FakeResponse(200),
+        actual,
+        {
+            "data": [expected],
+            "filter": [
+                "ATTENDEE:ROLE",
+                "SUMMARY=Drop me",
+                "UID",
+                "!UID",
+            ],
+            "doTimezones": ["true"],
+        },
+    )
+    assert ok is True, msg
+
+    # With doTimezones=["true"], removing VTIMEZONE from actual must fail.
+    actual_no_tz = actual.replace(
+        "BEGIN:VTIMEZONE\r\nTZID:UTC\r\nEND:VTIMEZONE\r\n", ""
+    )
+    ok_tz, _ = verifier.verify(
+        _FakeManager(features=("timezones-by-reference",)),
+        "/cal/1.ics",
+        _FakeResponse(200),
+        actual_no_tz,
+        {
+            "data": [expected],
+            "filter": ["ATTENDEE:ROLE", "SUMMARY=Drop me"],
+            "doTimezones": ["true"],
+        },
+    )
+    assert ok_tz is False
+
+
+def test_patched_free_busy_verifier_checks_period_sets(tmp_path: Path) -> None:
+    """Verify exact FREEBUSY period sets across FBTYPE groups and duration formatting."""
+    verifier = _load_patched_verifier(tmp_path, "freeBusy")
+    body = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "BEGIN:VFREEBUSY\r\n"
+        "FREEBUSY:20270101T150000Z/PT1H\r\n"
+        "FREEBUSY;FBTYPE=BUSY-UNAVAILABLE:20270101T130000Z/20270101T150000Z\r\n"
+        "FREEBUSY;FBTYPE=BUSY-TENTATIVE:20270101T170000Z/PT30M\r\n"
+        "END:VFREEBUSY\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    ok, msg = verifier.verify(
+        _FakeManager(),
+        "/cal/",
+        _FakeResponse(200),
+        body,
+        {
+            "busy": ["20270101T150000Z/20270101T160000Z"],
+            "unavailable": ["20270101T130000Z/20270101T150000Z"],
+            "tentative": ["20270101T170000Z/20270101T173000Z"],
+        },
+    )
+    assert ok is True, msg
+
+    ok_dur, msg_dur = verifier.verify(
+        _FakeManager(),
+        "/cal/",
+        _FakeResponse(200),
+        body,
+        {
+            "duration": ["yes"],
+            "busy": ["20270101T150000Z/PT1H"],
+            "unavailable": ["20270101T130000Z/PT2H"],
+            "tentative": ["20270101T170000Z/PT30M"],
+        },
+    )
+    assert ok_dur is True, msg_dur
+
+    ok_bad, msg_bad = verifier.verify(
+        _FakeManager(),
+        "/cal/",
+        _FakeResponse(200),
+        body,
+        {"busy": ["20270101T150000Z/20270101T160000Z"]},
+    )
+    assert ok_bad is False
+    assert "Period list sizes do not match" in msg_bad
+
+    naive_body = body.replace("20270101T150000Z/PT1H", "20270101T150000/PT1H")
+    ok_naive, msg_naive = verifier.verify(
+        _FakeManager(),
+        "/cal/",
+        _FakeResponse(200),
+        naive_body,
+        {
+            "busy": ["20270101T150000Z/20270101T160000Z"],
+            "unavailable": ["20270101T130000Z/20270101T150000Z"],
+            "tentative": ["20270101T170000Z/20270101T173000Z"],
+        },
+    )
+    assert ok_naive is False
+    assert "must be UTC" in msg_naive
 
 
 def test_apply_py3_patches_missing_target_fails_loudly(tmp_path: Path) -> None:
@@ -272,6 +521,20 @@ async def test_create_seeded_app_provisions_isolated_nested_homes() -> None:
             headers=user02_hdr,
         )
         assert mkcal_resp.status == 201
+
+        # Seeded default calendar accepts VFREEBUSY so CalDAV/reports.xml can run.
+        user01_hdr = {"Authorization": aiohttp.encode_basic_auth("user01", "user01")}
+        vfb_resp = await client.put(
+            "/calendars/users/user01/calendar/fb.ics",
+            headers={**user01_hdr, "Content-Type": "text/calendar; charset=utf-8"},
+            data=(
+                b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+                b"BEGIN:VFREEBUSY\r\nUID:fb-1\r\nDTSTAMP:20270101T000000Z\r\n"
+                b"DTSTART:20270101T080000Z\r\nDTEND:20270101T090000Z\r\n"
+                b"END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+            ),
+        )
+        assert vfb_resp.status == 201
 
 
 def test_parse_jsondump_results_collects_file_errors_and_ignores_bools() -> None:
