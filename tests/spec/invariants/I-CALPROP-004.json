@@ -227,6 +227,17 @@
         "status": 200,
         "matched_hrefs": ["/cal/floating-in.ics"]
       }
+    },
+    {
+      "name": "timezone-query-missing-matched-hrefs",
+      "operation": {
+        "kind": "timezone_query_resolution",
+        "expected_matched_hrefs": ["/cal/floating-in.ics"],
+        "expected_excluded_hrefs": ["/cal/floating-out.ics"]
+      },
+      "response": {
+        "status": 207
+      }
     }
   ]
 }

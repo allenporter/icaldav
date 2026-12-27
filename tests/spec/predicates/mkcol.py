@@ -191,7 +191,7 @@ def _check_mkcol_creation_and_access(
         return violations
     if kind == "denied":
         return [*violations, *_check_mkcol_denied(resp, after)]
-    return [f"Unknown I-MKCOL-001 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-MKCOL-001 operation kind: {kind!r}")
 
 
 def _check_mkcol_ancestors_and_body_validation(
@@ -212,7 +212,7 @@ def _check_mkcol_ancestors_and_body_validation(
         return [*violations, *_check_mkcol_nested_ordinary(resp, after, policy)]
     if kind == "non_empty_body":
         return [*violations, *_check_mkcol_body(resp, after, policy)]
-    return [f"Unknown I-MKCOL-002 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-MKCOL-002 operation kind: {kind!r}")
 
 
 MKCOL_PREDICATES: dict[str, InvariantPredicate] = {
