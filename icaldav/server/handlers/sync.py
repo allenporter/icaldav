@@ -20,9 +20,11 @@ from icaldav.engine.reports import (
 )
 from icaldav.engine.sync import evaluate_sync_collection
 from icaldav.protocol import CALDAV, CalDavError
-from icaldav.server.collections import filter_collection_resources
+from icaldav.server.collections import (
+    ensure_report_target,
+    filter_collection_resources,
+)
 from icaldav.server.context import ServerContext
-from icaldav.server.handlers.principal_reports import ensure_report_target
 from icaldav.server.http import (
     DavHttpError,
     dav_error_response,

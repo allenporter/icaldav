@@ -8,6 +8,10 @@ from dataclasses import dataclass, field
 from aiohttp import web
 
 from icaldav.webdav.engine.acl import WEBDAV_SUPPORTED_PRIVILEGES, SupportedPrivilege
+from icaldav.webdav.engine.expand import (
+    DEFAULT_PRINCIPAL_REPORT_CONFIG,
+    PrincipalReportConfig,
+)
 from icaldav.webdav.engine.property_specs import (
     PropertySpec,
     validate_webdav_proppatch,
@@ -189,3 +193,4 @@ class WebDavExtensions:
     collection_classifier: CollectionKindClassifier | None = None
     supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
     supported_reports_resolver: SupportedReportsResolver | None = None
+    principal_report_config: PrincipalReportConfig = DEFAULT_PRINCIPAL_REPORT_CONFIG

@@ -13,7 +13,6 @@ from datetime import tzinfo
 
 from aiohttp import web
 
-from icaldav.engine.expand import ExpandLimitError, evaluate_expand_property
 from icaldav.engine.filter import (
     ExpansionLimitError,
     InvalidFilterError,
@@ -39,7 +38,6 @@ from icaldav.engine.validation import (
 from icaldav.protocol import CalDavError
 from icaldav.server.collections import (
     filter_collection_resources,
-    load_expand_depth_targets,
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.freebusy import handle_free_busy_query
@@ -48,7 +46,6 @@ from icaldav.server.handlers.multiget import (
     require_leaf_calendar_resource,
     snapshot_all_resource_targets,
 )
-from icaldav.server.handlers.principal_reports import PRINCIPAL_REPORT_HANDLERS
 from icaldav.server.handlers.sync import (
     handle_sync_collection,
     validate_calendar_data_spec_http,
@@ -59,10 +56,9 @@ from icaldav.server.http import (
     dav_error_response,
     multistatus_response,
     parse_depth_header,
-    request_origin,
 )
 from icaldav.store.types import CalendarResource, CollectionKind
-from icaldav.webdav.engine.models import ExpandPropertyQuery, PropfindMode
+from icaldav.webdav.engine.models import PropfindMode
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError, Depth
@@ -78,7 +74,6 @@ from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import peek_root_tag
 from icaldav.webdav.xml.namespaces import (
     DAV,
-    DAV_EXPAND_PROPERTY,
     DAV_SYNC_COLLECTION,
     DavPrivilege,
 )
@@ -90,7 +85,6 @@ from icaldav.xml.namespaces import (
 )
 from icaldav.xml.report import (
     parse_calendar_query,
-    parse_expand_property,
 )
 
 _FILTER_ERROR_CONDITIONS: dict[type[Exception], CalDavError] = {
@@ -174,14 +168,6 @@ class ReportHandler:
             return await handle_free_busy_query(
                 self.ctx, webdav_ctx, request, collection_id, resource_id, body_bytes
             )
-        if root_tag == DAV_EXPAND_PROPERTY:
-            return await self._handle_expand_property(
-                webdav_ctx, request, collection_id, resource_id, body_bytes
-            )
-        if (principal_handler := PRINCIPAL_REPORT_HANDLERS.get(root_tag)) is not None:
-            return await principal_handler(
-                self.ctx, webdav_ctx, request, collection_id, resource_id, body_bytes
-            )
         return await self._dispatch_collection_or_leaf_report(
             webdav_ctx, request, collection_id, resource_id, root_tag, body_bytes
         )
@@ -228,80 +214,6 @@ class ReportHandler:
         return await handle_sync_collection(
             self.ctx, webdav_ctx, request, collection_id, body_bytes
         )
-
-    async def _handle_expand_property(
-        self,
-        webdav_ctx: WebDavContext,
-        request: web.Request,
-        collection_id: str,
-        resource_id: str,
-        body_bytes: bytes,
-    ) -> web.Response:
-        """Evaluate an RFC 3253 §3.8 DAV:expand-property REPORT on any resource."""
-        target_href = canonical_target_href(request)
-        try:
-            specs = parse_expand_property(body_bytes)
-        except ValueError as err:
-            await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
-            return web.Response(status=400, text=str(err))
-
-        required_privs = required_privileges_for_props([spec.tag for spec in specs])
-        owner_href = await resolve_owner_href(webdav_ctx)
-        # Share one store read transaction (ordered before principal_store) so concurrent
-        # ACL/membership updates cannot tear snapshots or invert lock order.
-        async with self.ctx.store.transaction(write=False):
-            await check_privileges(
-                request, webdav_ctx, [(target_href, priv) for priv in required_privs]
-            )
-            # RFC 4918 §10.2: ignore Depth on non-collection leaf targets.
-            depth_str = (
-                Depth.ZERO
-                if resource_id
-                else parse_depth_header(request, default=Depth.ZERO)
-            )
-            depth = 0 if depth_str == Depth.ZERO else 1
-            query = ExpandPropertyQuery(
-                href=target_href,
-                depth=depth,
-                properties=specs,
-                user_id=current_user(request),
-            )
-            await evaluate_if_header(
-                request,
-                webdav_ctx,
-                target_href,
-                authorized_paths=(
-                    (target_href,) if _READ_PRIV in required_privs else ()
-                ),
-            )
-            child_resources, child_collections = await load_expand_depth_targets(
-                request,
-                self.ctx,
-                webdav_ctx,
-                target_href,
-                required_privs,
-                is_collection_depth1=bool(
-                    collection_id and not resource_id and depth > 0
-                ),
-            )
-            try:
-                multistatus = await evaluate_expand_property(
-                    self.ctx.store,
-                    self.ctx.principal_store,
-                    query,
-                    owner_href=owner_href,
-                    max_resource_size=self.ctx.max_resource_size,
-                    origin=request_origin(request),
-                    base_path=self.ctx.base_path,
-                    resources=child_resources,
-                    collections=child_collections,
-                )
-            except ExpandLimitError:
-                return _expansion_limit_response()
-            except FileNotFoundError as err:
-                return web.Response(status=404, text=str(err))
-
-        return multistatus_response(multistatus, base_path=self.ctx.base_path)
 
     async def _check_report_target(
         self,

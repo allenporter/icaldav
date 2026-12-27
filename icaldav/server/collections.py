@@ -7,21 +7,21 @@ from collections.abc import Sequence
 from aiohttp import web
 
 from icaldav.engine.collections import (
-    list_child_collections,
     list_descendant_collections,
 )
 from icaldav.server.context import ServerContext
-from icaldav.server.http import collection_ancestors
+from icaldav.server.http import DavHttpError, collection_ancestors
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
+from icaldav.webdav.protocol import DavError
 from icaldav.webdav.server.access import (
     check_privileges,
     collection_href,
-    filter_collection_paths,
     filter_hrefs_by_privileges,
     has_any_privilege,
 )
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.store.types import CollectionPath, PropertyTag
+from icaldav.webdav.store.protocols import WebDavStore
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
@@ -148,39 +148,56 @@ async def is_valid_copymove_dest(
     return not await has_calendar_ancestor(store, dst_parent)
 
 
-async def load_expand_depth_targets(
-    request: web.Request,
+async def _ensure_root_or_principal_target(
     ctx: ServerContext,
-    webdav_ctx: WebDavContext,
     target_href: str,
-    required_privs: tuple[PropertyTag, ...],
     *,
-    is_collection_depth1: bool,
-) -> tuple[list[CalendarResource] | None, list[CollectionPath] | None]:
-    """Load ACL-filtered child resources or collections for Depth: 1 expand-property."""
-    if not is_collection_depth1:
-        return None, None
-    target_coll = CollectionPath(path=target_href.rstrip("/") or "/")
-    coll_kind = await ctx.store.get_collection_kind(target_coll)
-    if coll_kind == CollectionKind.CALENDAR:
-        return (
-            await filter_collection_resources(
-                request, ctx, webdav_ctx, target_coll, required_privs, require_all=True
-            ),
-            None,
-        )
-    if coll_kind == CollectionKind.COLLECTION:
-        return (
-            None,
-            await filter_collection_paths(
-                request,
-                webdav_ctx,
-                await list_child_collections(ctx.store, target_coll),
-                required_privs,
-                require_all=True,
-            ),
-        )
-    return None, None
+    allow_ordinary: bool,
+    allow_principal: bool,
+) -> None:
+    """Validate `/`, `/principals/`, or `/principals/<user>/` REPORT targets."""
+    if target_href.startswith("/principals/") and target_href != "/principals/":
+        if await ctx.principal_store.get_principal_by_path(target_href) is None:
+            raise DavHttpError(404, "Collection not found")
+        if not allow_principal:
+            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
+        return
+    if not allow_ordinary:
+        raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
+    if target_href not in ("/", "/principals/"):
+        raise DavHttpError(404, "Collection not found")
+
+
+async def ensure_report_target(
+    ctx: ServerContext,
+    webdav_store: WebDavStore,
+    target_href: str,
+    collection_id: str,
+    resource_id: str = "",
+    *,
+    allow_ordinary: bool = True,
+    allow_principal: bool = False,
+) -> None:
+    """Raise 404 for missing targets and 403 `DAV:supported-report` for unsupported target kinds."""
+    if resource_id:
+        res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
+        if await webdav_store.get_resource_meta(res_path) is None:
+            raise DavHttpError(404, "Resource not found")
+        raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
+    if collection_id:
+        coll = CollectionPath(path=f"/{collection_id}")
+        coll_kind = await ctx.store.get_collection_kind(coll)
+        if coll_kind is None:
+            raise DavHttpError(404, "Collection not found")
+        if not allow_ordinary and coll_kind == CollectionKind.COLLECTION:
+            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
+        return
+    await _ensure_root_or_principal_target(
+        ctx,
+        target_href,
+        allow_ordinary=allow_ordinary,
+        allow_principal=allow_principal,
+    )
 
 
 async def collect_calendar_resources_under(

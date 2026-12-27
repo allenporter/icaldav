@@ -6,8 +6,13 @@ from contextlib import nullcontext
 
 from aiohttp import web
 
+from icaldav.webdav.engine.expand import (
+    ExpandLimitError,
+    evaluate_expand_property,
+)
 from icaldav.webdav.engine.models import (
     AclPrincipalPropSetQuery,
+    ExpandPropertyQuery,
     PrincipalMatchQuery,
     PrincipalSearchQuery,
     WebDavMultiStatus,
@@ -15,15 +20,21 @@ from icaldav.webdav.engine.models import (
     WebDavSyncQuery,
 )
 from icaldav.webdav.engine.principal_reports import (
-    SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS,
     UnsupportedReportError,
     evaluate_acl_principal_prop_set,
     evaluate_principal_match,
+)
+from icaldav.webdav.engine.principal_search import (
+    PrincipalCollectionPrivilegeError,
     evaluate_principal_search,
 )
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
-from icaldav.webdav.engine.property_specs import evaluate_resource_properties
-from icaldav.webdav.engine.propfind import build_resource_target
+from icaldav.webdav.engine.property_specs import (
+    WebDavResourceKind,
+    evaluate_resource_properties,
+    required_privileges_for_props,
+)
+from icaldav.webdav.engine.propfind import build_resource_target, load_target_by_href
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, Depth, SyncLevel
 from icaldav.webdav.server.access import (
     canonical_target_href,
@@ -42,6 +53,7 @@ from icaldav.webdav.server.http import (
     dav_error_response,
     multistatus_response,
     parse_depth_header,
+    request_origin,
     xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
@@ -54,8 +66,10 @@ from icaldav.webdav.store.types import (
     SyncLimitError,
 )
 from icaldav.webdav.xml.codec import peek_root_tag
+from icaldav.webdav.xml.error import build_need_privileges_xml
 from icaldav.webdav.xml.namespaces import (
     DAV_ACL_PRINCIPAL_PROP_SET,
+    DAV_EXPAND_PROPERTY,
     DAV_PRINCIPAL_MATCH,
     DAV_PRINCIPAL_PROPERTY_SEARCH,
     DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
@@ -64,6 +78,7 @@ from icaldav.webdav.xml.namespaces import (
 from icaldav.webdav.xml.principal_report import (
     build_principal_search_property_set_xml,
     parse_acl_principal_prop_set,
+    parse_expand_property,
     parse_principal_match,
     parse_principal_property_search,
     parse_principal_search_property_set,
@@ -81,6 +96,7 @@ class ReportHandler:
     def __init__(self, ctx: WebDavContext) -> None:
         self.ctx = ctx
         self._builtin_handlers = {
+            DAV_EXPAND_PROPERTY: self._handle_expand_property,
             DAV_SYNC_COLLECTION: self._handle_sync_collection,
             DAV_ACL_PRINCIPAL_PROP_SET: self._handle_acl_principal_prop_set,
             DAV_PRINCIPAL_MATCH: self._handle_principal_match,
@@ -239,21 +255,73 @@ class ReportHandler:
         if self.ctx.principal_store is None:
             raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
 
+    async def _handle_expand_property(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        target_href = canonical_target_href(request)
+        try:
+            specs = parse_expand_property(body_bytes)
+        except ValueError as err:
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+            return web.Response(status=400, text=str(err))
+        required_privs = required_privileges_for_props(
+            [spec.tag for spec in specs], self.ctx.property_specs
+        )
+        await check_privileges(
+            request, self.ctx, [(target_href, priv) for priv in required_privs]
+        )
+        req_target = request.get(REQUEST_TARGET_KEY)
+        is_leaf = (
+            req_target is not None
+            and not req_target.is_collection
+            and not req_target.is_principal
+        )
+        depth_str = (
+            Depth.ZERO if is_leaf else parse_depth_header(request, default=Depth.ZERO)
+        )
+        await evaluate_if_header(
+            request,
+            self.ctx,
+            target_href,
+            authorized_paths=(target_href,) if _READ_PRIV in required_privs else (),
+        )
+        owner_href = await resolve_owner_href(self.ctx)
+        deps = build_propfind_deps(self.ctx, owner_href)
+        query = ExpandPropertyQuery(
+            href=target_href,
+            depth=0 if depth_str == Depth.ZERO else 1,
+            properties=specs,
+            user_id=current_user(request),
+        )
+        try:
+            result = await evaluate_expand_property(
+                deps,
+                query,
+                origin=request_origin(request),
+                base_path=self.ctx.base_path,
+                config=self.ctx.extensions.principal_report_config,
+            )
+        except ExpandLimitError:
+            return dav_error_response(
+                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
+            )
+        except FileNotFoundError as err:
+            return web.Response(status=404, text=str(err))
+        return self._multistatus(result)
+
     async def _handle_acl_principal_prop_set(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         target_href = canonical_target_href(request)
-        await check_privileges(
-            request,
-            self.ctx,
-            [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)],
-        )
-        self._require_principal_store()
-        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
+        required_privs = [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)]
         try:
             props = parse_acl_principal_prop_set(body_bytes)
         except ValueError as err:
+            await check_privileges(request, self.ctx, required_privs)
             return web.Response(status=400, text=str(err))
+        await check_privileges(request, self.ctx, required_privs)
+        self._require_principal_store()
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )
@@ -263,7 +331,17 @@ class ReportHandler:
             href=target_href, props=props, user_id=current_user(request)
         )
         try:
-            result = await evaluate_acl_principal_prop_set(deps, query)
+            result = await evaluate_acl_principal_prop_set(
+                deps,
+                query,
+                origin=request_origin(request),
+                base_path=self.ctx.base_path,
+                config=self.ctx.extensions.principal_report_config,
+            )
+        except ExpandLimitError:
+            return dav_error_response(
+                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
+            )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
         return self._multistatus(result)
@@ -272,13 +350,14 @@ class ReportHandler:
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         target_href = canonical_target_href(request)
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-        self._require_principal_store()
-        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             spec = parse_principal_match(body_bytes)
         except ValueError as err:
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
             return web.Response(status=400, text=str(err))
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+        self._require_principal_store()
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )
@@ -292,7 +371,13 @@ class ReportHandler:
             user_id=current_user(request),
         )
         try:
-            result = await evaluate_principal_match(deps, query)
+            result = await evaluate_principal_match(
+                deps,
+                query,
+                origin=request_origin(request),
+                base_path=self.ctx.base_path,
+                config=self.ctx.extensions.principal_report_config,
+            )
         except UnsupportedReportError:
             return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         except FileNotFoundError as err:
@@ -303,18 +388,14 @@ class ReportHandler:
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         target_href = canonical_target_href(request)
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-        self._require_principal_store()
-        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             parsed = parse_principal_property_search(body_bytes)
         except ValueError as err:
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
             return web.Response(status=400, text=str(err))
-        if (
-            parsed.apply_to_principal_collection_set
-            and self.ctx.principal_store is not None
-        ):
-            await check_privileges(request, self.ctx, [("/principals/", _READ_PRIV)])
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+        self._require_principal_store()
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )
@@ -328,9 +409,25 @@ class ReportHandler:
             apply_to_principal_collection_set=parsed.apply_to_principal_collection_set,
         )
         try:
-            result = await evaluate_principal_search(deps, query)
+            result = await evaluate_principal_search(
+                deps,
+                query,
+                origin=request_origin(request),
+                config=self.ctx.extensions.principal_report_config,
+            )
+        except PrincipalCollectionPrivilegeError as err:
+            return xml_response(
+                build_need_privileges_xml(
+                    [(err.href, _READ_PRIV)], base_path=self.ctx.base_path
+                ),
+                status=403,
+            )
         except UnsupportedReportError:
             return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
+        except ExpandLimitError:
+            return dav_error_response(
+                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
+            )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
         return self._multistatus(result)
@@ -339,19 +436,29 @@ class ReportHandler:
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         target_href = canonical_target_href(request)
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-        self._require_principal_store()
-        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             parse_principal_search_property_set(body_bytes)
         except ValueError as err:
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
             return web.Response(status=400, text=str(err))
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+        self._require_principal_store()
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )
+        owner_href = await resolve_owner_href(self.ctx)
+        deps = build_propfind_deps(self.ctx, owner_href)
+        target = await load_target_by_href(
+            deps, target_href, caller=None, caller_groups=frozenset()
+        )
+        if target is None:
+            return web.Response(status=404, text="Target not found")
+        if target.kind in (WebDavResourceKind.RESOURCE, WebDavResourceKind.PRINCIPAL):
+            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         return xml_response(
             build_principal_search_property_set_xml(
-                SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS
+                self.ctx.extensions.principal_report_config.searchable_property_descriptions
             ),
             status=200,
         )

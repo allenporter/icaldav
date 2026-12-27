@@ -11,7 +11,6 @@ from icaldav.client.client import CalDavClient
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.handlers.multiget import handle_calendar_multiget
-from icaldav.server.handlers.principal_reports import handle_principal_property_search
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -330,13 +329,11 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
     req = make_mocked_request("REPORT", "/work/")
     req[USER_REQUEST_KEY] = "user"
 
-    resp_pps = await handle_principal_property_search(
-        router.ctx,
-        router.webdav_router.ctx,
-        req,
-        "work",
-        "",
-        b"<D:principal-property-search xmlns:D='DAV:'><broken",
+    resp_pps = (
+        await router.webdav_router.report_handler._handle_principal_property_search(
+            req,
+            b"<D:principal-property-search xmlns:D='DAV:'><broken",
+        )
     )
     assert resp_pps.status == 400
 
@@ -1884,7 +1881,7 @@ async def test_report_acl_principal_prop_set_limit_returns_507() -> None:
         b"<D:prop><D:displayname/></D:prop>"
         b"</D:acl-principal-prop-set>"
     )
-    with patch("icaldav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1):
+    with patch("icaldav.webdav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1):
         async with TestClient(TestServer(app)) as client:
             assert (
                 await client.request("MKCALENDAR", "/tz/", headers=alice_hdrs)
