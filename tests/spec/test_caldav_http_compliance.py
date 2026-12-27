@@ -39,6 +39,7 @@ _BOB = PrincipalInfo(
 _STRICT_AUTH = HttpAuthConfig(
     basic_verifier=dict_basic_verifier({"alice": "secret", "bob": "pw"}),
     allow_anonymous=False,
+    require_tls_for_basic=False,
 )
 _SAMPLE_ICS = make_ics("http-1@example.com", "HTTP Matrix")
 _LOCKED_ICS = make_ics("http-locked@example.com", "Locked Event")
@@ -277,7 +278,31 @@ _AUTH_PRECEDENCE_CASES: tuple[_HttpCase, ...] = (
         b"unexpected",
         415,
     ),
-    _HttpCase("copy-root-405", "COPY", "/", {"Destination": "/ord2/"}, None, 405),
+    _HttpCase("copy-root-403", "COPY", "/", {"Destination": "/ord2/"}, None, 403),
+    _HttpCase(
+        "copy-principals-403",
+        "COPY",
+        "/principals/",
+        {"Destination": "/ord2/"},
+        None,
+        403,
+    ),
+    _HttpCase(
+        "copy-principal-403",
+        "COPY",
+        "/principals/alice/",
+        {"Destination": "/ord2/"},
+        None,
+        403,
+    ),
+    _HttpCase(
+        "copy-principal-unmapped-403",
+        "COPY",
+        "/principals/nonexistent/",
+        {"Destination": "/ord2/"},
+        None,
+        403,
+    ),
     _HttpCase("move-no-dest-400", "MOVE", "/cal/ev.ics", {}, None, 400),
     _HttpCase(
         "move-body-415",
@@ -303,7 +328,31 @@ _AUTH_PRECEDENCE_CASES: tuple[_HttpCase, ...] = (
         b"unexpected",
         415,
     ),
-    _HttpCase("move-root-405", "MOVE", "/", {"Destination": "/ord2/"}, None, 405),
+    _HttpCase("move-root-403", "MOVE", "/", {"Destination": "/ord2/"}, None, 403),
+    _HttpCase(
+        "move-principals-403",
+        "MOVE",
+        "/principals/",
+        {"Destination": "/ord2/"},
+        None,
+        403,
+    ),
+    _HttpCase(
+        "move-principal-403",
+        "MOVE",
+        "/principals/alice/",
+        {"Destination": "/ord2/"},
+        None,
+        403,
+    ),
+    _HttpCase(
+        "move-principal-unmapped-403",
+        "MOVE",
+        "/principals/nonexistent/",
+        {"Destination": "/ord2/"},
+        None,
+        403,
+    ),
     _HttpCase(
         "lock-bad-depth-400",
         "LOCK",
@@ -438,6 +487,7 @@ _AUTHORIZED_CASES: tuple[_HttpCase, ...] = tuple(
 _ANON_AUTH = HttpAuthConfig(
     basic_verifier=dict_basic_verifier({"alice": "secret"}),
     allow_anonymous=True,
+    require_tls_for_basic=False,
 )
 _READ_ONLY_ACL_BODY = (
     b'<?xml version="1.0" encoding="utf-8"?>'

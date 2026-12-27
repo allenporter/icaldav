@@ -123,6 +123,8 @@ def _resolve_serve_config(args: argparse.Namespace) -> _ServeConfig:
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({username: password}),
         allow_anonymous=False,
+        # Local dev server binds plaintext HTTP (TLS is terminated by a reverse proxy if used).
+        require_tls_for_basic=False,
     )
     return _ServeConfig(
         host=args.host,

@@ -314,13 +314,12 @@ async def test_digest_rejected_cases_and_stale(
 @pytest.mark.spec_invariant("I-AUTH-001")
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_basic_only_over_insecure_http_blocked(backend: str) -> None:
-    """Basic-only server with require_tls_for_basic=True blocks plaintext HTTP with 403 and no Basic challenge."""
+    """Basic-only server defaults to require_tls_for_basic=True and blocks plaintext HTTP with 403 and no Basic challenge."""
     app = create_app(
         _make_store(backend),
         principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": _PASSWORD}),
-            require_tls_for_basic=True,
         ),
         owner_href=_ALICE.principal_path,
     )
@@ -358,7 +357,6 @@ async def test_basic_plus_digest_over_insecure_http_omits_basic_and_allows_diges
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": _PASSWORD}),
             digest_provider=_build_digest_provider(clock_box),
-            require_tls_for_basic=True,
             allow_anonymous=True,
         ),
         owner_href=_ALICE.principal_path,

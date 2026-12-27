@@ -79,6 +79,7 @@ from icaldav.webdav.xml.sync import (
 _ANON_AUTH = HttpAuthConfig(
     basic_verifier=dict_basic_verifier({}),
     allow_anonymous=True,
+    require_tls_for_basic=False,
 )
 
 
@@ -1491,6 +1492,7 @@ async def test_http_auth_config_basic_and_bearer(aiohttp_client) -> None:
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         bearer_verifier=dict_bearer_verifier({"tok-1": "alice"}),
+        require_tls_for_basic=False,
     )
     with pytest.raises(ValueError, match="Cannot combine auth with default_user"):
         WebDavRouter(MemoryWebDavStore(), auth=auth, default_user="alice")
@@ -1575,6 +1577,7 @@ async def test_router_base_path_subapp_full_lifecycle(aiohttp_client) -> None:
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         exempt_paths=frozenset({"/public.txt"}),
+        require_tls_for_basic=False,
     )
     dav_app = WebDavRouter(
         store,
@@ -1908,6 +1911,7 @@ async def test_router_base_path_subapp_full_lifecycle(aiohttp_client) -> None:
     bob_auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"bob": "pw"}),
         allow_anonymous=True,
+        require_tls_for_basic=False,
     )
     bob_app = WebDavRouter(
         store,
@@ -1939,6 +1943,7 @@ async def test_router_base_path_standalone_and_space_encoding(aiohttp_client) ->
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         exempt_paths=frozenset({"/public.txt"}),
+        require_tls_for_basic=False,
     )
     standalone_app = WebDavRouter(store, auth=auth, base_path="/dav").create_app()
     client: TestClient = await aiohttp_client(standalone_app)

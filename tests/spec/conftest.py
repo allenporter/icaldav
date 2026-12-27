@@ -47,6 +47,7 @@ _BOB = PrincipalInfo(
 ANON_AUTH = HttpAuthConfig(
     basic_verifier=dict_basic_verifier({}),
     allow_anonymous=True,
+    require_tls_for_basic=False,
 )
 
 

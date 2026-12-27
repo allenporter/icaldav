@@ -115,8 +115,8 @@ ICALDAV_PASSWORD=secret icaldav serve --store sqlite --db calendar.db --user ali
 # Discover what authentication methods a server advertises
 icaldav auth probe https://caldav.fastmail.com/dav/
 
-# List resources at the server root
-icaldav client propfind http://127.0.0.1:8080/ --depth 1 -u alice -p secret
+# List resources at an HTTPS server root
+icaldav client propfind https://caldav.example.com/dav/ --depth 1 -u alice -p secret
 ```
 
 `icaldav serve` defaults to an unauthenticated in-memory server bound to `127.0.0.1:8080` with `default_user="user"`. Pass `--store sqlite --db <path>` for persistence and `--user` with `ICALDAV_PASSWORD` for HTTP Basic Auth.

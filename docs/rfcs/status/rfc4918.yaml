@@ -24,9 +24,11 @@ sections:
     requirements:
       - id: "REQ-4918-4.1-1"
         summary: "Must preserve dead-property XML Infosets and enforce valid <DAV:prop> element structure."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "Dead-property XML Infoset preservation (namespaces, xml:lang, element children, mixed content) is implemented and request <DAV:prop> parsers (PROPFIND, PROPPATCH, MKCALENDAR, REPORT) reject non-whitespace character data directly inside <DAV:prop> (§14.18) with 400 Bad Request using strict XML 1.0 S whitespace (litmus props passes 33/33). Remains prototype pending follow-up PR for client PROPFIND _parse_prop_children dropping xmlns=\"\" null-namespace dead properties and open PR #492 splitting I-XML-002 into §17 (I-XML-002) and §14.18 (I-XML-003) (also paired with REQ-4918-9.2-1 for I-PROPPATCH-002)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-PROPPATCH-002", "I-XML-003"]
+        diff_pbt_not_applicable: "Static dead-property XML Infoset and <DAV:prop> structural rules; deterministic compliance matrix suffices."
+        details: "Server-side dead-property XML Infoset preservation (namespaces, xml:lang, element children, mixed content) is persisted across MemoryStore/SQLiteStore/FilesystemStore, request <DAV:prop> parsers (PROPFIND, PROPPATCH, MKCALENDAR, REPORT) reject non-whitespace character data directly inside <DAV:prop> (§14.18) with 400 Bad Request using strict XML 1.0 S whitespace, and client PROPFIND/PROPPATCH/sync parsers preserve xmlns=\"\" null-namespace dead properties (note: client _parse_prop_value returns plain text for non-special dead properties while server responses preserve full XML Infosets). Verified by I-PROPPATCH-002, I-XML-003 (100% predicate kill rate), and litmus props (33/33)."
 
   - id: "8.2"
     covers: ["17", "19"]
@@ -34,9 +36,10 @@ sections:
     requirements:
       - id: "REQ-4918-8.2-1"
         summary: "Must process UTF-8 namespace-aware XML, reject DTDs, and ignore unknown extension elements per §17."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "Server request parsers enforce UTF-8/UTF-16/xml:lang handling, DTD/XXE rejection, and ignoring unknown foreign-namespace extension children across <DAV:lockinfo> (including nested <DAV:lockscope>/<DAV:locktype>/EMPTY children), <DAV:propfind>, <DAV:propertyupdate>/<DAV:set>/<DAV:remove>, <DAV:acl>, and principal REPORTs (unexpected DAV:-namespace elements remain rejected per §17 namespace reservation; litmus props passes 33/33). Audited remaining §8.2/§17 client and XML parser gaps (kept prototype pending dedicated follow-up PR): (1) parse_multistatus uses parse_xml_tolerant and returns empty RawMultiStatus on malformed response XML envelopes across parse_multistatus_xml, parse_proppatch_response, parse_sync_collection_page, and parse_report_response (RFC 4918 §8.2 forbids assuming outcomes from malformed response XML); (2) parse_supported_calendar_component_set rejects foreign-namespace extension children/attributes on DTD-EMPTY CALDAV:comp (§17); (3) parse_proppatch_response, _parse_prop_children, and _extract_sync_props use parse_clark_tag (dropping xmlns=\"\" null-namespace properties) and DAV:remove rejects XML 1.0 S whitespace-only text. Open PR #492 also tracks splitting I-XML-002 into §17 (I-XML-002) and §14.18 (I-XML-003)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-XML-002", "I-XML-003"]
+        details: "Server and client XML parsers enforce UTF-8/UTF-16/xml:lang handling, DTD/XXE rejection, strict Multi-Status envelope validation (raising ValueError/WebDavError on empty, malformed, DTD-bearing, or wrong-root responses per §8.2), null-namespace dead property preservation across PROPFIND/PROPPATCH/sync-collection, DAV:remove XML 1.0 S whitespace handling, and ignoring unknown foreign-namespace extension children/attributes across <DAV:lockinfo> (including nested <DAV:lockscope>/<DAV:locktype>/EMPTY children), <DAV:propfind>, <DAV:propertyupdate>/<DAV:set>/<DAV:remove>, <DAV:acl>, principal REPORTs, and <CALDAV:supported-calendar-component-set>/<CALDAV:comp> (unexpected DAV:-namespace elements remain rejected per §17 namespace reservation). Verified by I-XML-002, I-XML-003 (xml.py 100% predicate kill rate), Hypothesis grammar fuzzing, client loopback tests, and litmus props (33/33)."
 
   - id: "13"
     covers: ["14.7", "14.22", "14.24"]
@@ -56,9 +59,10 @@ sections:
     requirements:
       - id: "REQ-4918-14.3-1"
         summary: "Must serialize <DAV:collection>, <DAV:owner>, and <DAV:error> precondition/postcondition XML elements."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "<DAV:collection>, <DAV:owner>, and <DAV:error> precondition/postcondition serialization are implemented across handlers; full §16 precondition coverage across remaining prototype methods is tracked per method."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-PROPFIND-003", "I-PROPFIND-004", "I-LOCK-001", "I-LOCK-002", "I-LOCK-003", "I-XML-001"]
+        details: "<DAV:collection> (§14.3), Infoset-preserving <DAV:owner> (§14.17, retaining children, mixed content, attributes, and xml:lang while omitting truly empty values), and <DAV:error> precondition/postcondition envelopes (§14.5, §16: lock-token-matches-request-uri, lock-token-submitted, no-conflicting-lock, propfind-finite-depth, cannot-modify-protected-property) are serialized and parsed across server and client layers (DTD/external entities are rejected with 400 per §8.2 rather than §16 SHOULD 403 no-external-entities; preserved-live-properties 409 does not trigger on single-store transfers). Verified by I-PROPFIND-003, I-PROPFIND-004, I-LOCK-001, I-LOCK-002, I-LOCK-003, I-XML-001 (100% predicate kill rate), test_lock_pbt.py, and litmus (106/106)."
 
   - id: "5"
     covers: ["5.2"]
@@ -66,9 +70,11 @@ sections:
     requirements:
       - id: "REQ-4918-5-1"
         summary: "Must maintain consistent collection URL namespaces and enumerate internal members on PROPFIND Depth: 1."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "SQLite primary keys enforce unique segment names, PROPFIND / Depth: 1 enumerates direct child collections plus /principals/, and PROPFIND /principals/ Depth: 1 enumerates authorized direct /principals/<id>/ members (unmapped collections return 404). Remains prototype pending follow-up to #517 for virtual intermediate principal collections (e.g. /principals/users/ when nested principals such as /principals/users/user01/ exist, which currently return 404 and fail CalDAV/aclreports.xml) and RFC 4918 §5.2 SHOULD Content-Location headers on slashless collection requests."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-PROPFIND-004", "I-PROPFIND-005"]
+        diff_pbt_not_applicable: "Static collection namespace consistency and virtual principal collection enumeration; deterministic compliance matrix suffices."
+        details: "SQLite primary keys enforce unique segment names, PROPFIND / Depth: 1 enumerates direct child collections plus /principals/, PROPFIND /principals/ and any nested virtual intermediate principal prefix (e.g. /principals/users/) synthesize DAV:collection targets without DAV:principal and enumerate authorized direct members without duplicating registered principals sharing a prefix, and 200/207 PROPFIND/PROPPATCH/REPORT/LOCK responses to slashless collection URLs emit canonical trailing-slash Content-Location headers (§5.2 SHOULD). Verified by I-PROPFIND-004, I-PROPFIND-005 (100% predicate kill rate), router tests, litmus (106/106), and CalDAV/current-user-principal.xml (2/3; user02 403 due to no seeded read ACL)."
 
   - id: "8.1"
     covers: ["8.4", "12", "12.1"]
@@ -80,7 +86,7 @@ sections:
         maturity: "production_grade"
         invariants: ["I-HTTP-001", "I-HTTP-002"]
         diff_pbt_not_applicable: "Cross-method auth/ACL precedence and unexpected-body 415 matrix; deterministic compliance matrix suffices."
-        details: "Auth/ACL checks (401/403 <DAV:need-privileges>) run before existence (404), conflict (409), precondition (412), unsupported-body/encoding (415), payload-size (413), malformed request/header (400, including LOCK Depth: infinity descendant ACL checks before parse_lock_request), method-not-allowed (405 on '/' and '/principals/*' for WebDAV methods with defined privileges; POST/PATCH return 405 without leaking existence, and /.well-known/caldav remains public discovery), and lock (423) errors (including cached 413/415 deferral across anonymous PROPFIND in auth middleware), while preserving RFC 4791 §7.10 404 opacity on free-busy-query; DELETE, COPY, MOVE, and UNLOCK reject unexpected non-empty bodies (fixed-length or chunked) and non-identity Content-Encoding with 415 without mutating state or holding write_lock across body probing. Verified by I-HTTP-001, I-HTTP-002 (http.py 100% predicate kill rate), and litmus 106/106 (http 4/4)."
+        details: "Auth/ACL checks (401/403 <DAV:need-privileges>) run before existence (404), conflict (409), precondition (412), unsupported-body/encoding (415), payload-size (413), malformed request/header (400, including LOCK Depth: infinity descendant ACL checks before parse_lock_request), forbidden-operation (403 on COPY/MOVE for '/' and '/principals/*'), method-not-allowed (405 on '/' and '/principals/*' for unsupported WebDAV methods with defined privileges; POST/PATCH return 405 without leaking existence, and /.well-known/caldav remains public discovery), and lock (423) errors (including cached 413/415 deferral across anonymous PROPFIND in auth middleware), while preserving RFC 4791 §7.10 404 opacity on free-busy-query; DELETE, COPY, MOVE, and UNLOCK reject unexpected non-empty bodies (fixed-length or chunked) and non-identity Content-Encoding with 415 without mutating state or holding write_lock across body probing. Verified by I-HTTP-001, I-HTTP-002 (http.py 100% predicate kill rate), and litmus 106/106 (http 4/4)."
 
   - id: "8.5"
     title: "Authorization Before Conditional Headers (§8.5)"
@@ -120,9 +126,10 @@ sections:
     requirements:
       - id: "REQ-4918-10.1-1"
         summary: "Must accurately advertise WebDAV compliance classes in the DAV response header (§10.1, §18)."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "OPTIONS advertises DAV: 1, 2, access-control, calendar-access; remains prototype until all Class 1/2 MUST requirements (including remaining §8.1/§8.4/§9.10 gaps) reach production_grade."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-LOCK-001"]
+        details: "OPTIONS advertises DAV: 1 (plus 2 when lock_store is enabled, access-control when acl_store is enabled, and calendar-access on CalDavRouter) across /, /principals/, collections, leaf resources, and OPTIONS *, and all RFC 4918 Class 1 and Class 2 MUST requirements are production_grade (REQ-4918-9.5-1 POST remains not_implemented because §9.5 leaves POST semantics application-defined). Verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_lock_pbt.py, router unit tests, CalDAV/options.xml (4/4), and litmus (106/106)."
 
   - id: "8.3"
     title: "URL Handling & Percent-Encoding"
@@ -145,7 +152,7 @@ sections:
         maturity: "production_grade"
         invariants: ["I-PROPFIND-004", "I-PROPFIND-005"]
         diff_pbt_not_applicable: "Static collection/principal Depth 0/1 enumeration and finite-depth policy; deterministic compliance matrix suffices."
-        details: "PropfindHandler and evaluate_webdav_propfind parse Depth: 0 and Depth: 1, reject Depth: infinity on collections (and unmapped collection URLs, avoiding an existence oracle) with 403 <DAV:propfind-finite-depth/> after ACL checks (preserving §10.2 leaf ignore), and handle DAV:allprop and explicit DAV:prop on calendars, ordinary collections, leaf resources, '/', and '/principals/' (enumerating authorized direct /principals/<id>/ members with canonical trailing slashes, percent-encoding, and live/dead/group properties; verified by I-PROPFIND-004, I-PROPFIND-005, and litmus props 33/33). Omitted Depth uses PropfindOmittedDepthMode.MAY_DEFAULT_FINITE (0 on root/principals, 1 on collections); virtual intermediate principal collections (e.g. /principals/users/) remain tracked under REQ-4918-5-1 (note check-caldavtester uses nested /principals/users/user01/ so CalDAV/aclreports.xml does not exercise flat /principals/ Depth: 1, and CalDAV/propfind.xml retains 8 documented baseline differences in docs/caldavtester-baseline.md)."
+        details: "PropfindHandler and evaluate_webdav_propfind parse Depth: 0 and Depth: 1, reject Depth: infinity on collections (and unmapped collection URLs, avoiding an existence oracle) with 403 <DAV:propfind-finite-depth/> after ACL checks (preserving §10.2 leaf ignore), and handle DAV:allprop and explicit DAV:prop on calendars, ordinary collections, leaf resources, '/', and '/principals/' (enumerating authorized direct /principals/<id>/ members with canonical trailing slashes, percent-encoding, and live/dead/group properties; verified by I-PROPFIND-004, I-PROPFIND-005, and litmus props 33/33). Omitted Depth uses PropfindOmittedDepthMode.MAY_DEFAULT_FINITE (0 on root/principals, 1 on collections); virtual intermediate principal collections (e.g. /principals/users/) are covered under REQ-4918-5-1 (note check-caldavtester uses nested /principals/users/user01/ so CalDAV/aclreports.xml does not exercise flat /principals/ Depth: 1, and CalDAV/propfind.xml retains 8 documented baseline differences in docs/caldavtester-baseline.md)."
 
       - id: "REQ-4918-9.1-2"
         summary: "Must return 207 Multi-Status response with 200 (Found) and 404 (Not Found) propstat blocks."
@@ -169,10 +176,10 @@ sections:
     requirements:
       - id: "REQ-4918-9.2-1"
         summary: "Must process <DAV:propertyupdate> requests to set or remove dead WebDAV properties with Cache-Control: no-cache."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-PROPPATCH-001", "I-PROPPATCH-002"]
-        details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove>, atomically updates dead custom properties, rejects protected live properties with 403/424, emits trailing-slash <DAV:href> for collections (RFC 4918 §5.2), and sends Cache-Control: no-cache on all handled PROPPATCH responses (no-store on 401), verified by unit, interop, I-PROPPATCH-001/I-PROPPATCH-002 (proppatch.py 100% predicate kill rate), test_differential_oracle.py, and litmus props (33/33). Audited CalDAVTester CalDAV/proppatch.xml (7 ok, 1 failed): CalDavRouter emits valid XML 1.0 double-quoted <d:details xml:lang=\"en\">My Name</d:details>, whereas upstream checks literal single-quoted \"details xml:lang='en'\" (see docs/caldavtester-baseline.md). Remains prototype pending follow-up PR fixing DAV:remove XML 1.0 S whitespace handling and client parse_proppatch_response (silent {} on malformed XML and dropping xmlns=\"\" null-namespace properties, tracked alongside REQ-4918-8.2-1)."
+        details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove> (accepting XML 1.0 S whitespace inside <DAV:remove> property elements), atomically updates dead custom properties, rejects protected live properties with 403/424, emits trailing-slash <DAV:href> for collections (RFC 4918 §5.2), and sends Cache-Control: no-cache on all handled PROPPATCH responses (no-store on 401), with WebDavClient/CalDavClient.proppatch() parity (strict Multi-Status error handling and xmlns=\"\" null-namespace property preservation). Verified by unit, interop, I-PROPPATCH-001/I-PROPPATCH-002 (proppatch.py 100% predicate kill rate), test_differential_oracle.py, and litmus props (33/33). Audited CalDAVTester CalDAV/proppatch.xml (7 ok, 1 failed): CalDavRouter emits valid XML 1.0 double-quoted <d:details xml:lang=\"en\">My Name</d:details>, whereas upstream checks literal single-quoted \"details xml:lang='en'\" (see docs/caldavtester-baseline.md)."
 
   - id: "9.3"
     covers: ["9.3.1"]
@@ -243,10 +250,11 @@ sections:
     requirements:
       - id: "REQ-4918-9.8-2"
         summary: "Must support copying collections (§9.8.3)."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-COPYMOVE-004"]
-        details: "Collection COPY is routed on top-level calendar and ordinary collections with Depth 0/infinity (default infinity), Overwrite T/F (no merging, clearing destination members on Depth:0 overwrite), dead property duplication, fresh default ACLs (RFC 3744 §7.4), non-duplication of source locks (RFC 4918 §7.6), descendant read/lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store; verified by store, handler, I-COPYMOVE-004 compliance tests, and litmus copymove (13/13). Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting COPY (§9.8); atomic rollback is used instead of partial completion (SHOULD); CalDavClient parity remains pending before production_grade per docs/rfcs/RUBRIC.md."
+        diff_pbt_not_applicable: "Collection COPY depth, overwrite, lock, and ACL semantics are verified by exhaustive I-COPYMOVE-004 compliance and loopback matrices; single-resource COPY is additionally differential-tested."
+        details: "Collection COPY is routed on calendar and ordinary collections with Depth 0/infinity (default infinity), Overwrite T/F (no merging, clearing destination members on Depth:0 overwrite), dead property duplication, fresh default ACLs (RFC 3744 §7.4), non-duplication of source locks (RFC 4918 §7.6), descendant read/lock 207 Multi-Status checks with atomic rollback (CollectionTransferErrorMode.ATOMIC_ROLLBACK, §9.8.3 SHOULD), Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store, with WebDavClient/CalDavClient.copy_collection() parity (including 207 Multi-Status error handling). Non-copyable virtual/root collections (/, /principals/, /principals/<user>/) return 403 Forbidden after ACL and unexpected-body 415 checks (§9.8/§9.8.5), while RFC 6764 redirect endpoint /.well-known/caldav returns 405. Verified by store, handler, client, loopback, I-COPYMOVE-004 (copymove.py 100% predicate kill rate), and litmus copymove (13/13)."
 
   - id: "10.3"
     covers: ["10.6"]
@@ -275,10 +283,11 @@ sections:
     requirements:
       - id: "REQ-4918-9.9-2"
         summary: "Must support moving/renaming collections (§9.9.2)."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-COPYMOVE-005"]
-        details: "Collection MOVE is routed on top-level calendar and ordinary collections enforcing Depth: infinity, Overwrite T/F (clearing overwritten destination state and recording RFC 6578 tombstones / invalidating prior calendar sync tokens when overwritten by an ordinary collection), dead property and ACL transfer (RFC 3744 §7.3), non-movement of source locks while preserving destination collection locks (RFC 4918 §7.6), descendant lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store; verified by store, handler, I-COPYMOVE-005 compliance tests, and litmus copymove (13/13). Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting MOVE (§9.9); atomic rollback is used instead of partial completion (SHOULD); CalDavClient parity remains pending before production_grade per docs/rfcs/RUBRIC.md."
+        diff_pbt_not_applicable: "Collection MOVE depth, overwrite, lock, ACL, and sync semantics are verified by exhaustive I-COPYMOVE-005 compliance and loopback matrices; single-resource MOVE is additionally differential-tested."
+        details: "Collection MOVE is routed on calendar and ordinary collections enforcing Depth: infinity, Overwrite T/F (clearing overwritten destination state and recording RFC 6578 tombstones / invalidating prior calendar sync tokens when overwritten by an ordinary collection), dead property and ACL transfer (RFC 3744 §7.3), non-movement of source locks while preserving destination collection locks (RFC 4918 §7.6), descendant lock 207 Multi-Status checks with atomic rollback (CollectionTransferErrorMode.ATOMIC_ROLLBACK, §9.9.2 SHOULD), Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store, with WebDavClient/CalDavClient.move_collection() parity (including 207 Multi-Status error handling). Non-movable virtual/root collections (/, /principals/, /principals/<user>/) return 403 Forbidden after ACL and unexpected-body 415 checks (§9.9/§9.9.4), while RFC 6764 redirect endpoint /.well-known/caldav returns 405. Verified by store, handler, client, loopback, I-COPYMOVE-005 (copymove.py 100% predicate kill rate), and litmus copymove (13/13)."
 
   - id: "6.1"
     covers: ["6.2", "6.4", "9.10.5"]
@@ -311,7 +320,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-001"]
-        details: "Protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2 capability advertisement, and client PROPFIND parsing (WebDavClient.propfind() / CalDavClient.propfind() via PropfindItem.lockdiscovery and PropfindItem.supportedlock) are implemented and verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_caldav_lock_compliance.py (OPTIONS DAV: 2, DAV:supportedlock, DAV:lockdiscovery, protected PROPPATCH), test_lock_pbt.py (DAV:lockdiscovery live state and protected PROPPATCH), unit tests, and litmus locks (40/40). Malformed Multi-Status envelope handling remains tracked under REQ-4918-8.2-1."
+        details: "Protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2 capability advertisement, and client PROPFIND parsing (WebDavClient.propfind() / CalDavClient.propfind() via PropfindItem.lockdiscovery and PropfindItem.supportedlock) are implemented and verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_caldav_lock_compliance.py (OPTIONS DAV: 2, DAV:supportedlock, DAV:lockdiscovery, protected PROPPATCH), test_lock_pbt.py (DAV:lockdiscovery live state and protected PROPPATCH), unit tests, and litmus locks (40/40). Malformed Multi-Status envelope handling is covered under REQ-4918-8.2-1."
 
   - id: "7"
     covers: ["7.5"]
@@ -429,7 +438,8 @@ sections:
     requirements:
       - id: "REQ-4918-20.1-1"
         summary: "Must support HTTP Digest auth and restrict HTTP Basic auth to secure connections."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-AUTH-001"]
-        details: "Server/client HTTP Digest auth (RFC 7616 SHA-256 and MD5, qop=\"auth\", stale=true, replay tracking) and opt-in Basic-over-TLS enforcement (require_tls_for_basic / BasicAuth require_tls) are implemented and covered by I-AUTH-001. Remains partially_implemented/prototype because Basic-over-HTTP stays allowed by default for backwards compatibility until promotion/closure."
+        diff_pbt_not_applicable: "HTTP Digest challenge/response and Basic-over-TLS wire rules; deterministic compliance matrix suffices."
+        details: "Server (DigestAuthProvider) and client (DigestAuth) implement RFC 7616 HTTP Digest auth (SHA-256 and MD5, qop=\"auth\", stale=true, replay tracking, redirect safety), and Basic-over-TLS enforcement is enabled by default on both server (HttpAuthConfig.require_tls_for_basic=True) and client (BasicAuth.require_tls=True) so Basic challenges and credentials are refused over insecure channels unless explicitly opted out for loopback/proxy setups. Verified by I-AUTH-001 (auth.py 100% predicate kill rate) and unit/loopback/compliance tests."

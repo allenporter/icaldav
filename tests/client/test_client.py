@@ -897,7 +897,7 @@ async def test_client_per_request_auth_headers_and_override() -> None:
 
     async with TestServer(app) as server:
         url = str(server.make_url("/work"))
-        basic_auth = BasicAuth("alice", "secret")
+        basic_auth = BasicAuth("alice", "secret", require_tls=False)
         bearer_auth = BearerAuth("tok-123")
         oauth_auth = OAuthAuth(
             AuthProfile(

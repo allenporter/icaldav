@@ -19,6 +19,7 @@ from icaldav.webdav.server.auth import dict_basic_verifier
 ANON_AUTH = HttpAuthConfig(
     basic_verifier=dict_basic_verifier({}),
     allow_anonymous=True,
+    require_tls_for_basic=False,
 )
 
 type ServerTestClient = TestClient[web.Request, web.Application]

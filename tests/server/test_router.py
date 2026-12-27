@@ -276,7 +276,7 @@ async def test_router_head_on_resource_and_well_known() -> None:
 
 @pytest.mark.parametrize(
     "method",
-    ["GET", "HEAD", "PUT", "DELETE", "PROPPATCH", "COPY", "MOVE"],
+    ["GET", "HEAD", "PUT", "DELETE", "PROPPATCH"],
 )
 @pytest.mark.parametrize("path", ["/principals", "/principals/alice"])
 async def test_router_blocks_principals_fallthrough_with_405(
@@ -348,10 +348,25 @@ async def test_router_principals_allow_header_and_prefix_collection() -> None:
             "PUT",
             "DELETE",
             "PROPPATCH",
-            "COPY",
-            "MOVE",
         ):
             assert forbidden not in allow
+        assert {"COPY", "MOVE"} <= allow
+
+        for method in ("COPY", "MOVE"):
+            for target in ("/", "/principals/", "/principals/user/"):
+                resp = await client.request(
+                    method, target, headers={"Destination": "/other/"}
+                )
+                assert resp.status == 403
+                assert resp.headers.get("Cache-Control") == "no-store"
+                body_resp = await client.request(
+                    method,
+                    target,
+                    headers={"Destination": "/other/"},
+                    data=b"unexpected",
+                )
+                assert body_resp.status == 415
+                assert body_resp.headers.get("Cache-Control") == "no-store"
 
         assert (await client.request("MKCALENDAR", "/principals2/")).status == 201
         ics = (
@@ -794,6 +809,7 @@ def test_create_app_rejects_acl_store_without_auth_or_default_user() -> None:
             HttpAuthConfig(
                 basic_verifier=dict_basic_verifier({"user": "secret"}),
                 allow_anonymous=True,
+                require_tls_for_basic=False,
             ),
             None,
             {"Authorization": "Basic dXNlcjpzZWNyZXQ="},
@@ -856,6 +872,7 @@ async def test_caldav_router_base_path_subapp_lifecycle() -> None:
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         allow_anonymous=True,
+        require_tls_for_basic=False,
     )
     dav_app = create_app(
         store,

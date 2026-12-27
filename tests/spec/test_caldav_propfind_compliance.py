@@ -1351,6 +1351,7 @@ async def test_i_propfind_005_principals_unauthenticated_401(
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"secret": "pw"}),
             allow_anonymous=False,
+            require_tls_for_basic=False,
         ),
         owner_href="/principals/secret-bob/",
     )
@@ -1801,6 +1802,7 @@ async def test_i_propfind_005_virtual_principal_collections_acl_filtering(
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"secret": "pw"}),
             allow_anonymous=False,
+            require_tls_for_basic=False,
         ),
         owner_href="/principals/users/secret/",
     )

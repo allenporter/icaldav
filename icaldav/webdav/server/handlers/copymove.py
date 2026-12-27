@@ -481,14 +481,16 @@ async def _validate_collection_copymove(
     return src_meta, dst_meta, submitted
 
 
-async def handle_collection_copymove(
+async def _reject_static_collection_copymove(
     ctx: WebDavContext, request: web.Request, *, is_move: bool
-) -> web.Response:
-    """Handle `COPY` (RFC 4918 §9.8.3) or `MOVE` (RFC 4918 §9.9.2) for a collection."""
-    src_coll = get_request_target(request).collection_path
+) -> CollectionPath:
+    """Validate request body/privileges and forbid COPY/MOVE on `/` and `/principals/*`."""
+    target = get_request_target(request)
+    src_coll = target.collection_path
     src_href = collection_href(src_coll)
-    if src_coll.canonical == "/":
-        src_checks = [("/", _UNBIND_PRIV if is_move else _READ_PRIV)]
+    is_static = src_coll.canonical == "/" or target.is_principal
+    if is_static:
+        src_checks = [(src_href, _UNBIND_PRIV if is_move else _READ_PRIV)]
     elif is_move:
         src_checks = [(collection_href(collection_parent(src_coll)), _UNBIND_PRIV)]
     else:
@@ -498,6 +500,16 @@ async def handle_collection_copymove(
     )
     if src_coll.canonical == "/":
         raise DavHttpError(403, "Forbidden: Cannot copy or move root collection")
+    if target.is_principal:
+        raise DavHttpError(403, "Forbidden: Cannot copy or move principal collection")
+    return src_coll
+
+
+async def handle_collection_copymove(
+    ctx: WebDavContext, request: web.Request, *, is_move: bool
+) -> web.Response:
+    """Handle `COPY` (RFC 4918 §9.8.3) or `MOVE` (RFC 4918 §9.9.2) for a collection."""
+    src_coll = await _reject_static_collection_copymove(ctx, request, is_move=is_move)
     depth = parse_depth_header(
         request,
         default=Depth.INFINITY,

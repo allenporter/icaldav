@@ -81,11 +81,9 @@ _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _METHOD_NOT_ALLOWED_PRIV: dict[str, PropertyTag] = {
     HttpMethod.GET: _READ_PRIV,
     HttpMethod.HEAD: _READ_PRIV,
-    HttpMethod.COPY: _READ_PRIV,
     HttpMethod.PUT: _WRITE_CONTENT_PRIV,
     HttpMethod.PROPPATCH: _WRITE_PROPS_PRIV,
     HttpMethod.DELETE: _UNBIND_PRIV,
-    HttpMethod.MOVE: _UNBIND_PRIV,
 }
 
 
@@ -310,6 +308,8 @@ class WebDavRouter:
         )
         handlers = {
             HttpMethod.PROPFIND: self.propfind_handler.handle_root,
+            HttpMethod.COPY: self.collection_handler.handle_copy,
+            HttpMethod.MOVE: self.collection_handler.handle_move,
             HttpMethod.REPORT: self.report_handler.handle_report,
             HttpMethod.ACL: self.acl_handler.handle_acl,
             HttpMethod.LOCK: self.lock_handler.handle_lock,

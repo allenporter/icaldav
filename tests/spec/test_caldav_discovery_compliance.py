@@ -663,6 +663,7 @@ async def _auth_discovery_bridge(
         basic_verifier=dict_basic_verifier({"alice": "secret", "bob": "secret"}),
         bearer_verifier=dict_bearer_verifier({"tok-alice": "alice"}),
         allow_anonymous=allow_anonymous,
+        require_tls_for_basic=False,
     )
     app = create_app(
         store,
@@ -1600,6 +1601,7 @@ async def test_i_discovery_006_no_fallback_after_redirect_and_live_server_intero
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": "secret"}),
             allow_anonymous=True,
+            require_tls_for_basic=False,
         ),
         owner_href=alice.principal_path,
     )
@@ -1615,7 +1617,7 @@ async def test_i_discovery_006_no_fallback_after_redirect_and_live_server_intero
                 assert exc_info.value.status == 401
             async with CalDavClient(
                 session=cal_test_client.session,
-                auth=BasicAuth("alice", "secret"),
+                auth=BasicAuth("alice", "secret", require_tls=False),
             ) as alice_client:
                 cals = await alice_client.discover_calendars(cal_base)
                 assert cals == [CalendarInfo(url=f"{cal_base}/cal/", displayname="cal")]

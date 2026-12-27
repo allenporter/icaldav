@@ -159,7 +159,7 @@ async def test_digest_auth_origin_isolation_and_stale_md5_detection() -> None:
 
 
 async def test_basic_auth_require_tls_blocks_http_before_network() -> None:
-    """BasicAuth(require_tls=True) raises WebDavAuthError on plaintext http:// without sending a request."""
+    """BasicAuth defaults to require_tls=True and raises WebDavAuthError on plaintext http:// without sending a request."""
     called = False
 
     async def handler(_request: web.Request) -> web.Response:
@@ -171,9 +171,7 @@ async def test_basic_auth_require_tls_blocks_http_before_network() -> None:
     app.router.add_get("/", handler)
     async with TestServer(app) as server:
         url = str(server.make_url("/"))
-        async with WebDavClient(
-            auth=BasicAuth("alice", "secret", require_tls=True)
-        ) as client:
+        async with WebDavClient(auth=BasicAuth("alice", "secret")) as client:
             with pytest.raises(WebDavAuthError, match="non-HTTPS"):
                 async with client.open_get(url):
                     pass
