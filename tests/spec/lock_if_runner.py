@@ -12,10 +12,10 @@ from typing import Literal
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
-from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.webdav.server.access import USER_REQUEST_KEY
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .conftest import ANON_AUTH

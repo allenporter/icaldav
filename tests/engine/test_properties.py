@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 import pytest
 
-from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.engine.principal_reports import (
     UnsupportedReportError,
     evaluate_acl_principal_prop_set,
@@ -26,6 +25,7 @@ from icaldav.engine.proppatch import (
     COLLECTION_ONLY_CALDAV_PROPERTIES,
     PROTECTED_PROPERTIES,
 )
+from icaldav.protocol import CalDavTag
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.types import CalendarResource, CollectionKind
@@ -46,6 +46,10 @@ from icaldav.webdav.engine.models import (
     PropfindRequest,
     SearchCriteria,
     SpecialPropertyValue,
+)
+from icaldav.webdav.engine.property_specs import (
+    WebDavResourceKind,
+    WebDavResourceTarget,
 )
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import encode_infoset
@@ -1156,9 +1160,9 @@ def test_evaluate_resource_standard_live_metadata_and_null_omission() -> None:
         PropertyTag(DAV, DavProp.GETCONTENTTYPE),
         PropertyTag(DAV, DavProp.GETLASTMODIFIED),
     )
-    populated = ResourceTarget(
+    populated = WebDavResourceTarget(
         href="/work/ev.ics",
-        kind=ResourceKind.RESOURCE,
+        kind=WebDavResourceKind.RESOURCE,
         content_type="text/calendar; charset=utf-8",
         content_length=128,
         created_at=created,
@@ -1178,7 +1182,11 @@ def test_evaluate_resource_standard_live_metadata_and_null_omission() -> None:
         == "Thu, 05 Mar 2026 06:07:08 GMT"
     )
 
-    unset = ResourceTarget(href="/work/", kind=ResourceKind.CALENDAR)
+    unset = WebDavResourceTarget(
+        href="/work/",
+        kind=WebDavResourceKind.COLLECTION,
+        collection_kind=CalDavTag.CALENDAR,
+    )
     unset_status = evaluate_resource_properties(unset, tags)
     assert [b.status_code for b in unset_status.propstats] == [404]
     assert set(unset_status.propstats[0].properties) == set(tags)

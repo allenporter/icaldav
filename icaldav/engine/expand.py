@@ -11,22 +11,19 @@ from icaldav.engine.acl import evaluate_privileges
 from icaldav.engine.collections import (
     normalize_decoded_local_path,
     resolve_internal_href,
+    resolve_local_href,
     select_child_collections,
 )
-from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.engine.property_specs import (
+    build_caldav_propfind_deps,
+    load_calendar_resource_target,
+    parse_acl,
     required_privilege_for_prop,
     required_privileges_for_props,
     resolve_single_prop,
 )
-from icaldav.engine.target_loader import (
-    load_resource_target,
-    parse_acl,
-    resolve_caller_principal_and_groups,
-    resolve_local_href,
-)
-from icaldav.protocol import CALDAV, CalDavProp
-from icaldav.store.principal import PrincipalInfo, PrincipalStore
+from icaldav.protocol import CALDAV, CalDavProp, CalDavTag
+from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import CalendarResource, CalendarStore
 from icaldav.webdav.engine.acl import AccessControlEntry, default_owner_acl
 from icaldav.webdav.engine.models import (
@@ -39,6 +36,12 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.property_specs import (
+    WebDavResourceKind,
+    WebDavResourceTarget,
+)
+from icaldav.webdav.engine.propfind import PropfindDeps, load_target_by_href
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -46,6 +49,7 @@ from icaldav.webdav.protocol import (
     decode_infoset_hrefs,
     is_infoset_value,
 )
+from icaldav.webdav.store.principals import WebDavPrincipal
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
 MAX_EXPAND_PROPERTY_EXPANSIONS = 1024
@@ -137,21 +141,20 @@ class _ExpandState:
     store: CalendarStore
     principal_store: PrincipalStore
     caller_known: bool
-    caller: PrincipalInfo | None
+    caller: WebDavPrincipal | None
     caller_groups: frozenset[str]
     owner_href: str | None
     max_resource_size: int | None
     origin: tuple[str, str, int] | None
     base_path: str = ""
     include_locks: bool = False
-    include_group_members: bool = False
-    include_group_membership: bool = False
     expansions: int = 0
+    _deps: PropfindDeps | None = field(default=None, repr=False)
     acl_cache: dict[str, tuple[AccessControlEntry, ...] | None] = field(
         default_factory=dict
     )
     priv_cache: dict[str, set[PropertyTag]] = field(default_factory=dict)
-    target_cache: dict[str, ResourceTarget | None] = field(default_factory=dict)
+    target_cache: dict[str, WebDavResourceTarget | None] = field(default_factory=dict)
 
     async def get_acl(
         self, canonical_href: str
@@ -188,24 +191,22 @@ class _ExpandState:
         self.priv_cache[canonical_href] = granted
         return granted
 
-    async def load_target(self, canonical_href: str) -> ResourceTarget | None:
+    async def load_target(self, canonical_href: str) -> WebDavResourceTarget | None:
         """Load and cache target metadata for `canonical_href`, or None if unmapped."""
         if canonical_href in self.target_cache:
             return self.target_cache[canonical_href]
-        acl = await self.get_acl(canonical_href)
-        target = await load_resource_target(
-            self.store,
-            self.principal_store,
-            canonical_href,
+        if self._deps is None:
+            self._deps = build_caldav_propfind_deps(
+                self.store,
+                self.principal_store,
+                owner_href=self.owner_href,
+                max_resource_size=self.max_resource_size,
+            )
+        target = await load_target_by_href(
+            self._deps,
             canonical_href,
             caller=self.caller,
-            principal_groups=self.caller_groups,
-            owner_href=self.owner_href,
-            max_resource_size=self.max_resource_size,
-            acl=acl,
-            include_locks=self.include_locks,
-            include_group_members=self.include_group_members,
-            include_group_membership=self.include_group_membership,
+            caller_groups=self.caller_groups,
         )
         self.target_cache[canonical_href] = target
         return target
@@ -321,7 +322,7 @@ async def _evaluate_expand_target(
     state: _ExpandState,
     display_href: str,
     canonical_href: str,
-    target: ResourceTarget,
+    target: WebDavResourceTarget,
     permitted_specs: Sequence[PropertyExpandSpec],
     forbidden_props: dict[PropertyTag, PropertyValue | None],
     ancestors: frozenset[tuple[str, PropertyTag]],
@@ -331,7 +332,9 @@ async def _evaluate_expand_target(
     ok_props: dict[PropertyTag, PropertyValue] = {}
     err_props: dict[PropertyTag, PropertyValue | None] = {}
     for spec in permitted_specs:
-        raw_val = resolve_single_prop(target, spec.tag)
+        raw_val = resolve_single_prop(
+            target, spec.tag, max_resource_size=state.max_resource_size
+        )
         if raw_val is None:
             err_props[spec.tag] = None
             continue
@@ -354,24 +357,14 @@ async def _evaluate_expand_member(
     granted = await state.granted_privileges(res.href)
     if not all(priv in granted for priv in required_privs):
         return None
-    child_locks = (
-        tuple(await state.store.get_locks_in_scope(res.path))
-        if state.include_locks
-        else ()
-    )
-    child_ctx = ResourceTarget(
-        href=res.href,
-        kind=ResourceKind.RESOURCE,
-        principal=state.caller,
-        etag=res.etag,
-        content_type=res.content_type,
-        content_length=res.content_length,
-        created_at=res.created_at,
-        last_modified=res.last_modified,
-        custom_properties=await state.store.get_properties(res.path),
-        acl=await state.get_acl(res.href),
+    child_ctx = await load_calendar_resource_target(
+        state.store,
+        res,
+        caller=state.caller,
         owner_href=state.owner_href,
-        active_locks=child_locks,
+        include_props=True,
+        include_acl=True,
+        include_locks=state.include_locks,
         principal_groups=state.caller_groups,
     )
     return await _evaluate_expand_target(
@@ -417,7 +410,7 @@ async def _expand_collection_children(
 
 async def _expand_depth_children(
     state: _ExpandState,
-    target: ResourceTarget,
+    target: WebDavResourceTarget,
     canonical_href: str,
     specs: Sequence[PropertyExpandSpec],
     *,
@@ -427,7 +420,7 @@ async def _expand_depth_children(
     """Expand `specs` on authorized direct members or child collections at Depth: 1."""
     target_coll = CollectionPath(path=canonical_href.rstrip("/") or "/")
     required_privs = required_privileges_for_props([s.tag for s in specs])
-    if target.kind == ResourceKind.CALENDAR:
+    if target.collection_kind == CalDavTag.CALENDAR:
         if resources is None:
             resources = await state.store.get_resources(target_coll)
         return [
@@ -437,7 +430,7 @@ async def _expand_depth_children(
             is not None
         ]
     if (
-        target.kind == ResourceKind.COLLECTION
+        target.kind == WebDavResourceKind.COLLECTION
         and target_coll.canonical != "/principals"
     ):
         return await _expand_collection_children(
@@ -484,12 +477,6 @@ async def evaluate_expand_property(
                 origin=origin,
                 base_path=base_path,
                 include_locks=_specs_contain_tag(query.properties, _LOCKDISCOVERY_TAG),
-                include_group_members=_specs_contain_tag(
-                    query.properties, _GROUP_MEMBER_SET_TAG
-                ),
-                include_group_membership=_specs_contain_tag(
-                    query.properties, _GROUP_MEMBERSHIP_TAG
-                ),
             )
             top_granted = await state.granted_privileges(canonical_href)
             if not query.properties and _READ_PRIV not in top_granted:

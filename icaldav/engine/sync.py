@@ -6,16 +6,15 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, tzinfo
 
 from icaldav.engine.calendar_data import validate_calendar_data_spec
-from icaldav.engine.models import ResourceKind, ResourceTarget, SyncCollectionQuery
-from icaldav.engine.property_specs import evaluate_resource_properties
+from icaldav.engine.models import SyncCollectionQuery
+from icaldav.engine.property_specs import (
+    evaluate_resource_properties,
+    load_calendar_resource_target,
+)
 from icaldav.engine.reports import (
     calendar_query_metadata_flags,
     project_query_data,
     resolve_collection_default_tz,
-)
-from icaldav.engine.target_loader import (
-    load_calendar_resource_target,
-    resolve_caller_principal_and_groups,
 )
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.types import (
@@ -30,6 +29,10 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.property_specs import (
+    WebDavResourceTarget,
+)
 from icaldav.webdav.protocol import DAV, DavError
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
@@ -39,7 +42,7 @@ _CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 def _build_sync_resource_status(
     res: CalendarResource,
     requested_props: tuple[PropertyTag, ...],
-    target: ResourceTarget,
+    target: WebDavResourceTarget,
     *,
     projected_ics: str | None,
     caller_known: bool | None,
@@ -71,22 +74,22 @@ async def _load_sync_targets_and_caller(
     user_id: str | None,
     owner_href: str | None,
     caller_known: bool | None,
-) -> tuple[dict[str, ResourceTarget], bool | None]:
-    """Load `ResourceTarget` metadata and caller authorization for sync-collection."""
+) -> tuple[dict[str, WebDavResourceTarget], bool | None]:
+    """Load `WebDavResourceTarget` metadata and caller authorization for sync-collection."""
     include_props, include_acl, include_locks = calendar_query_metadata_flags(
         requested_props
     )
     needs_metadata = include_props or include_acl or include_locks
     if not needs_metadata:
         targets = {
-            res.href: ResourceTarget(
-                href=res.href,
-                kind=ResourceKind.RESOURCE,
-                etag=res.etag,
-                content_type=res.content_type,
-                content_length=res.content_length,
-                created_at=res.created_at,
-                last_modified=res.last_modified,
+            res.href: await load_calendar_resource_target(
+                store,
+                res,
+                caller=None,
+                owner_href=owner_href,
+                include_props=False,
+                include_acl=False,
+                include_locks=False,
             )
             for res in matched
         }
@@ -158,7 +161,7 @@ async def evaluate_sync_collection(
     owner_href: str | None = None,
     allowed_hrefs: Collection[str] | None = None,
     changes: SyncChanges | None = None,
-    resource_targets: Mapping[str, ResourceTarget] | None = None,
+    resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
     default_tz: tzinfo | None = None,
     caller_known: bool | None = None,
 ) -> WebDavMultiStatus:

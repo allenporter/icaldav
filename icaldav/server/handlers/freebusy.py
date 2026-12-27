@@ -15,17 +15,19 @@ from icaldav.engine.reports import (
     evaluate_free_busy_query,
 )
 from icaldav.protocol import CALENDAR_CONTENT_TYPE
-from icaldav.server.access import (
-    canonical_target_href,
-    collection_href,
+from icaldav.server.collections import (
+    collect_calendar_resources_under,
     filter_collection_resources,
-    has_any_privilege,
 )
-from icaldav.server.collections import collect_calendar_resources_under
 from icaldav.server.context import ServerContext
 from icaldav.server.http import dav_error_response, parse_depth_header
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DavError, Depth
+from icaldav.webdav.server.access import (
+    canonical_target_href,
+    collection_href,
+    has_any_privilege,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
@@ -66,7 +68,9 @@ async def _handle_leaf_free_busy(
     res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
     if await webdav_ctx.store.get_resource_meta(res_path) is None:
         return web.Response(status=404, text="Resource not found")
-    if not await has_any_privilege(request, ctx, res_path.canonical, _FREE_BUSY_PRIVS):
+    if not await has_any_privilege(
+        request, webdav_ctx, res_path.canonical, _FREE_BUSY_PRIVS
+    ):
         return web.Response(status=404, text="Resource not found")
     try:
         parse_free_busy_query(body_bytes)
@@ -88,6 +92,7 @@ async def _handle_leaf_free_busy(
 
 async def _evaluate_free_busy_response(
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     request: web.Request,
     coll: CollectionPath | None,
     query: FreeBusyQuery,
@@ -105,7 +110,7 @@ async def _evaluate_free_busy_response(
             # Depth:infinity reaches descendant calendar events.
             collections = (
                 await collect_calendar_resources_under(
-                    request, ctx, coll, _FREE_BUSY_PRIVS
+                    request, ctx, webdav_ctx, coll, _FREE_BUSY_PRIVS
                 )
                 if depth == Depth.INFINITY
                 else ()
@@ -121,7 +126,7 @@ async def _evaluate_free_busy_response(
                 None
                 if depth == Depth.ZERO
                 else await filter_collection_resources(
-                    request, ctx, coll, _FREE_BUSY_PRIVS
+                    request, ctx, webdav_ctx, coll, _FREE_BUSY_PRIVS
                 )
             )
             ics_body = await evaluate_free_busy_query(
@@ -154,7 +159,7 @@ async def _handle_root_or_principal_free_busy(
         and await ctx.principal_store.get_principal_by_path(target_href) is None
     ):
         return web.Response(status=404, text="Collection not found")
-    if not await has_any_privilege(request, ctx, target_href, _FREE_BUSY_PRIVS):
+    if not await has_any_privilege(request, webdav_ctx, target_href, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Collection not found")
     depth = parse_depth_header(request)
     try:
@@ -166,7 +171,7 @@ async def _handle_root_or_principal_free_busy(
         return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
     effective_depth = Depth.ZERO if target_href == "/principals/" else depth
     return await _evaluate_free_busy_response(
-        ctx, request, None, query, effective_depth
+        ctx, webdav_ctx, request, None, query, effective_depth
     )
 
 
@@ -198,7 +203,7 @@ async def handle_free_busy_query(
     # RFC 4791 §7.10 opacity: return 404 rather than 403 when the caller
     # lacks read-free-busy / read privilege on the target collection.
     target_href = collection_href(coll)
-    if not await has_any_privilege(request, ctx, target_href, _FREE_BUSY_PRIVS):
+    if not await has_any_privilege(request, webdav_ctx, target_href, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Collection not found")
     depth = parse_depth_header(request)
     try:
@@ -209,6 +214,7 @@ async def handle_free_busy_query(
 
     return await _evaluate_free_busy_response(
         ctx,
+        webdav_ctx,
         request,
         coll,
         query,

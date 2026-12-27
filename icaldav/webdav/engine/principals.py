@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from icaldav.webdav.store.principals import WebDavPrincipal, WebDavPrincipalStore
+from icaldav.webdav.store.protocols import TransactionalStore
 
 
 def principal_display_name(principal: WebDavPrincipal) -> str:
@@ -24,11 +27,17 @@ async def resolve_caller_principal_and_groups(
         return True, None, frozenset()
     if principal_store is None:
         return False, None, frozenset()
-    try:
-        principal = await principal_store.get_principal(user_id)
-    except KeyError:
-        return False, None, frozenset()
-    groups = await principal_store.get_recursive_group_membership(
-        principal.principal_path
+    tx = (
+        principal_store.transaction(write=False)
+        if isinstance(principal_store, TransactionalStore)
+        else nullcontext()
     )
+    async with tx:
+        try:
+            principal = await principal_store.get_principal(user_id)
+        except KeyError:
+            return False, None, frozenset()
+        groups = await principal_store.get_recursive_group_membership(
+            principal.principal_path
+        )
     return True, principal, groups

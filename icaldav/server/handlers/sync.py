@@ -12,24 +12,15 @@ from icaldav.engine.calendar_data import (
     validate_calendar_data_spec,
 )
 from icaldav.engine.filter import ExpansionLimitError
-from icaldav.engine.models import ResourceTarget, SyncCollectionQuery
-from icaldav.engine.properties import (
-    load_calendar_resource_target,
-    resolve_caller_principal_and_groups,
-)
+from icaldav.engine.models import SyncCollectionQuery
+from icaldav.engine.property_specs import load_calendar_resource_target
 from icaldav.engine.reports import (
     calendar_query_metadata_flags,
     resolve_collection_default_tz,
 )
 from icaldav.engine.sync import evaluate_sync_collection
 from icaldav.protocol import CALDAV, CalDavError
-from icaldav.server.access import (
-    canonical_target_href,
-    check_privileges,
-    current_user,
-    filter_collection_resources,
-    resolve_owner_href,
-)
+from icaldav.server.collections import filter_collection_resources
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.principal_reports import ensure_report_target
 from icaldav.server.http import (
@@ -39,7 +30,15 @@ from icaldav.server.http import (
     parse_depth_header,
 )
 from icaldav.store.types import CalendarResource
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError, Depth, SyncLevel
+from icaldav.webdav.server.access import (
+    canonical_target_href,
+    check_privileges,
+    current_user,
+    resolve_owner_href,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import (
@@ -77,7 +76,7 @@ async def _snapshot_sync_targets(
     query: SyncCollectionQuery,
     user_id: str | None,
     owner_href: str | None,
-) -> tuple[dict[str, ResourceTarget] | None, bool | None]:
+) -> tuple[dict[str, WebDavResourceTarget] | None, bool | None]:
     """Snapshot per-resource metadata inside the active read transaction when needed."""
     requested_props = tuple(dict.fromkeys(query.props))
     include_props, include_acl, include_locks = calendar_query_metadata_flags(
@@ -116,16 +115,16 @@ async def handle_sync_collection(
     try:
         query = parse_sync_collection(body_bytes)
     except ValueError as err:
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
     coll = CollectionPath(path=f"/{collection_id}" if collection_id else "/")
     user_id = current_user(request)
-    owner_href = await resolve_owner_href(ctx)
+    owner_href = await resolve_owner_href(webdav_ctx)
 
     # Share one read transaction so ACLs, changes, and property metadata share a snapshot.
     async with ctx.store.transaction(write=False):
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         if query.sync_level not in (SyncLevel.ONE, SyncLevel.INFINITE):
             return web.Response(
@@ -141,7 +140,7 @@ async def handle_sync_collection(
         validate_calendar_data_spec_http(query.calendar_data_spec)
 
         allowed_resources = await filter_collection_resources(
-            request, ctx, coll, (_READ_PRIV,)
+            request, ctx, webdav_ctx, coll, (_READ_PRIV,)
         )
         allowed_hrefs = {res.href for res in allowed_resources}
         try:

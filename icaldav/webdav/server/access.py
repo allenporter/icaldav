@@ -176,6 +176,42 @@ async def has_any_privilege(
     return any(priv in granted for priv in privileges)
 
 
+async def _filter_targets_by_privileges[T: (CollectionPath, ResourcePath, str)](
+    request: web.Request,
+    ctx: WebDavContext,
+    targets: Iterable[T],
+    privileges: Sequence[PropertyTag],
+    *,
+    require_all: bool,
+) -> list[T]:
+    seen: set[str] = set()
+    unique: list[T] = []
+    for target in targets:
+        key = target if isinstance(target, str) else target.canonical
+        if key not in seen:
+            seen.add(key)
+            unique.append(target)
+    if ctx.acl_store is None:
+        return unique
+    user_id = current_user(request)
+    principal_tuple = await resolve_principal_tuple(ctx, user_id)
+    if principal_tuple is None:
+        return []
+    allowed: list[T] = []
+    for target in unique:
+        granted = await resolve_effective_privileges(
+            ctx, target, user_id, principal_tuple=principal_tuple
+        )
+        ok = (
+            all(priv in granted for priv in privileges)
+            if require_all
+            else any(priv in granted for priv in privileges)
+        )
+        if ok:
+            allowed.append(target)
+    return allowed
+
+
 async def filter_hrefs_by_privileges(
     request: web.Request,
     ctx: WebDavContext,
@@ -185,26 +221,25 @@ async def filter_hrefs_by_privileges(
     require_all: bool = False,
 ) -> set[str]:
     """Return subset of `hrefs` passing `privileges` (all when `acl_store` is `None`)."""
-    href_list = list(dict.fromkeys(hrefs))
-    if ctx.acl_store is None:
-        return set(href_list)
-    user_id = current_user(request)
-    principal_tuple = await resolve_principal_tuple(ctx, user_id)
-    if principal_tuple is None:
-        return set()
-    allowed: set[str] = set()
-    for href in href_list:
-        granted = await resolve_effective_privileges(
-            ctx, href, user_id, principal_tuple=principal_tuple
+    return set(
+        await _filter_targets_by_privileges(
+            request, ctx, hrefs, privileges, require_all=require_all
         )
-        ok = (
-            all(priv in granted for priv in privileges)
-            if require_all
-            else any(priv in granted for priv in privileges)
-        )
-        if ok:
-            allowed.add(href)
-    return allowed
+    )
+
+
+async def filter_collection_paths(
+    request: web.Request,
+    ctx: WebDavContext,
+    collections: Sequence[CollectionPath],
+    privileges: Sequence[PropertyTag],
+    *,
+    require_all: bool,
+) -> list[CollectionPath]:
+    """Return unique `collections` passing `privileges`, preserving order."""
+    return await _filter_targets_by_privileges(
+        request, ctx, collections, privileges, require_all=require_all
+    )
 
 
 async def check_resource_write_or_bind(

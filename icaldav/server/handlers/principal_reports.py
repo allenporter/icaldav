@@ -17,12 +17,6 @@ from icaldav.engine.principal_search import (
     PrincipalCollectionPrivilegeError,
     evaluate_principal_search,
 )
-from icaldav.server.access import (
-    canonical_target_href,
-    check_privileges,
-    current_user,
-    resolve_owner_href,
-)
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
     DavHttpError,
@@ -39,6 +33,12 @@ from icaldav.webdav.engine.models import (
     PrincipalSearchQuery,
 )
 from icaldav.webdav.protocol import DavError, Depth
+from icaldav.webdav.server.access import (
+    canonical_target_href,
+    check_privileges,
+    current_user,
+    resolve_owner_href,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.protocols import WebDavStore
@@ -85,16 +85,16 @@ async def handle_acl_principal_prop_set(
     try:
         props = parse_acl_principal_prop_set(body_bytes)
     except ValueError as err:
-        await check_privileges(request, ctx, required_privs)
+        await check_privileges(request, webdav_ctx, required_privs)
         return web.Response(status=400, text=str(err))
 
     query = AclPrincipalPropSetQuery(
         href=target_href, props=props, user_id=current_user(request)
     )
-    owner_href = await resolve_owner_href(ctx)
+    owner_href = await resolve_owner_href(webdav_ctx)
     # Share one store read tx (store -> principal_store) across privilege check and evaluation.
     async with ctx.store.transaction(write=False):
-        await check_privileges(request, ctx, required_privs)
+        await check_privileges(request, webdav_ctx, required_privs)
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
@@ -133,7 +133,7 @@ async def handle_principal_match(
     try:
         spec = parse_principal_match(body_bytes)
     except ValueError as err:
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
     query = PrincipalMatchQuery(
@@ -143,9 +143,9 @@ async def handle_principal_match(
         props=spec.props,
         user_id=current_user(request),
     )
-    owner_href = await resolve_owner_href(ctx)
+    owner_href = await resolve_owner_href(webdav_ctx)
     async with ctx.store.transaction(write=False):
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
@@ -234,7 +234,7 @@ async def handle_principal_property_search(
     try:
         parsed = parse_principal_property_search(body_bytes)
     except ValueError as err:
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
     query = PrincipalSearchQuery(
@@ -244,9 +244,9 @@ async def handle_principal_property_search(
         href=target_href,
         apply_to_principal_collection_set=parsed.apply_to_principal_collection_set,
     )
-    owner_href = await resolve_owner_href(ctx)
+    owner_href = await resolve_owner_href(webdav_ctx)
     async with ctx.store.transaction(write=False):
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
@@ -292,11 +292,11 @@ async def handle_principal_search_property_set(
     try:
         parse_principal_search_property_set(body_bytes)
     except ValueError as err:
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
     async with ctx.store.transaction(write=False):
-        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)

@@ -9,7 +9,6 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from icaldav.client.client import CalDavClient
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
-from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.handlers.multiget import handle_calendar_multiget
 from icaldav.server.handlers.principal_reports import handle_principal_property_search
@@ -17,6 +16,7 @@ from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.server.access import USER_REQUEST_KEY
 from icaldav.webdav.xml.namespaces import DAV, qname
 from icaldav.xml.namespaces import CALDAV
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS, build_calendar_multiget_xml

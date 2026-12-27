@@ -13,7 +13,6 @@ from aiohttp.typedefs import Handler
 from icaldav.client.auth import BasicAuth, BearerAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
-from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.auth import (
     HttpAuthConfig,
     dict_basic_verifier,
@@ -23,6 +22,7 @@ from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.server.access import USER_REQUEST_KEY
 
 _ALICE = PrincipalInfo(
     user_id="alice",

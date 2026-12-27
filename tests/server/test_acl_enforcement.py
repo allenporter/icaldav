@@ -12,15 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from aiohttp.typedefs import Handler
 
 from icaldav.engine.properties import evaluate_propfind
-from icaldav.server.access import (
-    USER_REQUEST_KEY,
-    check_privileges,
-    current_user,
-    filter_hrefs_by_privileges,
-    resolve_effective_privileges,
-)
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
-from icaldav.server.context import ServerContext
 from icaldav.server.http import DavHttpError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
@@ -31,6 +23,15 @@ from icaldav.webdav.engine.models import (
     PropfindRequest,
     SpecialPropertyValue,
 )
+from icaldav.webdav.server.access import (
+    USER_REQUEST_KEY,
+    check_privileges,
+    current_user,
+    filter_hrefs_by_privileges,
+    resolve_effective_privileges,
+)
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.policy import WebDavExtensions, WebDavPolicy
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, qname
 
@@ -658,7 +659,14 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
     """Bearer-authenticated unregistered user gets 403; blank/whitespace request['user'] normalizes to None."""
     store = MemoryStore()
     ps = InMemoryPrincipalStore(principals=[_ALICE])
-    ctx = ServerContext(store=store, principal_store=ps)
+    ctx = WebDavContext(
+        store=store,
+        acl_store=store,
+        principal_store=ps,
+        policy=WebDavPolicy(),
+        extensions=WebDavExtensions(),
+        property_specs={},
+    )
 
     # current_user normalizes empty/whitespace strings to None
     for raw in ("", "   "):
@@ -669,7 +677,7 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
     # Direct access helpers fail closed for unregistered user_id
     unreg_req = make_mocked_request("GET", "/cal/")
     unreg_req[USER_REQUEST_KEY] = "charlie"
-    assert await resolve_effective_privileges(store, ps, "/cal/", "charlie") == set()
+    assert await resolve_effective_privileges(ctx, "/cal/", "charlie") == set()
     assert (
         await filter_hrefs_by_privileges(
             unreg_req, ctx, ["/cal/"], [PropertyTag(DAV, DavPrivilege.READ)]
