@@ -104,6 +104,7 @@ _FAKE_FILES: dict[str, str] = {
     ),
     "verifiers/freeBusy.py": ("from pycalendar.exceptions import InvalidData\n"),
     "verifiers/propfindItems.py": (
+        "value = tostring(tree.getroot())\n"
         "temp = tostring(p)\nvalue += temp\nh = response.msg.getheaders('ETag')\n"
         "children = node.getchildren()\nitems = node.getiterator('x')\n"
     ),
@@ -211,6 +212,7 @@ def test_apply_py3_patches_transforms_targets(tmp_path: Path) -> None:
         checkout / "src" / "serverinfo.py"
     ).read_text("utf-8")
     propfind_src = (checkout / "verifiers" / "propfindItems.py").read_text("utf-8")
+    assert 'tostring(tree.getroot(), encoding="unicode")' in propfind_src
     assert 'tostring(p, encoding="unicode")' in propfind_src
     assert "response.msg.get_all('ETag', [])" in propfind_src
     assert ".getchildren()" not in propfind_src
@@ -488,7 +490,7 @@ def test_render_serverinfo_adapts_features_and_paths() -> None:
 async def test_create_seeded_app_provisions_isolated_nested_homes() -> None:
     """Seed per-user nested homes with owner ACLs that isolate users and allow MKCALENDAR."""
     app = await RUNNER.create_seeded_app()
-    users = ("user01", "user02", "testadmin")
+    users = ("user01", "user02", "user03", "testadmin")
     propfind_hdr = {"Depth": "0", "Content-Type": "application/xml"}
     propfind_body = (
         b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>'
@@ -515,6 +517,7 @@ async def test_create_seeded_app_provisions_isolated_nested_homes() -> None:
                 )
                 assert resp.status == expected, f"{user} PROPFIND {path}"
         user02_hdr = {"Authorization": aiohttp.encode_basic_auth("user02", "user02")}
+        user01_hdr = {"Authorization": aiohttp.encode_basic_auth("user01", "user01")}
         mkcal_resp = await client.request(
             "MKCALENDAR",
             "/calendars/users/user02/visibletouser01/",
@@ -522,8 +525,68 @@ async def test_create_seeded_app_provisions_isolated_nested_homes() -> None:
         )
         assert mkcal_resp.status == 201
 
+        # Newly created collections/resources under user02's home belong to user02
+        # (protected ACE), so ACL updates omitting user02 do not lock user02 out
+        # and new resources do not fall back to the router-wide user01 owner_href.
+        acl_resp = await client.request(
+            "ACL",
+            "/calendars/users/user02/visibletouser01/",
+            headers={**user02_hdr, "Content-Type": "text/xml; charset=utf-8"},
+            data=(
+                b'<D:acl xmlns:D="DAV:"><D:ace>'
+                b"<D:principal><D:href>/principals/users/user01/</D:href></D:principal>"
+                b"<D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+                b"</D:ace></D:acl>"
+            ),
+        )
+        assert acl_resp.status == 200
+        event_ics = (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:ev-u2-1\r\nDTSTAMP:20270101T000000Z\r\n"
+            b"DTSTART:20270101T080000Z\r\nDTEND:20270101T090000Z\r\n"
+            b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        put_u2 = await client.put(
+            "/calendars/users/user02/visibletouser01/hidden1.ics",
+            headers={**user02_hdr, "Content-Type": "text/calendar; charset=utf-8"},
+            data=event_ics,
+        )
+        assert put_u2.status == 201
+        get_u1 = await client.get(
+            "/calendars/users/user02/visibletouser01/hidden1.ics",
+            headers=user01_hdr,
+        )
+        assert get_u1.status == 403
+        # COPY overwrite clears the destination ACL and emits created=False;
+        # the observer must re-seed user02's owner ACE instead of falling back to user01.
+        src_ics = event_ics.replace(b"END:VEVENT", b"SUMMARY:Copied\r\nEND:VEVENT")
+        put_src = await client.put(
+            "/calendars/users/user02/calendar/src.ics",
+            headers={**user02_hdr, "Content-Type": "text/calendar; charset=utf-8"},
+            data=src_ics,
+        )
+        assert put_src.status == 201
+        copy_resp = await client.request(
+            "COPY",
+            "/calendars/users/user02/calendar/src.ics",
+            headers={
+                **user02_hdr,
+                "Destination": str(
+                    client.make_url(
+                        "/calendars/users/user02/visibletouser01/hidden1.ics"
+                    )
+                ),
+                "Overwrite": "T",
+            },
+        )
+        assert copy_resp.status == 204
+        get_u1_after_copy = await client.get(
+            "/calendars/users/user02/visibletouser01/hidden1.ics",
+            headers=user01_hdr,
+        )
+        assert get_u1_after_copy.status == 403
+
         # Seeded default calendar accepts VFREEBUSY so CalDAV/reports.xml can run.
-        user01_hdr = {"Authorization": aiohttp.encode_basic_auth("user01", "user01")}
         vfb_resp = await client.put(
             "/calendars/users/user01/calendar/fb.ics",
             headers={**user01_hdr, "Content-Type": "text/calendar; charset=utf-8"},

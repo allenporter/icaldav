@@ -12,11 +12,11 @@ Baseline results for Apple/Cyrus [`CalDAVTester`](https://github.com/cyrusimap/C
   - `src/caldavtest.py`: replace `rfc822` with `email.utils`, decode HTTP request/response bytes for logging and XML parsing, and encode outgoing `str` bodies with `utf-8`/`surrogateescape` so raw invalid UTF-8 test fixtures stay intact on the wire.
   - `src/request.py`: encode Basic auth credentials as UTF-8 bytes before `base64.encodebytes` and read fixture files with `utf-8`/`surrogateescape`.
   - `src/serverinfo.py`: allow empty `<value></value>` substitutions when parsing `serverinfo.xml`.
-  - `verifiers/propfindItems.py`: serialize XML elements with `encoding="unicode"` and safely handle `bytes`.
+  - `verifiers/propfindItems.py`: serialize XML elements with `encoding="unicode"` (both `tostring(tree.getroot(), ...)` and `tostring(p, ...)`) and safely handle `bytes`.
   - Common transforms across `src/` and `verifiers/`: integer status division (`// 100`), `response.msg.get_all(..., [])`, removing Python 2 `.encode("utf-8")` calls that produced `bytes`, and replacing removed `Element.getchildren()` / `Element.getiterator()`.
 - **Server fixture**: Each suite runs against a fresh in-process `CalDavRouter` bound to an ephemeral `127.0.0.1` port with:
-  - `MemoryStore` pre-seeded with `/calendars`, `/calendars/users` (no explicit ACL, so they fall back to `owner_href="/principals/users/user01/"`), and per-user home collections `/calendars/users/<id>/` containing `calendar` and `tasks` child collections, each with an explicit owner ACL (`default_owner_acl(principal.principal_path)`).
-  - `InMemoryPrincipalStore` seeded with `user01`, `user02`, and `testadmin` under `/principals/users/<id>/`.
+  - `MemoryStore` pre-seeded with `/calendars`, `/calendars/users` (no explicit ACL, so they fall back to `owner_href="/principals/users/user01/"`), and per-user home collections `/calendars/users/<id>/` containing `calendar` and `tasks` child collections, each with a protected owner ACE granting `DAV:all` to that user, plus a `MutationObserver` initializing the same protected owner ACE on newly created collections and resources under `/calendars/users/<id>/` (preserving transferred ACLs on `MOVE` when an ACL already exists).
+  - `InMemoryPrincipalStore` seeded with `user01`, `user02`, `user03`, and `testadmin` under `/principals/users/<id>/`.
   - `HttpAuthConfig` using HTTP Basic Auth with `allow_anonymous=False` and `owner_href="/principals/users/user01/"`.
 - **`serverinfo.xml` adaptation**: Rendered dynamically from upstream `scripts/server/serverinfo-template.xml`:
   - Enabled features: `COPY Method`, `MOVE Method`, `ACL Method`, `principal-property-search REPORT`, `ctag`, `current-user-principal`, `sync-report`, `sync-report-limit`, `well-known`, `caldav`.
@@ -66,9 +66,9 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/get.xml` | 1 | 0 | 0 | 3 | Clean pass. |
 | `CalDAV/vtodos.xml` | 0 | 1 | 0 | 0 | `VTODO` fixture rejected with `403`. |
 | `CalDAV/well-known.xml` | 0 | 10 | 0 | 0 | Trailing slash `/.well-known/caldav/` returns `405`. |
-| `CalDAV/acl.xml` | 0 | 0 | 1 | 0 | Start aborted on `ACL /calendars/users/user02/visibletouser01/` (`403`): newly created collections lack parent home ACL/owner inheritance. |
+| `CalDAV/acl.xml` | 24 | 13 | 0 | 11 | Runs end-to-end (0 aborted); remaining 13 failures reflect admin-bypass, scheduling, collection props, Apple-only 405/write-content/inheritance, and top-level `DAV:read-acl` enforcement. |
 | `CalDAV/reports.xml` | 17 | 51 | 0 | 47 | Report evaluation edge cases (`calendar-query`/`free-busy-query`). |
-| **TOTAL** | **175** | **170** | **1** | **133** | **All 21 suites run end-to-end (`acl.xml` aborts in `<start>`).** |
+| **TOTAL** | **199** | **183** | **0** | **144** | **All 21 suites run end-to-end with 0 aborted suites.** |
 
 ## Failure Breakdown
 
@@ -87,7 +87,13 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 
 ### 2. Known Roadmap Gaps & Out-of-Scope Extensions
 
-- **Per-home ownership & ACL inheritance on newly created collections (`acl.xml`)**: Multi-segment collection paths (`#302`) are now enabled in the harness with seeded `/calendars/users/<id>/` homes and per-home owner ACLs, unlocking `MKCALENDAR /calendars/users/user02/visibletouser01/` (`201`). However, `CalDAV/acl.xml` still aborts in `<start>` on the immediately following `ACL /calendars/users/user02/visibletouser01/` (`403 <D:need-privileges>` for `DAV:write-acl`) because newly created collections do not inherit their parent home's owner/ACL and instead fall back to the single router-wide `owner_href` (`/principals/users/user01/`). Later `acl.xml` fixtures also reference `$principaluri3:` (`user03`) and `$principaluri_admin:` (`testadmin`), which can be added/mapped once collection creation preserves per-home ownership.
+- **Non-RFC / Apple-specific expectations in `CalDAV/acl.xml`**: `script/check-caldavtester` now seeds `user03` and installs a `MutationObserver` giving newly created collections and resources under `/calendars/users/<id>/` a protected owner ACE (matching CalDAVTester's per-home ownership model without weakening `CalDavRouter` enforcement), so all 10 test suites in `CalDAV/acl.xml` run (`ok=24 fail=13 err=0 ign=11`). All 13 remaining failures are non-RFC-3744 gaps or already-tracked differences:
+  - `Read ACLs` test 1 and `Principal Properties` test 1 (2 failures): `testadmin` gets `403` (no admin superuser bypass; same as `aclreports.xml`).
+  - `Read ACLs` test 2 (1 failure): `user01` is `owner_href` on `/calendars/`, so `DAV:acl`/`DAV:owner`/`DAV:group` are returned alongside missing collection `getcontentlength`/`getetag`/`getcontenttype` (same as `propfind.xml`).
+  - `Read ACLs` tests 3–4 and `Principal Properties` test 2 (3 failures): iTIP inbox/outbox (`404`) and `calendar-schedule` in `DAV:` header (RFC 6638 scheduling is out of scope).
+  - `ACL method preconditions` test 1 and `ACL calendar home` tests 1 & 4 (3 failures): Apple returns `405` to prohibit `ACL` on calendar homes; `CalDavRouter` returns `403 <DAV:need-privileges>` when lacking `DAV:write-acl` (RFC 3744 §7.1.1/Appendix B) and `200` for the owner (RFC 3744 §8.1).
+  - `COPY/MOVE interaction with ACL` tests 4 & 9 (2 failures): `13.xml` grants `user01` `DAV:read`, `DAV:bind`, and `DAV:unbind` (not `DAV:write-content`) on `writeabletouser01/`. Per RFC 3744 Appendix B, `COPY`/`MOVE` to an unmapped target only requires `DAV:bind` on the destination collection (plus `DAV:read`/`DAV:unbind` on source), so `201` is compliant (test 5 then passes with `403 <C:no-uid-conflict>` because test 4 succeeded).
+  - `ACL calendar collection inheritance` tests 4 & 5 (2 failures): `19.xml` grants `DAV:read` and `DAV:read-current-user-privilege-set` without `DAV:read-acl`, while `1.xml` explicitly requests `<D:acl/>`. `CalDavRouter` enforces `DAV:read-acl` at the target level (`403 <DAV:need-privileges>`, compliant with RFC 3744 §3.6/§7.1.1/Appendix B), and test 5 also relies on Apple's parent-calendar ACE inheritance (explicitly left undefined by RFC 3744 §5.5.4).
 - **Deferred `#301` ACL report feature flags**: `acl-principal-prop-set REPORT`, `principal-match REPORT`, and `principal-search-property-set REPORT` remain disabled in `ENABLED_FEATURES` for a separate follow-up PR.
 - **Scheduling (RFC 6638) & Calendar Sharing**: Explicitly out of scope; inbox/outbox tests in `ctag.xml`, `sync-report.xml`, and `errors.xml` fail or are ignored accordingly.
 - **Extended MKCOL (RFC 5689)**: Disabled in `serverinfo.xml` because `CalDavRouter` rejects non-empty `MKCOL` bodies with `415`.

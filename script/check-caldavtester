@@ -44,8 +44,19 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
-from icaldav.webdav.engine.acl import default_owner_acl, serialize_acl
-from icaldav.webdav.store.types import CollectionPath, PropertyTag
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    serialize_acl,
+)
+from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.server.observers import MutationObserver
+from icaldav.webdav.store.types import (
+    CollectionMeta,
+    CollectionPath,
+    PropertyTag,
+    ResourceMeta,
+    ResourcePath,
+)
 from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -115,6 +126,7 @@ ENABLED_FEATURES: tuple[str, ...] = (
 _USERS: dict[str, str] = {
     "user01": "user01",
     "user02": "user02",
+    "user03": "user03",
     "testadmin": "testadmin",
 }
 
@@ -134,6 +146,13 @@ _PRINCIPALS: tuple[PrincipalInfo, ...] = (
         display_name="User 02",
     ),
     PrincipalInfo(
+        user_id="user03",
+        principal_path="/principals/users/user03/",
+        calendar_home_path="/calendars/users/user03/",
+        email="mailto:user03@example.com",
+        display_name="User 03",
+    ),
+    PrincipalInfo(
         user_id="testadmin",
         principal_path="/principals/users/testadmin/",
         calendar_home_path="/calendars/users/testadmin/",
@@ -141,6 +160,10 @@ _PRINCIPALS: tuple[PrincipalInfo, ...] = (
         display_name="Admin",
     ),
 )
+
+_PRINCIPAL_BY_USER: dict[str, str] = {
+    principal.user_id: principal.principal_path for principal in _PRINCIPALS
+}
 
 _COPY_ENTRIES: tuple[str, ...] = (
     "testcaldav.py",
@@ -209,6 +232,10 @@ _REQUIRED_FILE_PATCHES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "verifiers/propfindItems.py",
         (
+            (
+                "value = tostring(tree.getroot())",
+                'value = tostring(tree.getroot(), encoding="unicode")',
+            ),
             ("temp = tostring(p)", 'temp = tostring(p, encoding="unicode")'),
             (
                 "value += temp",
@@ -749,6 +776,45 @@ def parse_jsondump_results(raw_stdout: str, *, requested_suite: str) -> SuiteRes
     )
 
 
+def _protected_owner_acl(principal_href: str) -> str:
+    """Serialize a protected `DAV:all` owner ACE matching CalDAVTester's home model."""
+    return serialize_acl(
+        [
+            AccessControlEntry(
+                principal_href=principal_href,
+                grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                protected=True,
+            )
+        ]
+    )
+
+
+class _HomeOwnerAclObserver(MutationObserver):
+    """Initialize a protected owner ACE for new resources under `/calendars/users/<id>/`."""
+
+    def __init__(self, store: MemoryStore) -> None:
+        self._store = store
+
+    async def _seed_owner_acl(self, path: CollectionPath | ResourcePath) -> None:
+        parts = path.canonical.strip("/").split("/")
+        if len(parts) < 4 or parts[0] != "calendars" or parts[1] != "users":
+            return
+        owner_href = _PRINCIPAL_BY_USER.get(parts[2])
+        if owner_href is None or await self._store.get_acl(path) is not None:
+            return
+        await self._store.set_acl(path, _protected_owner_acl(owner_href))
+
+    async def on_collection_created(
+        self, path: CollectionPath, meta: CollectionMeta
+    ) -> None:
+        await self._seed_owner_acl(path)
+
+    async def on_resource_put(
+        self, path: ResourcePath, meta: ResourceMeta, *, created: bool
+    ) -> None:
+        await self._seed_owner_acl(path)
+
+
 async def create_seeded_app() -> web.Application:
     """Create a `CalDavRouter` app seeded with per-user nested homes and owner ACLs."""
     store = MemoryStore()
@@ -762,7 +828,7 @@ async def create_seeded_app() -> web.Application:
         )
         for principal in _PRINCIPALS:
             home = CollectionPath.parse(principal.calendar_home_path)
-            owner_acl = serialize_acl(default_owner_acl(principal.principal_path))
+            owner_acl = _protected_owner_acl(principal.principal_path)
             await store.create_collection(home, kind=CollectionKind.COLLECTION)
             await store.set_acl(home, owner_acl)
             for name in ("calendar", "tasks"):
@@ -788,6 +854,7 @@ async def create_seeded_app() -> web.Application:
             principal_store=principal_store,
             auth=auth,
             owner_href=OWNER_HREF,
+            observers=[_HomeOwnerAclObserver(store)],
         )
     except BaseException:
         await store.close()
