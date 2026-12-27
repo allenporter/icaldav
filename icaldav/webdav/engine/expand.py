@@ -34,17 +34,17 @@ from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.prop_eval import (
     build_propstat_blocks,
     required_privilege_for_prop,
+    required_privileges_for_props,
     resolve_single_prop,
 )
 from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
-    required_privileges_for_props,
 )
-from icaldav.webdav.engine.propfind import (
+from icaldav.webdav.engine.propfind import load_target_by_href
+from icaldav.webdav.engine.propfind_targets import (
     PropfindDeps,
     build_resource_target,
-    load_target_by_href,
 )
 from icaldav.webdav.protocol import (
     DAV,

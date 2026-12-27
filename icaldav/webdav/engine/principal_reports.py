@@ -42,7 +42,7 @@ from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
 )
-from icaldav.webdav.engine.propfind import PropfindDeps
+from icaldav.webdav.engine.propfind_targets import PropfindDeps
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,

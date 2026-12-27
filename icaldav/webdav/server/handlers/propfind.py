@@ -7,8 +7,9 @@ from contextlib import nullcontext
 from aiohttp import web
 
 from icaldav.webdav.engine.models import PropfindMode, PropfindQuery
-from icaldav.webdav.engine.property_specs import required_privileges_for_propfind
-from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
+from icaldav.webdav.engine.prop_eval import required_privileges_for_propfind
+from icaldav.webdav.engine.propfind import evaluate_webdav_propfind
+from icaldav.webdav.engine.propfind_targets import PropfindDeps
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, Depth
 from icaldav.webdav.server.access import (
     canonical_target_href,
