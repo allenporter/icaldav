@@ -6,71 +6,58 @@ RFC References:
   - RFC 4791 Section 5.2: Calendar Object Resources (GET / PUT).
 """
 
-from collections.abc import AsyncIterator
-
 import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavMultiStatusError
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DAV, DavProp, Depth, Overwrite
 from icaldav.webdav.store.types import PropertyTag
+from tests.loopback.conftest import LoopbackEnv
 
 
-async def test_in_process_loopback_sync_flow() -> None:
+async def test_in_process_loopback_sync_flow(loopback: LoopbackEnv) -> None:
     """Test full client-server interaction in-process with zero network I/O."""
-    store = MemoryStore()
-    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
-    app = create_app(store, default_user="user")
+    await loopback.store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    client = loopback.client
+    base_url = loopback.url("/work")
 
-    server = TestServer(app)
-    async with (
-        TestClient(server) as test_http_client,
-        # Pass test_http_client.session to CalDavClient for zero-I/O loopback
-        CalDavClient(session=test_http_client.session) as client,
-    ):
-        base_url = str(server.make_url("/work"))
+    # 1. PROPFIND on empty collection
+    items = await client.propfind(base_url, depth=1)
+    assert len(items) == 1
+    assert items[0].is_collection is True
 
-        # 1. PROPFIND on empty collection
-        items = await client.propfind(base_url, depth=1)
-        assert len(items) == 1
-        assert items[0].is_collection is True
+    # 2. PUT a calendar resource
+    event_url = f"{base_url}/event1.ics"
+    ics_data = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:meeting-42\r\n"
+        "SUMMARY:Team Sync\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    etag = await client.put_resource(event_url, ics_data)
+    assert etag != ""
 
-        # 2. PUT a calendar resource
-        event_url = f"{base_url}/event1.ics"
-        ics_data = (
-            "BEGIN:VCALENDAR\r\n"
-            "VERSION:2.0\r\n"
-            "BEGIN:VEVENT\r\n"
-            "UID:meeting-42\r\n"
-            "SUMMARY:Team Sync\r\n"
-            "END:VEVENT\r\n"
-            "END:VCALENDAR"
-        )
-        etag = await client.put_resource(event_url, ics_data)
-        assert etag != ""
+    # 3. GET the uploaded calendar resource
+    fetched_ics, fetched_etag = await client.get_resource(event_url)
+    assert fetched_ics == ics_data
+    assert fetched_etag == etag
 
-        # 3. GET the uploaded calendar resource
-        fetched_ics, fetched_etag = await client.get_resource(event_url)
-        assert fetched_ics == ics_data
-        assert fetched_etag == etag
+    # 4. PROPFIND listing now includes event1.ics
+    items = await client.propfind(base_url, depth=1)
+    assert len(items) == 2
+    hrefs = [item.href for item in items]
+    assert "/work/event1.ics" in hrefs
 
-        # 4. PROPFIND listing now includes event1.ics
-        items = await client.propfind(base_url, depth=1)
-        assert len(items) == 2
-        hrefs = [item.href for item in items]
-        assert "/work/event1.ics" in hrefs
+    # 5. DELETE the resource
+    await client.delete_resource(event_url)
 
-        # 5. DELETE the resource
-        await client.delete_resource(event_url)
-
-        # 6. Verify resource is removed
-        items = await client.propfind(base_url, depth=1)
-        assert len(items) == 1
+    # 6. Verify resource is removed
+    items = await client.propfind(base_url, depth=1)
+    assert len(items) == 1
 
 
 def _sample_event(uid: str, summary: str) -> str:
@@ -85,26 +72,14 @@ def _sample_event(uid: str, summary: str) -> str:
     )
 
 
-@pytest.fixture
-async def loopback_client() -> AsyncIterator[tuple[CalDavClient, TestServer]]:
-    """Provide an in-process CalDavClient bound to a fresh MemoryStore-backed router."""
-    app = create_app(MemoryStore(), default_user="user")
-    server = TestServer(app)
-    async with (
-        TestClient(server) as test_http_client,
-        CalDavClient(session=test_http_client.session) as client,
-    ):
-        yield client, server
-
-
 async def test_loopback_calendar_collection_copy_depth_and_overwrite(
-    loopback_client: tuple[CalDavClient, TestServer],
+    loopback: LoopbackEnv,
 ) -> None:
     """Calendar collection COPY supports Depth infinity/0, Overwrite F 412, and replacement."""
-    client, server = loopback_client
-    src_url = str(server.make_url("/src/"))
-    shallow_url = str(server.make_url("/shallow/"))
-    full_url = str(server.make_url("/full/"))
+    client = loopback.client
+    src_url = loopback.url("/src/")
+    shallow_url = loopback.url("/shallow/")
+    full_url = loopback.url("/full/")
 
     await client.mkcalendar(src_url, displayname="Source")
     await client.put_resource(f"{src_url}e1.ics", _sample_event("uid-1", "Original"))
@@ -138,13 +113,13 @@ async def test_loopback_calendar_collection_copy_depth_and_overwrite(
 
 
 async def test_loopback_calendar_collection_move_and_overwrite(
-    loopback_client: tuple[CalDavClient, TestServer],
+    loopback: LoopbackEnv,
 ) -> None:
     """Calendar collection MOVE relocates members, enforces Overwrite F 412, and overwrites on T."""
-    client, server = loopback_client
-    src_url = str(server.make_url("/cal-src/"))
-    dst_url = str(server.make_url("/cal-dst/"))
-    other_url = str(server.make_url("/cal-other/"))
+    client = loopback.client
+    src_url = loopback.url("/cal-src/")
+    dst_url = loopback.url("/cal-dst/")
+    other_url = loopback.url("/cal-other/")
 
     await client.mkcalendar(src_url, displayname="Moved")
     await client.put_resource(f"{src_url}a.ics", _sample_event("uid-a", "A"))
@@ -170,14 +145,14 @@ async def test_loopback_calendar_collection_move_and_overwrite(
 
 
 async def test_loopback_ordinary_collection_copy_and_move(
-    loopback_client: tuple[CalDavClient, TestServer],
+    loopback: LoopbackEnv,
 ) -> None:
     """Ordinary WebDAV collections support COPY (Depth 0/infinity) and MOVE via CalDavClient."""
-    client, server = loopback_client
-    src_url = str(server.make_url("/dir-src/"))
-    shallow_url = str(server.make_url("/dir-shallow/"))
-    copy_url = str(server.make_url("/dir-copy/"))
-    moved_url = str(server.make_url("/dir-moved/"))
+    client = loopback.client
+    src_url = loopback.url("/dir-src/")
+    shallow_url = loopback.url("/dir-shallow/")
+    copy_url = loopback.url("/dir-copy/")
+    moved_url = loopback.url("/dir-moved/")
 
     assert await client.webdav.mkcol(src_url) == 201
     await client.proppatch(
@@ -208,12 +183,12 @@ async def test_loopback_ordinary_collection_copy_and_move(
 
 
 async def test_loopback_collection_copymove_207_locked_descendant(
-    loopback_client: tuple[CalDavClient, TestServer],
+    loopback: LoopbackEnv,
 ) -> None:
     """Locked descendant resources yield 207 CalDavMultiStatusError until lock token is supplied."""
-    client, server = loopback_client
-    src_url = str(server.make_url("/lock-src/"))
-    dst_url = str(server.make_url("/lock-dst/"))
+    client = loopback.client
+    src_url = loopback.url("/lock-src/")
+    dst_url = loopback.url("/lock-dst/")
 
     await client.mkcalendar(src_url)
     await client.mkcalendar(dst_url)
