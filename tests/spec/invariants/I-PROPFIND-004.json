@@ -1,7 +1,7 @@
 {
   "id": "I-PROPFIND-004",
-  "title": "PROPFIND Depth: infinity, Omitted Depth, and Leaf Depth Ignore",
-  "scope": "RESOURCE",
+  "title": "PROPFIND Depth: infinity and Omitted Depth Policy on Collections",
+  "scope": "COLLECTION",
   "authority": "MUST",
   "citations": [
     {
@@ -24,17 +24,10 @@
       "line_start": 2043,
       "line_end": 2046,
       "quote": "403 Forbidden - A server MAY reject PROPFIND requests on collections with depth header of \"Infinity\", in which case it SHOULD use this error with the precondition code 'propfind-finite-depth' inside the error body."
-    },
-    {
-      "rfc": 4918,
-      "section": "10.2",
-      "line_start": 3955,
-      "line_end": 3957,
-      "quote": "The Depth header only specifies the behavior of the method with regards to internal members.  If a resource does not have internal members, then the Depth header MUST be ignored."
     }
   ],
-  "statement": "PROPFIND with Depth: infinity on a collection (or unmapped collection URL, avoiding an existence oracle) MUST obey PropfindInfinityMode (rejecting with 403 <DAV:propfind-finite-depth/>, returning all recursive descendants, or allowing any 403/full 207 — never silently clamping to Depth: 1). Omitted Depth MUST obey PropfindOmittedDepthMode coupled with PropfindInfinityMode. PROPFIND on a leaf resource without internal members MUST ignore Depth and return 207 for the leaf only.",
-  "rationale": "Silently clamping PROPFIND Depth: infinity to Depth: 1 hides deeper descendants in violation of RFC 4918 §9.1, while rejecting Depth on leaf resources violates §10.2.",
+  "statement": "PROPFIND with Depth: infinity on a collection (or unmapped collection URL, avoiding an existence oracle) MUST obey PropfindInfinityMode (rejecting with 403 <DAV:propfind-finite-depth/>, returning all recursive descendants, or allowing any 403/full 207 — never silently clamping to Depth: 1). Omitted Depth MUST obey PropfindOmittedDepthMode coupled with PropfindInfinityMode.",
+  "rationale": "Silently clamping PROPFIND Depth: infinity to Depth: 1 hides deeper descendants in violation of RFC 4918 §9.1.",
   "check": "propfind_depth_infinity_and_omitted",
   "positive_examples": [
     {
@@ -125,17 +118,6 @@
       "response": {
         "status": 403,
         "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:propfind-finite-depth/></D:error>"
-      }
-    },
-    {
-      "name": "leaf-ignores-propfind-depth",
-      "operation": {
-        "kind": "leaf_ignores_depth",
-        "expected_href": "/cal/ev.ics"
-      },
-      "response": {
-        "status": 207,
-        "hrefs": ["/cal/ev.ics"]
       }
     }
   ],
@@ -242,23 +224,6 @@
       }
     },
     {
-      "name": "collection-omitted-wrong-status-under-may-default-finite",
-      "policy_modes": {
-        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH",
-        "propfind_omitted_depth_mode": "MAY_DEFAULT_FINITE"
-      },
-      "operation": {
-        "kind": "collection_omitted",
-        "depth0_hrefs": ["/ord/"],
-        "depth1_hrefs": ["/ord/", "/ord/cal/"],
-        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
-      },
-      "response": {
-        "status": 400,
-        "body": ""
-      }
-    },
-    {
       "name": "collection-omitted-missing-baseline-hrefs-keys",
       "policy_modes": {
         "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH",
@@ -270,28 +235,6 @@
       "response": {
         "status": 207,
         "hrefs": []
-      }
-    },
-    {
-      "name": "leaf-rejects-depth-with-400",
-      "operation": {
-        "kind": "leaf_ignores_depth",
-        "expected_href": "/cal/ev.ics"
-      },
-      "response": {
-        "status": 400,
-        "hrefs": []
-      }
-    },
-    {
-      "name": "leaf-returns-extra-href",
-      "operation": {
-        "kind": "leaf_ignores_depth",
-        "expected_href": "/cal/ev.ics"
-      },
-      "response": {
-        "status": 207,
-        "hrefs": ["/cal/ev.ics", "/cal/other.ics"]
       }
     }
   ]

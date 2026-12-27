@@ -1,0 +1,113 @@
+{
+  "id": "I-DEPTH-004",
+  "title": "Depth: 0-Only WebDAV REPORTs (RFC 3744 Principal Reports and RFC 6578 sync-collection)",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.2",
+      "line_start": 2611,
+      "line_end": 2614,
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.3",
+      "line_start": 2757,
+      "line_end": 2760,
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2922,
+      "line_end": 2925,
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.5",
+      "line_start": 3162,
+      "line_end": 3165,
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "line_start": 357,
+      "line_end": 360,
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    }
+  ],
+  "statement": "DAV:acl-principal-prop-set, DAV:principal-match, DAV:principal-property-search, DAV:principal-search-property-set, and collection DAV:sync-collection REPORTs MUST accept omitted Depth and Depth: 0 and MUST reject any other Depth value with 400 Bad Request (overriding RFC 4918 §10.2 on leaf targets for principal reports; leaf sync-collection returns 405).",
+  "rationale": "RFC 3744 §9.2–§9.5 and RFC 6578 §3.2 explicitly define these reports only at Depth: 0 and mandate 400 Bad Request for all other Depth values.",
+  "check": "depth_zero_only_report",
+  "positive_examples": [
+    {
+      "name": "sync-collection-depth-0-succeeds",
+      "operation": {
+        "kind": "depth_zero_only_report",
+        "method": "REPORT:sync-collection",
+        "target_kind": "calendar",
+        "depth": "0",
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "principal-match-rejects-depth-1-with-400",
+      "operation": {
+        "kind": "depth_zero_only_report",
+        "method": "REPORT:principal-match",
+        "target_kind": "root",
+        "depth": "1",
+        "expected_status": 400
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "sync-collection-leaf-returns-405",
+      "operation": {
+        "kind": "depth_zero_only_report",
+        "method": "REPORT:sync-collection",
+        "target_kind": "leaf",
+        "depth": "1",
+        "expected_status": 405
+      },
+      "response": {
+        "status": 405
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "sync-collection-accepts-depth-1",
+      "operation": {
+        "kind": "depth_zero_only_report",
+        "method": "REPORT:sync-collection",
+        "target_kind": "calendar",
+        "depth": "1"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "principal-match-rejects-depth-0-with-400",
+      "operation": {
+        "kind": "depth_zero_only_report",
+        "method": "REPORT:principal-match",
+        "target_kind": "root",
+        "depth": "0"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ]
+}

@@ -301,7 +301,7 @@ sections:
         summary: "Must return 207 Multi-Status XML response containing matching calendar resources and 404 propstats for missing requested properties."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-QUERY-009", "I-QUERY-018"]
+        invariants: ["I-QUERY-009", "I-QUERY-018", "I-DEPTH-003"]
         diff_pbt_not_applicable: "Deterministic property projection and calendar-data attribute validation; dynamic filtering and partial retrieval are covered by Diff/PBT on REQ-4791-7.8-2 and REQ-4791-9.6.5-1."
         details: "evaluate_calendar_query returns WebDavMultiStatus serialized via build_propfind_response_xml, supporting DAV:prop, DAV:allprop, and DAV:propname, resolving requested live/dead WebDAV properties (with DAV:read plus per-property ACL enforcement and snapshot consistency), live CALDAV:calendar-data (never shadowed by dead properties, with §7.6/§9.6 partial retrieval and 403 <C:supported-calendar-data/> content-type/version validation), and 404 Not Found propstats for missing properties; verified by I-QUERY-009 and I-QUERY-018 compliance tests."
 
@@ -330,7 +330,7 @@ sections:
         summary: "Must batch-fetch requested calendar resources by href path (including non-collection target Request-URI)."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-QUERY-001", "I-QUERY-002", "I-QUERY-014", "I-QUERY-018"]
+        invariants: ["I-QUERY-001", "I-QUERY-002", "I-QUERY-014", "I-QUERY-018", "I-DEPTH-003"]
         details: "Batch-fetches collection resources in 207 Multi-Status with 404 entries for missing/unauthorized hrefs, supports DAV:allprop/DAV:propname alongside DAV:prop, supports non-collection calendar object Request-URIs requiring a single matching DAV:href (rejecting zero, empty, duplicate, or mismatched hrefs with 400 and ignoring Depth), and validates CALDAV:calendar-data content-type/version attributes with 403 <C:supported-calendar-data/>; verified by I-QUERY-001, I-QUERY-002, I-QUERY-014, I-QUERY-018, and differential oracle tests."
 
   - id: "7.10"
@@ -340,7 +340,7 @@ sections:
         summary: "Must parse <CALDAV:free-busy-query> REPORT and calculate VFREEBUSY components."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-FREEBUSY-001", "I-FREEBUSY-002", "I-ACL-019"]
+        invariants: ["I-FREEBUSY-001", "I-FREEBUSY-002", "I-ACL-019", "I-DEPTH-003"]
         details: "parse_free_busy_query, evaluate_free_busy_query, and evaluate_free_busy_collections compute coalesced VFREEBUSY rollups from VEVENT/VFREEBUSY resources using per-collection calendar-timezone across calendar collections, ordinary MKCOL collections, `/principals/`, and root `/` (Depth:infinity rollup), with §7.10 404 opacity on collections, principals, and calendar object resources (403 on authorized leaf resources, 403 <D:supported-report/> on authorized principal resources)."
 
   - id: "9.8"

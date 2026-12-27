@@ -1,0 +1,136 @@
+{
+  "id": "I-DEPTH-003",
+  "title": "CalDAV REPORT Depth Header Rules (calendar-query, calendar-multiget, free-busy-query)",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "line_start": 1995,
+      "line_end": 1996,
+      "quote": "The request MAY include a Depth header.  If no Depth header is included, Depth:0 is assumed."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "line_start": 3498,
+      "line_end": 3500,
+      "quote": "As a result, the \"Depth\" header MUST be ignored by the server and SHOULD NOT be sent by the client."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.10",
+      "line_start": 3709,
+      "line_end": 3710,
+      "quote": "The request MAY include a Depth header.  If no Depth header is included, Depth:0 is assumed."
+    }
+  ],
+  "statement": "CALDAV:calendar-query and CALDAV:free-busy-query on collections MUST default to Depth: 0 when omitted, accept Depth 0/1/infinity without 400, and reject invalid Depth values with 400. CALDAV:calendar-multiget MUST ignore the Depth header on all targets.",
+  "rationale": "Explicit CalDAV REPORT Depth rules ensure clients receive empty collection results when omitting Depth on queries and never fail when sending Depth on multiget.",
+  "check": "caldav_report_depth",
+  "positive_examples": [
+    {
+      "name": "calendar-query-depth-1-returns-members",
+      "operation": {
+        "kind": "caldav_depth_default_zero",
+        "method": "REPORT:calendar-query",
+        "target_kind": "calendar",
+        "depth": "1",
+        "expected_status": 207,
+        "expected_hrefs": ["/cal/a.ics", "/cal/b.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/cal/b.ics", "/cal/a.ics"]
+      }
+    },
+    {
+      "name": "calendar-query-ordinary-collection-403-supported-report",
+      "operation": {
+        "kind": "caldav_depth_default_zero",
+        "method": "REPORT:calendar-query",
+        "target_kind": "ordinary",
+        "depth": "0",
+        "expected_status": 403,
+        "error_tag": "{DAV:}supported-report"
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:supported-report/></D:error>"
+      }
+    },
+    {
+      "name": "calendar-multiget-ignores-bogus-depth",
+      "operation": {
+        "kind": "caldav_multiget_ignore_depth",
+        "method": "REPORT:calendar-multiget",
+        "target_kind": "calendar",
+        "depth": "bogus",
+        "expected_status": 207,
+        "expected_hrefs": ["/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/cal/ev.ics"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "calendar-query-accepts-bogus-depth",
+      "operation": {
+        "kind": "caldav_depth_default_zero",
+        "method": "REPORT:calendar-query",
+        "target_kind": "calendar",
+        "depth": "bogus"
+      },
+      "response": {
+        "status": 207,
+        "hrefs": []
+      }
+    },
+    {
+      "name": "calendar-query-missing-expected-href",
+      "operation": {
+        "kind": "caldav_depth_default_zero",
+        "method": "REPORT:calendar-query",
+        "target_kind": "calendar",
+        "depth": "1",
+        "expected_status": 207,
+        "expected_hrefs": ["/cal/a.ics", "/cal/b.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/cal/a.ics"]
+      }
+    },
+    {
+      "name": "calendar-query-wrong-error-tag",
+      "operation": {
+        "kind": "caldav_depth_default_zero",
+        "method": "REPORT:calendar-query",
+        "target_kind": "ordinary",
+        "depth": "0",
+        "expected_status": 403,
+        "error_tag": "{DAV:}supported-report"
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:other/></D:error>"
+      }
+    },
+    {
+      "name": "calendar-multiget-rejects-depth-with-400",
+      "operation": {
+        "kind": "caldav_multiget_ignore_depth",
+        "method": "REPORT:calendar-multiget",
+        "target_kind": "calendar",
+        "depth": "bogus"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ]
+}

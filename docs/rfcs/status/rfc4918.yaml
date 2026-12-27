@@ -198,6 +198,7 @@ sections:
         summary: "Must delete specified calendar resource or collection."
         status: "partially_implemented"
         maturity: "prototype"
+        invariants: ["I-DEPTH-002"]
         details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); subsequent PROPFIND on deleted collections returns 404 Not Found."
 
   - id: "9.7"

@@ -14,7 +14,7 @@ sections:
         summary: "Must parse <DAV:sync-collection> REPORT request containing <DAV:sync-token>, <DAV:sync-level>, and <DAV:prop>, and enforce Depth:0 and valid sync tokens."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-SYNC-004", "I-SYNC-009", "I-QUERY-010"]
+        invariants: ["I-SYNC-004", "I-SYNC-009", "I-QUERY-010", "I-DEPTH-004"]
         details: "parse_sync_collection validates required elements, element-only/PCDATA rules, optional limit, and requested <DAV:prop>/<CALDAV:calendar-data> directives; handle_sync_collection and evaluate_sync_collection enforce Depth:0, sync-level '1'/'infinite', 404 on missing collections/principals, 403 <D:supported-report/> on root '/', '/principals/', mapped principal URLs, and ordinary collections, collection-scoped valid-sync-token errors, and full per-member requested <DAV:prop> evaluation (200 matching props, partial <CALDAV:calendar-data> projection, per-property 403/404 propstat blocks, and single 200 empty <D:prop/> for empty property lists); verified by I-SYNC-004, I-SYNC-009, and I-QUERY-010."
 
       - id: "REQ-6578-3.2-2"

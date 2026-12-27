@@ -1,4 +1,4 @@
-"""Clean-room WebDAV Depth and PROPFIND infinity predicates (`I-PROPFIND-004`, `I-DEPTH-001`)."""
+"""Clean-room WebDAV/CalDAV Depth and PROPFIND infinity predicates (`I-PROPFIND-004`, `I-DEPTH-001`..`004`)."""
 
 from __future__ import annotations
 
@@ -14,22 +14,14 @@ from .common import InvariantPredicate, check_dav_error_body
 
 _PROPFIND_FINITE_DEPTH_TAG = "{DAV:}propfind-finite-depth"
 
-# Clean-room RFC allowed Depth sets per method on non-leaf targets (and LOCK globally per §9.10.3).
-_METHOD_ALLOWED_DEPTHS: dict[str, frozenset[str]] = {
+_WEBDAV_COLLECTION_ALLOWED_DEPTHS: dict[str, frozenset[str]] = {
     "DELETE": frozenset({"omitted", "infinity", "INFINITY"}),
     "MOVE": frozenset({"omitted", "infinity", "INFINITY"}),
     "COPY": frozenset({"omitted", "0", "infinity", "INFINITY"}),
-    "LOCK": frozenset({"omitted", "0", "infinity", "INFINITY"}),
-    "REPORT:sync-collection": frozenset({"omitted", "0"}),
-    "REPORT:acl-principal-prop-set": frozenset({"omitted", "0"}),
-    "REPORT:principal-match": frozenset({"omitted", "0"}),
-    "REPORT:principal-property-search": frozenset({"omitted", "0"}),
-    "REPORT:principal-search-property-set": frozenset({"omitted", "0"}),
-    "REPORT:calendar-query": frozenset({"omitted", "0", "1", "infinity", "INFINITY"}),
-    "REPORT:free-busy-query": frozenset({"omitted", "0", "1", "infinity", "INFINITY"}),
-    "REPORT:expand-property": frozenset({"omitted", "0", "1", "infinity", "INFINITY"}),
 }
-_DEPTH_IGNORED_METHODS = frozenset({"LOCK-refresh", "REPORT:calendar-multiget"})
+_LOCK_CREATE_ALLOWED_DEPTHS = frozenset({"omitted", "0", "infinity", "INFINITY"})
+_CALDAV_ALLOWED_DEPTHS = frozenset({"omitted", "0", "1", "infinity", "INFINITY"})
+_DEPTH_ZERO_ALLOWED = frozenset({"omitted", "0"})
 
 
 def _check_full_infinity_207(
@@ -90,25 +82,10 @@ def _check_propfind_omitted_depth(
     return _check_propfind_infinity_outcome(op, resp, policy.propfind_infinity_mode)
 
 
-def _check_leaf_ignores_propfind_depth(
-    op: dict[str, Any], resp: dict[str, Any]
-) -> list[str]:
-    status = resp.get("status")
-    expected_href = op.get("expected_href")
-    if status != 207:
-        return [
-            f"RFC 4918 §10.2: PROPFIND on leaf resource must ignore Depth and return 207, got {status!r}"
-        ]
-    got = list(resp.get("hrefs") or [])
-    if got != [expected_href]:
-        return [f"RFC 4918 §10.2: leaf PROPFIND hrefs {got!r} != [{expected_href!r}]"]
-    return []
-
-
 def check_propfind_depth_infinity_and_omitted(
     example: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
-    """I-PROPFIND-004: RFC 4918 §9.1/§9.1.1/§10.2 PROPFIND Depth: infinity, omitted, and leaf."""
+    """I-PROPFIND-004: RFC 4918 §9.1/§9.1.1 PROPFIND Depth: infinity and omitted Depth."""
     op = example.operation or {}
     resp = example.response or {}
     kind = str(op.get("kind", ""))
@@ -116,22 +93,27 @@ def check_propfind_depth_infinity_and_omitted(
         return _check_propfind_infinity_outcome(op, resp, policy.propfind_infinity_mode)
     if kind == "collection_omitted":
         return _check_propfind_omitted_depth(op, resp, policy)
-    if kind == "leaf_ignores_depth":
-        return _check_leaf_ignores_propfind_depth(op, resp)
     raise ValueError(
         f"Unknown propfind_depth_infinity_and_omitted operation kind: {kind!r}"
     )
 
 
-def _check_leaf_ignore(
-    op: dict[str, Any], resp: dict[str, Any], label: str
+def check_leaf_depth_ignore(
+    example: InvariantExample, _policy: PolicyConfig
 ) -> list[str]:
+    """I-DEPTH-001: RFC 4918 §10.2 non-collection leaf resources ignore Depth."""
+    op = example.operation or {}
+    resp = example.response or {}
+    if op.get("kind") != "leaf_ignore":
+        raise ValueError(
+            f"Unknown leaf_depth_ignore operation kind: {op.get('kind')!r}"
+        )
+    label = f"{op.get('method', '?')} leaf Depth={op.get('depth', '?')}"
     violations: list[str] = []
     baseline_status = op.get("baseline_status")
-    status = resp.get("status")
-    if status != baseline_status:
+    if resp.get("status") != baseline_status:
         violations.append(
-            f"RFC 4918 §10.2 ({label}): status {status!r} != omitted-Depth baseline {baseline_status!r}"
+            f"RFC 4918 §10.2 ({label}): status {resp.get('status')!r} != omitted-Depth baseline {baseline_status!r}"
         )
     if "baseline_hrefs" in op:
         got = sorted(resp.get("hrefs") or [])
@@ -143,70 +125,131 @@ def _check_leaf_ignore(
     return violations
 
 
-def _check_allowed_depths(
-    method: str, target_kind: str, depth: str, status: object, label: str
+def _check_allowed_set(
+    depth: str, status: object, allowed: frozenset[str], label: str
 ) -> list[str]:
-    # RFC 6578 §3.2 requires a collection Request-URI, so leaf targets return 405 before Depth parsing.
-    if method == "REPORT:sync-collection" and target_kind == "leaf":
-        return []
-    allowed = _METHOD_ALLOWED_DEPTHS.get(method)
-    if allowed is not None:
-        if depth not in allowed and status != 400:
-            return [
-                f"Depth rule ({label}): disallowed Depth {depth!r} must return 400, got {status!r}"
-            ]
-        if depth in allowed and status == 400:
-            return [
-                f"Depth rule ({label}): allowed Depth {depth!r} must not return 400"
-            ]
-    if method in _DEPTH_IGNORED_METHODS and status == 400:
-        return [f"Depth rule ({label}): method must ignore Depth {depth!r}, got 400"]
+    if depth not in allowed and status != 400:
+        return [f"{label}: disallowed Depth {depth!r} must return 400, got {status!r}"]
+    if depth in allowed and status == 400:
+        return [f"{label}: allowed Depth {depth!r} must not return 400"]
     return []
 
 
-def _check_method_depth_rule(
+def _check_expected_extras(
     op: dict[str, Any], resp: dict[str, Any], label: str
 ) -> list[str]:
-    status = resp.get("status")
-    violations = _check_allowed_depths(
-        str(op.get("method", "")),
-        str(op.get("target_kind", "")),
-        str(op.get("depth", "")),
-        status,
-        label,
-    )
-    if "expected_status" in op and status != op["expected_status"]:
+    violations: list[str] = []
+    if "expected_status" in op and resp.get("status") != op["expected_status"]:
         violations.append(
-            f"Depth rule ({label}): expected status {op['expected_status']!r}, got {status!r}"
+            f"{label}: expected status {op['expected_status']!r}, got {resp.get('status')!r}"
         )
     if "error_tag" in op:
         violations.extend(check_dav_error_body(resp.get("body"), op["error_tag"]))
     if "expected_hrefs" in op:
-        got_sorted = sorted(resp.get("hrefs") or [])
-        exp_sorted = sorted(op["expected_hrefs"])
-        if got_sorted != exp_sorted:
-            violations.append(
-                f"Depth rule ({label}): hrefs {got_sorted!r} != expected {exp_sorted!r}"
-            )
+        got = sorted(resp.get("hrefs") or [])
+        exp = sorted(op["expected_hrefs"])
+        if got != exp:
+            violations.append(f"{label}: hrefs {got!r} != expected {exp!r}")
     return violations
 
 
-def check_cross_method_depth(
+def check_webdav_method_depth(
     example: InvariantExample, _policy: PolicyConfig
 ) -> list[str]:
-    """I-DEPTH-001: RFC 4918 §10.2 leaf-ignore and method-specific Depth rules."""
+    """I-DEPTH-002: RFC 4918 §9.6.1/§9.8.3/§9.9.2/§9.10.2/§9.10.3 WebDAV method & lock Depth."""
     op = example.operation or {}
     resp = example.response or {}
     kind = str(op.get("kind", ""))
-    label = f"{op.get('method', '?')} {op.get('target_kind', '?')} Depth={op.get('depth', '?')}"
-    if kind == "leaf_ignore":
-        return _check_leaf_ignore(op, resp, label)
-    if kind == "method_depth":
-        return _check_method_depth_rule(op, resp, label)
-    raise ValueError(f"Unknown cross_method_depth operation kind: {kind!r}")
+    method = str(op.get("method", ""))
+    depth = str(op.get("depth", ""))
+    status = resp.get("status")
+    label = f"{method} {op.get('target_kind', '?')} Depth={depth}"
+    if kind == "collection_method_depth":
+        allowed = _WEBDAV_COLLECTION_ALLOWED_DEPTHS.get(method)
+        violations = (
+            _check_allowed_set(depth, status, allowed, f"RFC 4918 ({label})")
+            if allowed is not None
+            else []
+        )
+        violations.extend(_check_expected_extras(op, resp, f"RFC 4918 ({label})"))
+        return violations
+    if kind == "lock_depth":
+        if method == "LOCK-refresh":
+            violations = (
+                [f"RFC 4918 §9.10.2 ({label}): LOCK refresh must ignore Depth, got 400"]
+                if status == 400
+                else []
+            )
+        else:
+            violations = _check_allowed_set(
+                depth,
+                status,
+                _LOCK_CREATE_ALLOWED_DEPTHS,
+                f"RFC 4918 §9.10.3 ({label})",
+            )
+        violations.extend(_check_expected_extras(op, resp, f"RFC 4918 ({label})"))
+        return violations
+    raise ValueError(f"Unknown webdav_method_depth operation kind: {kind!r}")
+
+
+def check_caldav_report_depth(
+    example: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-DEPTH-003: RFC 4791 §7.8–§7.10 CalDAV REPORT Depth rules."""
+    op = example.operation or {}
+    resp = example.response or {}
+    kind = str(op.get("kind", ""))
+    depth = str(op.get("depth", ""))
+    status = resp.get("status")
+    label = f"{op.get('method', '?')} {op.get('target_kind', '?')} Depth={depth}"
+    if kind == "caldav_depth_default_zero":
+        violations = _check_allowed_set(
+            depth, status, _CALDAV_ALLOWED_DEPTHS, f"RFC 4791 ({label})"
+        )
+        violations.extend(_check_expected_extras(op, resp, f"RFC 4791 ({label})"))
+        return violations
+    if kind == "caldav_multiget_ignore_depth":
+        violations = (
+            [f"RFC 4791 §7.9 ({label}): calendar-multiget must ignore Depth, got 400"]
+            if status == 400
+            else []
+        )
+        violations.extend(_check_expected_extras(op, resp, f"RFC 4791 §7.9 ({label})"))
+        return violations
+    raise ValueError(f"Unknown caldav_report_depth operation kind: {kind!r}")
+
+
+def check_depth_zero_only_report(
+    example: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-DEPTH-004: RFC 3744 §9.2–§9.5 and RFC 6578 §3.2 Depth: 0-only REPORTs."""
+    op = example.operation or {}
+    resp = example.response or {}
+    if op.get("kind") != "depth_zero_only_report":
+        raise ValueError(
+            f"Unknown depth_zero_only_report operation kind: {op.get('kind')!r}"
+        )
+    method = str(op.get("method", ""))
+    target_kind = str(op.get("target_kind", ""))
+    depth = str(op.get("depth", ""))
+    status = resp.get("status")
+    label = f"{method} {target_kind} Depth={depth}"
+    # RFC 6578 §3.2 requires a collection Request-URI, so leaf targets return 405 before Depth parsing.
+    violations = (
+        []
+        if method == "REPORT:sync-collection" and target_kind == "leaf"
+        else _check_allowed_set(
+            depth, status, _DEPTH_ZERO_ALLOWED, f"Depth:0 ({label})"
+        )
+    )
+    violations.extend(_check_expected_extras(op, resp, f"Depth:0 ({label})"))
+    return violations
 
 
 DEPTH_PREDICATES: dict[str, InvariantPredicate] = {
     "propfind_depth_infinity_and_omitted": check_propfind_depth_infinity_and_omitted,
-    "cross_method_depth": check_cross_method_depth,
+    "leaf_depth_ignore": check_leaf_depth_ignore,
+    "webdav_method_depth": check_webdav_method_depth,
+    "caldav_report_depth": check_caldav_report_depth,
+    "depth_zero_only_report": check_depth_zero_only_report,
 }

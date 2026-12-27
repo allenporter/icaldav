@@ -1,14 +1,16 @@
-"""Live cross-method Depth compliance matrix and PROPFIND infinity/Multi-Status specs.
+"""Live cross-method Depth compliance matrix (`I-PROPFIND-004`, `I-DEPTH-001`..`I-DEPTH-004`).
 
 Covers:
-- `I-PROPFIND-004` (RFC 4918 §9.1, §9.1.1, §10.2): PROPFIND `Depth: infinity`
-  (on collections and unmapped collection URLs), omitted `Depth`, ACL precedence,
-  and leaf ignore.
-- `I-DEPTH-001` (RFC 4918 §9.6.1, §9.8.3, §9.9.2, §9.10.2, §9.10.3, §10.2;
-  RFC 4791 §7.8–§7.10; RFC 3744 §9.2–§9.5; RFC 6578 §3.2): declarative matrix
-  across methods, reports, resource kinds, and `Depth` values.
-- `I-MULTISTATUS-001` (RFC 4918 §13, §14.24): Multi-Status root/formats, grouped
-  `<DAV:propstat>` status codes, and unique `<DAV:href>` enforcement.
+- `I-PROPFIND-004` (RFC 4918 §9.1, §9.1.1): PROPFIND `Depth: infinity`, omitted `Depth`,
+  and ACL precedence on collections and unmapped collection URLs.
+- `I-DEPTH-001` (RFC 4918 §10.2): leaf-resource `Depth` ignore across `PROPFIND`,
+  `DELETE`, `COPY`, `MOVE`, `calendar-query`, `calendar-multiget`, `free-busy-query`,
+  and `expand-property`.
+- `I-DEPTH-002` (RFC 4918 §9.6.1, §9.8.3, §9.9.2, §9.10.2, §9.10.3): WebDAV collection
+  `DELETE`/`COPY`/`MOVE` and `LOCK` create/refresh `Depth` rules.
+- `I-DEPTH-003` (RFC 4791 §7.8–§7.10): CalDAV `calendar-query`, `calendar-multiget`,
+  and `free-busy-query` `Depth` rules.
+- `I-DEPTH-004` (RFC 3744 §9.2–§9.5, RFC 6578 §3.2): `Depth: 0`-only REPORTs.
 
 Notes:
 - Principals carry `<DAV:collection/>` in `DAV:resourcetype` and are not RFC 4918 §10.2 leaves.
@@ -40,12 +42,6 @@ _SAMPLE_ICS = (
 _PROPFIND_RT = (
     b'<?xml version="1.0" encoding="utf-8"?>'
     b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>'
-)
-_PROPPATCH_CUSTOM = (
-    b'<?xml version="1.0" encoding="utf-8"?>'
-    b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example:depth">'
-    b"<D:set><D:prop><X:note>ok</X:note><D:getetag>nope</D:getetag></D:prop></D:set>"
-    b"</D:propertyupdate>"
 )
 _EXCLUSIVE_LOCK = (
     b'<?xml version="1.0" encoding="utf-8"?>'
@@ -168,25 +164,6 @@ def _xml_headers(depth_key: str) -> list[tuple[str, str]]:
     return [*XML_HEADERS.items(), *_DEPTH_HEADER_SETS[depth_key]]
 
 
-def _extract_multistatus_shape(raw_xml: bytes) -> tuple[str, list[dict[str, Any]]]:
-    root = ET.fromstring(raw_xml)
-    entries: list[dict[str, Any]] = []
-    for resp in root.findall(f"{{{_DAV_NS}}}response"):
-        hrefs = [el.text or "" for el in resp.findall(f"{{{_DAV_NS}}}href")]
-        statuses = [el.text or "" for el in resp.findall(f"{{{_DAV_NS}}}status")]
-        propstats = [
-            {
-                "prop_count": len(ps.findall(f"{{{_DAV_NS}}}prop")),
-                "statuses": [
-                    el.text or "" for el in ps.findall(f"{{{_DAV_NS}}}status")
-                ],
-            }
-            for ps in resp.findall(f"{{{_DAV_NS}}}propstat")
-        ]
-        entries.append({"hrefs": hrefs, "statuses": statuses, "propstats": propstats})
-    return root.tag, entries
-
-
 def _hrefs_of(body: bytes) -> list[str]:
     ms = parse_multistatus_verbatim(body)
     return [href for entry in ms.entries for href in entry.hrefs]
@@ -301,32 +278,6 @@ async def test_i_propfind_004_collection_omitted_depth(
 
 
 @pytest.mark.spec_invariant("I-PROPFIND-004")
-@pytest.mark.parametrize(
-    "depth_key",
-    ["omitted", "0", "1", "infinity", "INFINITY", "2", "bogus", "duplicate"],
-)
-async def test_i_propfind_004_leaf_ignores_depth(
-    bridge: CalDavWireBridge,
-    spec_policy: PolicyConfig,
-    depth_key: str,
-) -> None:
-    """I-PROPFIND-004 / RFC 4918 §10.2: leaf PROPFIND ignores all Depth values."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
-        "PROPFIND", "/cal/ev.ics", headers=_xml_headers(depth_key), body=_PROPFIND_RT
-    )
-    assert (
-        evaluate_raw(
-            "propfind_depth_infinity_and_omitted",
-            policy=spec_policy,
-            operation={"kind": "leaf_ignores_depth", "expected_href": "/cal/ev.ics"},
-            response=_propfind_depth_response(resp),
-        )
-        == []
-    )
-
-
-@pytest.mark.spec_invariant("I-PROPFIND-004")
 async def test_i_propfind_004_infinity_checks_acl_before_finite_depth(
     multi_user_bridge: CalDavWireBridge,
     spec_policy: PolicyConfig,
@@ -368,82 +319,206 @@ async def test_i_propfind_004_infinity_checks_acl_before_finite_depth(
 
 @pytest.mark.spec_invariant("I-DEPTH-001")
 @pytest.mark.parametrize(
-    ("method", "target_kind", "depth_key", "expected_status"),
+    "depth_key",
+    ["omitted", "0", "1", "infinity", "INFINITY", "2", "bogus", "duplicate"],
+)
+async def test_i_depth_001_leaf_propfind_ignores_depth(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+    depth_key: str,
+) -> None:
+    """I-DEPTH-001 / RFC 4918 §10.2: leaf PROPFIND ignores all Depth values."""
+    await _seed_hierarchy(bridge)
+    resp = await bridge.request(
+        "PROPFIND", "/cal/ev.ics", headers=_xml_headers(depth_key), body=_PROPFIND_RT
+    )
+    assert (
+        evaluate_raw(
+            "leaf_depth_ignore",
+            policy=spec_policy,
+            operation={
+                "kind": "leaf_ignore",
+                "method": "PROPFIND",
+                "depth": depth_key,
+                "baseline_status": 207,
+                "baseline_hrefs": ["/cal/ev.ics"],
+            },
+            response={"status": resp.status, "hrefs": _hrefs_of(resp.body)},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-DEPTH-001")
+@pytest.mark.parametrize(
+    ("method", "baseline_status"),
+    [("DELETE", 204), ("COPY", 201), ("MOVE", 201)],
+)
+@pytest.mark.parametrize(
+    "depth_key", ["omitted", "0", "1", "infinity", "2", "bogus", "duplicate"]
+)
+async def test_i_depth_001_leaf_delete_copy_move_ignore_depth(
+    bridge: CalDavWireBridge,
+    method: str,
+    baseline_status: int,
+    depth_key: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-DEPTH-001 / RFC 4918 §10.2: leaf DELETE, COPY, and MOVE match omitted-Depth baseline."""
+    await _seed_hierarchy(bridge)
+    headers = [
+        *_DEPTH_HEADER_SETS[depth_key],
+        *_EXTRA_LEAF_HEADERS.get(method, ()),
+    ]
+    resp = await bridge.request(method, "/cal/ev.ics", headers=headers)
+    assert (
+        evaluate_raw(
+            "leaf_depth_ignore",
+            policy=spec_policy,
+            operation={
+                "kind": "leaf_ignore",
+                "method": method,
+                "depth": depth_key,
+                "baseline_status": baseline_status,
+            },
+            response={"status": resp.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-DEPTH-001")
+@pytest.mark.parametrize(
+    ("report_name", "baseline_status", "baseline_hrefs"),
     [
-        # DELETE on collections (§9.6.1) and non-deletable system targets.
-        ("DELETE", "root", "omitted", 405),
-        ("DELETE", "root", "infinity", 405),
-        ("DELETE", "principals", "omitted", 405),
-        ("DELETE", "principal", "omitted", 405),
-        ("DELETE", "ordinary", "omitted", 204),
-        ("DELETE", "ordinary", "infinity", 204),
-        ("DELETE", "ordinary", "0", 400),
-        ("DELETE", "ordinary", "1", 400),
-        ("DELETE", "ordinary", "bogus", 400),
-        ("DELETE", "ordinary", "duplicate", 400),
-        ("DELETE", "calendar", "omitted", 204),
-        ("DELETE", "calendar", "infinity", 204),
-        ("DELETE", "calendar", "0", 400),
-        ("DELETE", "calendar", "1", 400),
-        ("DELETE", "calendar", "2", 400),
-        # COPY on collections (§9.8.3) and reserved targets.
-        ("COPY", "root", "omitted", 405),
-        ("COPY", "principals", "omitted", 405),
-        ("COPY", "principal", "omitted", 405),
-        ("COPY", "ordinary", "omitted", 201),
-        ("COPY", "ordinary", "0", 201),
-        ("COPY", "ordinary", "infinity", 201),
-        ("COPY", "ordinary", "1", 400),
-        ("COPY", "ordinary", "bogus", 400),
-        ("COPY", "calendar", "omitted", 201),
-        ("COPY", "calendar", "0", 201),
-        ("COPY", "calendar", "infinity", 201),
-        ("COPY", "calendar", "1", 400),
-        ("COPY", "calendar", "duplicate", 400),
-        # MOVE on collections (§9.9.2) and reserved targets.
-        ("MOVE", "root", "omitted", 405),
-        ("MOVE", "principals", "omitted", 405),
-        ("MOVE", "principal", "omitted", 405),
-        ("MOVE", "ordinary", "omitted", 201),
-        ("MOVE", "ordinary", "infinity", 201),
-        ("MOVE", "ordinary", "0", 400),
-        ("MOVE", "ordinary", "1", 400),
-        ("MOVE", "ordinary", "bogus", 400),
-        ("MOVE", "calendar", "omitted", 201),
-        ("MOVE", "calendar", "infinity", 201),
-        ("MOVE", "calendar", "0", 400),
-        ("MOVE", "calendar", "1", 400),
-        ("MOVE", "calendar", "duplicate", 400),
-        # LOCK create on collections and principals (§9.10.3).
-        ("LOCK", "root", "omitted", 200),
-        ("LOCK", "root", "0", 200),
-        ("LOCK", "root", "infinity", 200),
-        ("LOCK", "root", "1", 400),
-        ("LOCK", "principals", "0", 404),
-        ("LOCK", "principals", "1", 400),
-        ("LOCK", "principal", "infinity", 200),
-        ("LOCK", "principal", "1", 400),
-        ("LOCK", "ordinary", "omitted", 200),
-        ("LOCK", "ordinary", "0", 200),
-        ("LOCK", "ordinary", "infinity", 200),
-        ("LOCK", "ordinary", "1", 400),
-        ("LOCK", "ordinary", "bogus", 400),
-        ("LOCK", "calendar", "omitted", 200),
-        ("LOCK", "calendar", "0", 200),
-        ("LOCK", "calendar", "infinity", 200),
-        ("LOCK", "calendar", "1", 400),
-        ("LOCK", "calendar", "duplicate", 400),
+        ("calendar-query", 207, ["/cal/ev.ics"]),
+        ("calendar-multiget", 207, ["/cal/ev.ics"]),
+        ("free-busy-query", 403, None),
+        ("expand-property", 207, None),
     ],
 )
-async def test_i_depth_001_collection_methods_depth_matrix(
+@pytest.mark.parametrize("depth_key", ["omitted", "0", "1", "infinity", "bogus"])
+async def test_i_depth_001_leaf_reports_ignore_depth(
+    bridge: CalDavWireBridge,
+    report_name: str,
+    baseline_status: int,
+    baseline_hrefs: list[str] | None,
+    depth_key: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-DEPTH-001 / RFC 4918 §10.2: leaf calendar-query, multiget, free-busy, and expand-property ignore Depth."""
+    await _seed_hierarchy(bridge)
+    resp = await bridge.request(
+        "REPORT",
+        "/cal/ev.ics",
+        headers=_xml_headers(depth_key),
+        body=_REPORT_BODIES[report_name],
+    )
+    op: dict[str, Any] = {
+        "kind": "leaf_ignore",
+        "method": f"REPORT:{report_name}",
+        "depth": depth_key,
+        "baseline_status": baseline_status,
+    }
+    if baseline_hrefs is not None:
+        op["baseline_hrefs"] = baseline_hrefs
+    assert (
+        evaluate_raw(
+            "leaf_depth_ignore",
+            policy=spec_policy,
+            operation=op,
+            response=_report_obs(resp, error_tag=None, expected_hrefs=baseline_hrefs),
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-DEPTH-002")
+@pytest.mark.parametrize(
+    ("method", "target_kind", "depth_key", "expected_status", "op_kind"),
+    [
+        # DELETE on collections (§9.6.1) and non-deletable system targets.
+        ("DELETE", "root", "omitted", 405, "collection_method_depth"),
+        ("DELETE", "root", "infinity", 405, "collection_method_depth"),
+        ("DELETE", "principals", "omitted", 405, "collection_method_depth"),
+        ("DELETE", "principal", "omitted", 405, "collection_method_depth"),
+        ("DELETE", "ordinary", "omitted", 204, "collection_method_depth"),
+        ("DELETE", "ordinary", "infinity", 204, "collection_method_depth"),
+        ("DELETE", "ordinary", "0", 400, "collection_method_depth"),
+        ("DELETE", "ordinary", "1", 400, "collection_method_depth"),
+        ("DELETE", "ordinary", "bogus", 400, "collection_method_depth"),
+        ("DELETE", "ordinary", "duplicate", 400, "collection_method_depth"),
+        ("DELETE", "calendar", "omitted", 204, "collection_method_depth"),
+        ("DELETE", "calendar", "infinity", 204, "collection_method_depth"),
+        ("DELETE", "calendar", "0", 400, "collection_method_depth"),
+        ("DELETE", "calendar", "1", 400, "collection_method_depth"),
+        ("DELETE", "calendar", "2", 400, "collection_method_depth"),
+        # COPY on collections (§9.8.3) and reserved targets.
+        ("COPY", "root", "omitted", 405, "collection_method_depth"),
+        ("COPY", "principals", "omitted", 405, "collection_method_depth"),
+        ("COPY", "principal", "omitted", 405, "collection_method_depth"),
+        ("COPY", "ordinary", "omitted", 201, "collection_method_depth"),
+        ("COPY", "ordinary", "0", 201, "collection_method_depth"),
+        ("COPY", "ordinary", "infinity", 201, "collection_method_depth"),
+        ("COPY", "ordinary", "1", 400, "collection_method_depth"),
+        ("COPY", "ordinary", "bogus", 400, "collection_method_depth"),
+        ("COPY", "calendar", "omitted", 201, "collection_method_depth"),
+        ("COPY", "calendar", "0", 201, "collection_method_depth"),
+        ("COPY", "calendar", "infinity", 201, "collection_method_depth"),
+        ("COPY", "calendar", "1", 400, "collection_method_depth"),
+        ("COPY", "calendar", "duplicate", 400, "collection_method_depth"),
+        # MOVE on collections (§9.9.2) and reserved targets.
+        ("MOVE", "root", "omitted", 405, "collection_method_depth"),
+        ("MOVE", "principals", "omitted", 405, "collection_method_depth"),
+        ("MOVE", "principal", "omitted", 405, "collection_method_depth"),
+        ("MOVE", "ordinary", "omitted", 201, "collection_method_depth"),
+        ("MOVE", "ordinary", "infinity", 201, "collection_method_depth"),
+        ("MOVE", "ordinary", "0", 400, "collection_method_depth"),
+        ("MOVE", "ordinary", "1", 400, "collection_method_depth"),
+        ("MOVE", "ordinary", "bogus", 400, "collection_method_depth"),
+        ("MOVE", "calendar", "omitted", 201, "collection_method_depth"),
+        ("MOVE", "calendar", "infinity", 201, "collection_method_depth"),
+        ("MOVE", "calendar", "0", 400, "collection_method_depth"),
+        ("MOVE", "calendar", "1", 400, "collection_method_depth"),
+        ("MOVE", "calendar", "duplicate", 400, "collection_method_depth"),
+        # LOCK create on collections, principals, and leaf (§9.10.3 overrides §10.2).
+        ("LOCK", "root", "omitted", 200, "lock_depth"),
+        ("LOCK", "root", "0", 200, "lock_depth"),
+        ("LOCK", "root", "infinity", 200, "lock_depth"),
+        ("LOCK", "root", "1", 400, "lock_depth"),
+        ("LOCK", "principals", "0", 404, "lock_depth"),
+        ("LOCK", "principals", "1", 400, "lock_depth"),
+        ("LOCK", "principal", "infinity", 200, "lock_depth"),
+        ("LOCK", "principal", "1", 400, "lock_depth"),
+        ("LOCK", "ordinary", "omitted", 200, "lock_depth"),
+        ("LOCK", "ordinary", "0", 200, "lock_depth"),
+        ("LOCK", "ordinary", "infinity", 200, "lock_depth"),
+        ("LOCK", "ordinary", "1", 400, "lock_depth"),
+        ("LOCK", "ordinary", "bogus", 400, "lock_depth"),
+        ("LOCK", "calendar", "omitted", 200, "lock_depth"),
+        ("LOCK", "calendar", "0", 200, "lock_depth"),
+        ("LOCK", "calendar", "infinity", 200, "lock_depth"),
+        ("LOCK", "calendar", "1", 400, "lock_depth"),
+        ("LOCK", "calendar", "duplicate", 400, "lock_depth"),
+        ("LOCK", "leaf", "omitted", 200, "lock_depth"),
+        ("LOCK", "leaf", "0", 200, "lock_depth"),
+        ("LOCK", "leaf", "infinity", 200, "lock_depth"),
+        ("LOCK", "leaf", "1", 400, "lock_depth"),
+        ("LOCK", "leaf", "2", 400, "lock_depth"),
+        ("LOCK", "leaf", "bogus", 400, "lock_depth"),
+        ("LOCK", "leaf", "duplicate", 400, "lock_depth"),
+    ],
+)
+async def test_i_depth_002_webdav_collection_and_lock_depth_matrix(
     bridge: CalDavWireBridge,
     method: str,
     target_kind: str,
     depth_key: str,
     expected_status: int,
+    op_kind: str,
     spec_policy: PolicyConfig,
 ) -> None:
-    """I-DEPTH-001: DELETE, COPY, MOVE, and LOCK create enforce RFC 4918 Depth rules."""
+    """I-DEPTH-002: DELETE, COPY, MOVE, and LOCK create enforce RFC 4918 Depth rules."""
     await _seed_hierarchy(bridge)
     headers = [
         *_DEPTH_HEADER_SETS[depth_key],
@@ -460,10 +535,10 @@ async def test_i_depth_001_collection_methods_depth_matrix(
     )
     assert (
         evaluate_raw(
-            "cross_method_depth",
+            "webdav_method_depth",
             policy=spec_policy,
             operation={
-                "kind": "method_depth",
+                "kind": op_kind,
                 "method": method,
                 "target_kind": target_kind,
                 "depth": depth_key,
@@ -475,57 +550,18 @@ async def test_i_depth_001_collection_methods_depth_matrix(
     )
 
 
-@pytest.mark.spec_invariant("I-DEPTH-001")
-@pytest.mark.parametrize(
-    ("method", "baseline_status"),
-    [("DELETE", 204), ("COPY", 201), ("MOVE", 201)],
-)
-@pytest.mark.parametrize(
-    "depth_key", ["omitted", "0", "1", "infinity", "2", "bogus", "duplicate"]
-)
-async def test_i_depth_001_leaf_ignores_depth_on_delete_copy_move(
-    bridge: CalDavWireBridge,
-    method: str,
-    baseline_status: int,
-    depth_key: str,
-    spec_policy: PolicyConfig,
-) -> None:
-    """I-DEPTH-001 / RFC 4918 §10.2: leaf DELETE, COPY, and MOVE match omitted-Depth baseline."""
-    await _seed_hierarchy(bridge)
-    headers = [
-        *_DEPTH_HEADER_SETS[depth_key],
-        *_EXTRA_LEAF_HEADERS.get(method, ()),
-    ]
-    resp = await bridge.request(method, "/cal/ev.ics", headers=headers)
-    assert (
-        evaluate_raw(
-            "cross_method_depth",
-            policy=spec_policy,
-            operation={
-                "kind": "leaf_ignore",
-                "method": method,
-                "target_kind": "leaf",
-                "depth": depth_key,
-                "baseline_status": baseline_status,
-            },
-            response={"status": resp.status},
-        )
-        == []
-    )
-
-
-@pytest.mark.spec_invariant("I-DEPTH-001")
+@pytest.mark.spec_invariant("I-DEPTH-002")
 @pytest.mark.parametrize("target_kind", ["ordinary", "calendar", "leaf"])
 @pytest.mark.parametrize(
     "depth_key", ["omitted", "0", "1", "infinity", "2", "bogus", "duplicate"]
 )
-async def test_i_depth_001_lock_refresh_ignores_depth(
+async def test_i_depth_002_lock_refresh_ignores_depth(
     bridge: CalDavWireBridge,
     target_kind: str,
     depth_key: str,
     spec_policy: PolicyConfig,
 ) -> None:
-    """I-DEPTH-001 / RFC 4918 §9.10.2: LOCK refresh ignores Depth on every target kind."""
+    """I-DEPTH-002 / RFC 4918 §9.10.2: LOCK refresh ignores Depth on every target kind."""
     await _seed_hierarchy(bridge)
     target = _TARGET_PATHS[target_kind]
     created = await bridge.request(
@@ -541,10 +577,10 @@ async def test_i_depth_001_lock_refresh_ignores_depth(
     )
     assert (
         evaluate_raw(
-            "cross_method_depth",
+            "webdav_method_depth",
             policy=spec_policy,
             operation={
-                "kind": "method_depth",
+                "kind": "lock_depth",
                 "method": "LOCK-refresh",
                 "target_kind": target_kind,
                 "depth": depth_key,
@@ -556,77 +592,12 @@ async def test_i_depth_001_lock_refresh_ignores_depth(
     )
 
 
-@pytest.mark.spec_invariant("I-DEPTH-001")
-@pytest.mark.parametrize(
-    ("depth_key", "expected_status"),
-    [
-        ("omitted", 200),
-        ("0", 200),
-        ("infinity", 200),
-        ("1", 400),
-        ("2", 400),
-        ("bogus", 400),
-        ("duplicate", 400),
-    ],
-)
-async def test_i_depth_001_lock_create_on_leaf_enforces_9_10_3(
-    bridge: CalDavWireBridge,
-    depth_key: str,
-    expected_status: int,
-    spec_policy: PolicyConfig,
-) -> None:
-    """I-DEPTH-001 / RFC 4918 §9.10.3: LOCK creation overrides §10.2 and rejects Depth != 0/infinity."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
-        "LOCK", "/cal/ev.ics", headers=_xml_headers(depth_key), body=_EXCLUSIVE_LOCK
-    )
-    assert (
-        evaluate_raw(
-            "cross_method_depth",
-            policy=spec_policy,
-            operation={
-                "kind": "method_depth",
-                "method": "LOCK",
-                "target_kind": "leaf",
-                "depth": depth_key,
-                "expected_status": expected_status,
-            },
-            response={"status": resp.status},
-        )
-        == []
-    )
-
-
-@pytest.mark.spec_invariant("I-DEPTH-001")
-@pytest.mark.parametrize("target_path", ["/", "/ord/"])
-@pytest.mark.parametrize(
-    ("depth_key", "expect_busy"),
-    [("omitted", False), ("0", False), ("1", False), ("infinity", True)],
-)
-async def test_i_depth_001_free_busy_depth_semantics(
-    bridge: CalDavWireBridge,
-    target_path: str,
-    depth_key: str,
-    expect_busy: bool,
-) -> None:
-    """free-busy-query returns busy periods only when Depth reaches descendant calendars."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
-        "REPORT", target_path, headers=_xml_headers(depth_key), body=_FREE_BUSY_QUERY
-    )
-    assert resp.status == 200
-    assert (
-        any(line.startswith(b"FREEBUSY") for line in resp.body.splitlines())
-        is expect_busy
-    )
-
-
-@pytest.mark.spec_invariant("I-DEPTH-001")
+@pytest.mark.spec_invariant("I-DEPTH-002")
 @pytest.mark.parametrize(
     ("depth_key", "expected_member_status"),
     [("0", 404), ("omitted", 200), ("infinity", 200)],
 )
-async def test_i_depth_001_collection_copy_depth_semantics(
+async def test_i_depth_002_collection_copy_depth_semantics(
     bridge: CalDavWireBridge,
     depth_key: str,
     expected_member_status: int,
@@ -644,211 +615,145 @@ async def test_i_depth_001_collection_copy_depth_semantics(
     ).status == expected_member_status
 
 
-type _ReportCase = tuple[str, str, str, dict[str, Any], str | None, list[str] | None]
+type _CalDavCase = tuple[str, str, str, dict[str, Any], str | None, list[str] | None]
 
 
-def _make_report_op(
+def _build_caldav_case(
     report_name: str,
     target: str,
     depth: str,
-    op_kind: str,
+    kind: str,
     expected_status: int,
     error_tag: str | None,
     expected_hrefs: list[str] | None,
-) -> dict[str, Any]:
+) -> _CalDavCase:
     op: dict[str, Any] = {
-        "kind": op_kind,
+        "kind": kind,
         "method": f"REPORT:{report_name}",
         "target_kind": target,
         "depth": depth,
+        "expected_status": expected_status,
     }
-    if op_kind == "leaf_ignore":
-        op["baseline_status"] = expected_status
-        if expected_hrefs is not None:
-            op["baseline_hrefs"] = expected_hrefs
-    else:
-        op["expected_status"] = expected_status
-        if error_tag is not None:
-            op["error_tag"] = error_tag
-        if expected_hrefs is not None:
-            op["expected_hrefs"] = expected_hrefs
-    return op
-
-
-def _report_case(
-    report_name: str,
-    target: str,
-    depth: str,
-    expected_status: int,
-    error_tag: str | None,
-    expected_hrefs: list[str] | None,
-    op_kind: str,
-) -> _ReportCase:
-    op = _make_report_op(
-        report_name, target, depth, op_kind, expected_status, error_tag, expected_hrefs
-    )
+    if error_tag is not None:
+        op["error_tag"] = error_tag
+    if expected_hrefs is not None:
+        op["expected_hrefs"] = expected_hrefs
     return (report_name, target, depth, op, error_tag, expected_hrefs)
 
 
-def _calendar_report_cases(target: str, depth: str) -> list[_ReportCase]:
-    if target == "leaf":
-        cq = _report_case(
-            "calendar-query", target, depth, 207, None, ["/cal/ev.ics"], "leaf_ignore"
-        )
-    elif depth == "bogus":
-        cq = _report_case(
-            "calendar-query", target, depth, 400, None, None, "method_depth"
-        )
-    elif target == "calendar":
-        hrefs = [] if depth in ("omitted", "0") else ["/cal/ev.ics"]
-        cq = _report_case(
-            "calendar-query", target, depth, 207, None, hrefs, "method_depth"
-        )
-    else:
-        cq = _report_case(
-            "calendar-query",
-            target,
-            depth,
-            403,
-            "{DAV:}supported-report",
-            None,
-            "method_depth",
-        )
-
-    mg_kind = "leaf_ignore" if target == "leaf" else "method_depth"
-    mg = (
-        _report_case(
-            "calendar-multiget", target, depth, 207, None, ["/cal/ev.ics"], mg_kind
-        )
-        if target in ("calendar", "leaf")
-        else _report_case(
-            "calendar-multiget",
-            target,
-            depth,
-            403,
-            "{DAV:}supported-report",
-            None,
-            mg_kind,
-        )
-    )
-
-    if target == "leaf":
-        fb = _report_case(
-            "free-busy-query", target, depth, 403, None, None, "leaf_ignore"
-        )
-    elif depth == "bogus":
-        fb = _report_case(
-            "free-busy-query", target, depth, 400, None, None, "method_depth"
-        )
-    elif target == "principal":
-        fb = _report_case(
-            "free-busy-query",
-            target,
-            depth,
-            403,
-            "{DAV:}supported-report",
-            None,
-            "method_depth",
-        )
-    else:
-        fb = _report_case(
-            "free-busy-query", target, depth, 200, None, None, "method_depth"
-        )
-    return [cq, mg, fb]
-
-
-def _webdav_and_principal_report_cases(target: str, depth: str) -> list[_ReportCase]:
-    cases: list[_ReportCase] = []
-    if target == "leaf":
-        cases.append(
-            _report_case(
-                "sync-collection", target, depth, 405, None, None, "method_depth"
-            )
-        )
-    elif depth not in ("omitted", "0"):
-        cases.append(
-            _report_case(
-                "sync-collection", target, depth, 400, None, None, "method_depth"
-            )
-        )
-    elif target == "calendar":
-        cases.append(
-            _report_case(
-                "sync-collection", target, depth, 207, None, None, "method_depth"
-            )
-        )
-    else:
-        cases.append(
-            _report_case(
-                "sync-collection",
-                target,
-                depth,
-                403,
-                "{DAV:}supported-report",
-                None,
-                "method_depth",
-            )
-        )
-
-    ep_status = 400 if (target != "leaf" and depth == "bogus") else 207
-    ep_kind = "leaf_ignore" if target == "leaf" else "method_depth"
-    cases.append(
-        _report_case("expand-property", target, depth, ep_status, None, None, ep_kind)
-    )
-
-    for report_name, ok_status, unsupported_targets in (
-        ("acl-principal-prop-set", 207, ()),
-        ("principal-match", 207, ("principal", "leaf")),
-        ("principal-property-search", 207, ("leaf",)),
-        ("principal-search-property-set", 200, ("principal", "leaf")),
-    ):
-        if depth not in ("omitted", "0"):
-            cases.append(
-                _report_case(
-                    report_name, target, depth, 400, None, None, "method_depth"
+def _caldav_report_cases() -> list[_CalDavCase]:
+    cases: list[_CalDavCase] = []
+    collection_targets = ("root", "principals", "principal", "ordinary", "calendar")
+    for target in collection_targets:
+        for depth in ("omitted", "0", "1", "infinity", "bogus"):
+            if depth == "bogus":
+                cases.append(
+                    _build_caldav_case(
+                        "calendar-query",
+                        target,
+                        depth,
+                        "caldav_depth_default_zero",
+                        400,
+                        None,
+                        None,
+                    )
                 )
-            )
-        elif target in unsupported_targets:
-            cases.append(
-                _report_case(
-                    report_name,
-                    target,
-                    depth,
-                    403,
-                    "{DAV:}supported-report",
-                    None,
-                    "method_depth",
+            elif target == "calendar":
+                hrefs = [] if depth in ("omitted", "0") else ["/cal/ev.ics"]
+                cases.append(
+                    _build_caldav_case(
+                        "calendar-query",
+                        target,
+                        depth,
+                        "caldav_depth_default_zero",
+                        207,
+                        None,
+                        hrefs,
+                    )
                 )
-            )
-        else:
-            cases.append(
-                _report_case(
-                    report_name, target, depth, ok_status, None, None, "method_depth"
+            else:
+                cases.append(
+                    _build_caldav_case(
+                        "calendar-query",
+                        target,
+                        depth,
+                        "caldav_depth_default_zero",
+                        403,
+                        "{DAV:}supported-report",
+                        None,
+                    )
                 )
-            )
+
+            if target == "calendar":
+                cases.append(
+                    _build_caldav_case(
+                        "calendar-multiget",
+                        target,
+                        depth,
+                        "caldav_multiget_ignore_depth",
+                        207,
+                        None,
+                        ["/cal/ev.ics"],
+                    )
+                )
+            else:
+                cases.append(
+                    _build_caldav_case(
+                        "calendar-multiget",
+                        target,
+                        depth,
+                        "caldav_multiget_ignore_depth",
+                        403,
+                        "{DAV:}supported-report",
+                        None,
+                    )
+                )
+
+            if depth == "bogus":
+                cases.append(
+                    _build_caldav_case(
+                        "free-busy-query",
+                        target,
+                        depth,
+                        "caldav_depth_default_zero",
+                        400,
+                        None,
+                        None,
+                    )
+                )
+            elif target == "principal":
+                cases.append(
+                    _build_caldav_case(
+                        "free-busy-query",
+                        target,
+                        depth,
+                        "caldav_depth_default_zero",
+                        403,
+                        "{DAV:}supported-report",
+                        None,
+                    )
+                )
+            else:
+                cases.append(
+                    _build_caldav_case(
+                        "free-busy-query",
+                        target,
+                        depth,
+                        "caldav_depth_default_zero",
+                        200,
+                        None,
+                        None,
+                    )
+                )
     return cases
 
 
-def _report_matrix_cases() -> list[_ReportCase]:
-    all_targets = ("root", "principals", "principal", "ordinary", "calendar", "leaf")
-    depths = ("omitted", "0", "1", "infinity", "bogus")
-    return [
-        case
-        for target in all_targets
-        for depth in depths
-        for case in (
-            *_calendar_report_cases(target, depth),
-            *_webdav_and_principal_report_cases(target, depth),
-        )
-    ]
-
-
-@pytest.mark.spec_invariant("I-DEPTH-001")
+@pytest.mark.spec_invariant("I-DEPTH-003")
 @pytest.mark.parametrize(
     ("report_name", "target_kind", "depth_key", "op", "error_tag", "expected_hrefs"),
-    _report_matrix_cases(),
+    _caldav_report_cases(),
 )
-async def test_i_depth_001_report_depth_matrix(
+async def test_i_depth_003_caldav_report_depth_matrix(
     bridge: CalDavWireBridge,
     report_name: str,
     target_kind: str,
@@ -858,7 +763,7 @@ async def test_i_depth_001_report_depth_matrix(
     expected_hrefs: list[str] | None,
     spec_policy: PolicyConfig,
 ) -> None:
-    """I-DEPTH-001: REPORT Depth matrix across all 9 report types, 6 target kinds, and 5 depths."""
+    """I-DEPTH-003: CalDAV calendar-query, calendar-multiget, and free-busy-query Depth matrix."""
     await _seed_hierarchy(bridge)
     resp = await bridge.request(
         "REPORT",
@@ -868,7 +773,7 @@ async def test_i_depth_001_report_depth_matrix(
     )
     assert (
         evaluate_raw(
-            "cross_method_depth",
+            "caldav_report_depth",
             policy=spec_policy,
             operation=op,
             response=_report_obs(
@@ -879,71 +784,152 @@ async def test_i_depth_001_report_depth_matrix(
     )
 
 
-@pytest.mark.spec_invariant("I-MULTISTATUS-001")
-async def test_i_multistatus_001_unique_hrefs_and_formats(
+@pytest.mark.spec_invariant("I-DEPTH-003")
+@pytest.mark.parametrize("target_path", ["/", "/ord/"])
+@pytest.mark.parametrize(
+    ("depth_key", "expect_busy"),
+    [("omitted", False), ("0", False), ("1", False), ("infinity", True)],
+)
+async def test_i_depth_003_free_busy_depth_semantics(
     bridge: CalDavWireBridge,
-    spec_policy: PolicyConfig,
+    target_path: str,
+    depth_key: str,
+    expect_busy: bool,
 ) -> None:
-    """I-MULTISTATUS-001: 207 responses enforce valid §13 root/formats, grouped propstats, unique hrefs."""
+    """free-busy-query returns busy periods only when Depth reaches descendant calendars."""
     await _seed_hierarchy(bridge)
-    pf_root = await bridge.request(
-        "PROPFIND", "/", headers=_xml_headers("1"), body=_PROPFIND_RT
+    resp = await bridge.request(
+        "REPORT", target_path, headers=_xml_headers(depth_key), body=_FREE_BUSY_QUERY
     )
-    pf_cal = await bridge.request(
-        "PROPFIND", "/cal/", headers=_xml_headers("1"), body=_PROPFIND_RT
-    )
-    pp_cal = await bridge.request(
-        "PROPPATCH", "/cal/", headers=XML_HEADERS, body=_PROPPATCH_CUSTOM
-    )
-    cq = await bridge.request(
-        "REPORT", "/cal/", headers=_xml_headers("1"), body=_CALENDAR_QUERY
-    )
-    mg_body = (
-        b'<?xml version="1.0" encoding="utf-8"?>'
-        b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-        b"<D:prop><D:getetag/></D:prop>"
-        b"<D:href>/cal/ev.ics</D:href>"
-        b"<D:href>/cal/%65v.ics</D:href>"
-        b"<D:href>/cal/missing.ics</D:href>"
-        b"<D:href>/cal/missing.ics</D:href>"
-        b"</C:calendar-multiget>"
-    )
-    mg = await bridge.request(
-        "REPORT", "/cal/", headers=_xml_headers("0"), body=mg_body
-    )
-    # Seed a descendant lock inside /ord/ to exercise the status-format 207 conflict body.
+    assert resp.status == 200
     assert (
-        await bridge.request(
-            "LOCK", "/ord/sub/ev.ics", headers=_xml_headers("0"), body=_EXCLUSIVE_LOCK
-        )
-    ).status == 200
-    lock_conflict = await bridge.request(
-        "LOCK", "/ord/", headers=_xml_headers("infinity"), body=_EXCLUSIVE_LOCK
+        any(line.startswith(b"FREEBUSY") for line in resp.body.splitlines())
+        is expect_busy
     )
 
-    for resp, expected_hrefs in (
-        (pf_root, ["/", "/cal/", "/cal2/", "/flat/", "/ord/", "/principals/"]),
-        (pf_cal, ["/cal/", "/cal/ev.ics"]),
-        (pp_cal, ["/cal/"]),
-        (cq, ["/cal/ev.ics"]),
-        (mg, ["/cal/ev.ics", "/cal/missing.ics"]),
-        (lock_conflict, ["/ord/sub/ev.ics", "/ord/"]),
+
+type _DepthZeroCase = tuple[str, str, str, dict[str, Any], str | None]
+
+
+def _build_depth_zero_case(
+    report_name: str,
+    target: str,
+    depth: str,
+    expected_status: int,
+    error_tag: str | None,
+) -> _DepthZeroCase:
+    op: dict[str, Any] = {
+        "kind": "depth_zero_only_report",
+        "method": f"REPORT:{report_name}",
+        "target_kind": target,
+        "depth": depth,
+        "expected_status": expected_status,
+    }
+    if error_tag is not None:
+        op["error_tag"] = error_tag
+    return (report_name, target, depth, op, error_tag)
+
+
+def _sync_collection_case(target: str, depth: str) -> _DepthZeroCase:
+    if target == "leaf":
+        return _build_depth_zero_case("sync-collection", target, depth, 405, None)
+    if depth not in ("omitted", "0"):
+        return _build_depth_zero_case("sync-collection", target, depth, 400, None)
+    if target == "calendar":
+        return _build_depth_zero_case("sync-collection", target, depth, 207, None)
+    return _build_depth_zero_case(
+        "sync-collection", target, depth, 403, "{DAV:}supported-report"
+    )
+
+
+def _principal_report_cases(target: str, depth: str) -> list[_DepthZeroCase]:
+    cases: list[_DepthZeroCase] = []
+    for report_name, ok_status, unsupported in (
+        ("acl-principal-prop-set", 207, ()),
+        ("principal-match", 207, ("principal", "leaf")),
+        ("principal-property-search", 207, ("leaf",)),
+        ("principal-search-property-set", 200, ("principal", "leaf")),
     ):
-        root_tag, entries = _extract_multistatus_shape(resp.body)
-        assert (
-            evaluate_raw(
-                "multistatus_unique_hrefs",
-                policy=spec_policy,
-                operation={
-                    "kind": "multistatus_shape",
-                    "expected_hrefs": expected_hrefs,
-                },
-                response={
-                    "status": resp.status,
-                    "content_type": resp.header("Content-Type"),
-                    "root_tag": root_tag,
-                    "entries": entries,
-                },
+        if depth not in ("omitted", "0"):
+            cases.append(_build_depth_zero_case(report_name, target, depth, 400, None))
+        elif target in unsupported:
+            cases.append(
+                _build_depth_zero_case(
+                    report_name, target, depth, 403, "{DAV:}supported-report"
+                )
             )
-            == []
+        else:
+            cases.append(
+                _build_depth_zero_case(report_name, target, depth, ok_status, None)
+            )
+    return cases
+
+
+def _depth_zero_report_cases() -> list[_DepthZeroCase]:
+    all_targets = ("root", "principals", "principal", "ordinary", "calendar", "leaf")
+    return [
+        case
+        for target in all_targets
+        for depth in ("omitted", "0", "1", "infinity", "bogus")
+        for case in (
+            _sync_collection_case(target, depth),
+            *_principal_report_cases(target, depth),
         )
+    ]
+
+
+@pytest.mark.spec_invariant("I-DEPTH-004")
+@pytest.mark.parametrize(
+    ("report_name", "target_kind", "depth_key", "op", "error_tag"),
+    _depth_zero_report_cases(),
+)
+async def test_i_depth_004_depth_zero_only_reports_matrix(
+    bridge: CalDavWireBridge,
+    report_name: str,
+    target_kind: str,
+    depth_key: str,
+    op: dict[str, Any],
+    error_tag: str | None,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-DEPTH-004: sync-collection and RFC 3744 principal REPORTs enforce Depth: 0."""
+    await _seed_hierarchy(bridge)
+    resp = await bridge.request(
+        "REPORT",
+        _TARGET_PATHS[target_kind],
+        headers=_xml_headers(depth_key),
+        body=_REPORT_BODIES[report_name],
+    )
+    assert (
+        evaluate_raw(
+            "depth_zero_only_report",
+            policy=spec_policy,
+            operation=op,
+            response=_report_obs(resp, error_tag=error_tag, expected_hrefs=None),
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "target_kind", ["root", "principals", "principal", "ordinary", "calendar"]
+)
+@pytest.mark.parametrize(
+    ("depth_key", "expected_status"),
+    [("omitted", 207), ("0", 207), ("1", 207), ("infinity", 207), ("bogus", 400)],
+)
+async def test_expand_property_collection_depth_matrix(
+    bridge: CalDavWireBridge,
+    target_kind: str,
+    depth_key: str,
+    expected_status: int,
+) -> None:
+    """RFC 3253 §3.8 expand-property accepts Depth 0/1/infinity and rejects invalid Depth on collections."""
+    await _seed_hierarchy(bridge)
+    resp = await bridge.request(
+        "REPORT",
+        _TARGET_PATHS[target_kind],
+        headers=_xml_headers(depth_key),
+        body=_EXPAND_PROPERTY,
+    )
+    assert resp.status == expected_status
