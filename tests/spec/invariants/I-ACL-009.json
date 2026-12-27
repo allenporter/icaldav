@@ -290,6 +290,125 @@
       "response": {
         "status": 207
       }
+    },
+    {
+      "name": "supported-report-set-non-207",
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": true
+      },
+      "response": {
+        "status": 500
+      }
+    },
+    {
+      "name": "supported-report-set-duplicates",
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": true
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}acl-principal-prop-set",
+          "{DAV:}acl-principal-prop-set"
+        ]
+      }
+    },
+    {
+      "name": "prop-set-query-non-207",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"]
+      },
+      "response": {
+        "status": 200,
+        "entries": [{"href": "/principals/alice/"}]
+      }
+    },
+    {
+      "name": "missing-ace-href-principal",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/", "/principals/team/"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [{"href": "/principals/alice/"}]
+      }
+    },
+    {
+      "name": "unexpected-principal-in-response",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/"},
+          {"href": "/principals/charlie/"}
+        ]
+      }
+    },
+    {
+      "name": "prop-set-entry-uses-direct-status",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"],
+        "expected_props_by_href": {"/principals/alice/": {}}
+      },
+      "response": {
+        "status": 207,
+        "entries": [{"href": "/principals/alice/", "direct_statuses": [200]}]
+      }
+    },
+    {
+      "name": "prop-set-wrong-ok-prop-value",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"],
+        "expected_props_by_href": {
+          "/principals/alice/": {"ok_props": {"{DAV:}displayname": "Alice"}}
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "ok_props": {"{DAV:}displayname": "Wrong"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "prop-set-wrong-forbidden-props",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"],
+        "expected_props_by_href": {
+          "/principals/alice/": {"forbidden_props": ["{DAV:}acl"]}
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [{"href": "/principals/alice/"}]
+      }
+    },
+    {
+      "name": "prop-set-wrong-missing-props",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"],
+        "expected_props_by_href": {
+          "/principals/alice/": {"missing_props": ["{urn:example}missing"]}
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [{"href": "/principals/alice/"}]
+      }
     }
   ]
 }

@@ -269,6 +269,42 @@
       "response": {
         "status": 207
       }
+    },
+    {
+      "name": "leaf-wrongly-advertises-principal-match",
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": false
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}principal-match"
+        ]
+      }
+    },
+    {
+      "name": "match-query-non-207",
+      "operation": {
+        "kind": "match_query",
+        "expected_hrefs": [
+          "/principals/alice/"
+        ],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 200,
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [
+              200
+            ],
+            "has_propstats": false
+          }
+        ]
+      }
     }
   ]
 }

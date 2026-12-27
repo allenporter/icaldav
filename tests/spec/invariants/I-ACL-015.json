@@ -145,13 +145,56 @@
         "entries": [
           {
             "href": "/principals/bob/",
-            "direct_statuses": [],
+            "direct_statuses": [
+              403
+            ],
             "ok_props": {
               "{DAV:}displayname": "Bob"
             },
             "forbidden_props": []
           }
         ]
+      }
+    },
+    {
+      "name": "denied-referenced-principal-returns-200-entry",
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/bob/",
+            "direct_statuses": [
+              200
+            ],
+            "ok_props": {},
+            "forbidden_props": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "denied-referenced-principal-returns-200",
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "denied-referenced-principal-omits-entry",
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "entries": []
       }
     }
   ]

@@ -163,6 +163,33 @@
           "{urn:ietf:params:xml:ns:caldav}calendar"
         ]
       }
+    },
+    {
+      "name": "principal-home-set-prop-404",
+      "operation": {"kind": "principal_home_set"},
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "allprop-home-set-non-207",
+      "policy_modes": {"calendar_home_set_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "allprop_home_set"},
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "calendar-resourcetype-prop-404",
+      "operation": {
+        "kind": "calendar_resourcetype",
+        "expect_calendar": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
     }
   ]
 }

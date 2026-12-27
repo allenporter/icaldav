@@ -35,12 +35,12 @@ def _check_supported_report_presence(
     op: dict[str, Any], resp: dict[str, Any], report_tag: str
 ) -> list[str]:
     """Verify `report_tag` presence/absence in `DAV:supported-report-set` without duplicates."""
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
     reports = resp.get("supported_reports")
     if not isinstance(reports, list) or not all(isinstance(r, str) for r in reports):
-        return [*violations, "response.supported_reports must be list[str]"]
+        raise ValueError("response.supported_reports must be list[str]")
     if len(reports) != len(set(reports)):
         violations.append(f"DAV:supported-report-set has duplicates: {reports!r}")
     expected_present = op.get("expected_present", True)
@@ -89,8 +89,7 @@ def _index_multistatus_entries(
     violations: list[str] = []
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("href"), str):
-            violations.append(f"Invalid multistatus entry: {entry!r}")
-            continue
+            raise ValueError(f"Invalid multistatus entry: {entry!r}")
         href = entry["href"]
         if href in by_href:
             violations.append(
@@ -118,12 +117,11 @@ def _check_entry_propstats(
     forbidden_props = entry.get("forbidden_props", [])
     missing_props = entry.get("missing_props", [])
     if not isinstance(ok_props, dict):
-        return [*violations, f"Entry {href!r} ok_props must be dict"]
+        raise ValueError(f"Entry {href!r} ok_props must be dict")
     if not isinstance(forbidden_props, list) or not isinstance(missing_props, list):
-        return [
-            *violations,
-            f"Entry {href!r} forbidden_props and missing_props must be lists",
-        ]
+        raise ValueError(
+            f"Entry {href!r} forbidden_props and missing_props must be lists"
+        )
     if ok_props != expected_ok:
         violations.append(
             f"Entry {href!r} 200 props {ok_props!r} != expected {expected_ok!r}"
@@ -169,7 +167,7 @@ def _check_acl_prop_set_hrefs(
         else set()
     )
     if unexpected := sorted(
-        got_hrefs - expected_hrefs - prop_principals - allowed_extra
+        got_hrefs - expected_hrefs - prop_principals - allowed_extra - excluded
     ):
         violations.append(f"Unexpected principals in response: {unexpected!r}")
     return violations
@@ -207,7 +205,7 @@ def _check_acl_prop_set_denied_principal(
     """Verify denied referenced principal does not leak 200 OK properties."""
     target_href = op.get("principal_href")
     if not isinstance(target_href, str):
-        return ["operation.principal_href must be str"]
+        raise ValueError("operation.principal_href must be str")
     if resp.get("status") == 403:
         return check_dav_error_body(resp.get("body"), _DAV_NEED_PRIVILEGES_TAG)
     if resp.get("status") != 207:
@@ -242,7 +240,7 @@ def _dispatch_report_kind(
 ) -> list[str]:
     handler = handlers.get(kind) if isinstance(kind, str) else None
     if handler is None:
-        return [f"Unknown {inv_id} operation kind: {kind!r}"]
+        raise ValueError(f"Unknown {inv_id} operation kind: {kind!r}")
     return handler()
 
 
@@ -312,7 +310,7 @@ def _check_principal_match_query(op: dict[str, Any], resp: dict[str, Any]) -> li
     if not isinstance(expected_hrefs, list) or not all(
         isinstance(h, str) for h in expected_hrefs
     ):
-        return [*violations, "operation.expected_hrefs must be list[str]"]
+        raise ValueError("operation.expected_hrefs must be list[str]")
     if set(by_href) != set(expected_hrefs):
         violations.append(
             f"Matched hrefs {sorted(by_href)!r} != expected {sorted(set(expected_hrefs))!r}"
@@ -468,7 +466,7 @@ def _check_searchable_consistency(
         ]
     got = resp.get("matched_hrefs")
     if not isinstance(got, list) or not all(isinstance(h, str) for h in got):
-        return ["response.matched_hrefs must be list[str]"]
+        raise ValueError("response.matched_hrefs must be list[str]")
     if set(got) != expected_hrefs:
         return [
             f"Search on advertised {op.get('property')!r} returned {sorted(set(got))!r} != expected {sorted(expected_hrefs)!r}"
@@ -560,7 +558,7 @@ def _check_principal_search_query(
     if not isinstance(expected_hrefs, list) or not all(
         isinstance(h, str) for h in expected_hrefs
     ):
-        return [*violations, "operation.expected_hrefs must be list[str]"]
+        raise ValueError("operation.expected_hrefs must be list[str]")
 
     got_hrefs = set(by_href)
     allowed_hrefs = set(expected_hrefs)

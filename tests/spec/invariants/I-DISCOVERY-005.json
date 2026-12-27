@@ -294,6 +294,18 @@
         "status": 401,
         "www_authenticate": "Basic realm=\"CalDAV\""
       }
+    },
+    {
+      "name": "unauthenticated-non-cup-propfind-returns-500",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": false,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 500
+      }
     }
   ]
 }

@@ -150,6 +150,21 @@
         "status": 207,
         "prop_status": 200
       }
+    },
+    {
+      "name": "authenticated-propfind-prop-404",
+      "operation": {"kind": "authenticated_propfind"},
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "unauthenticated-propfind-returns-500",
+      "operation": {"kind": "unauthenticated_propfind"},
+      "response": {
+        "status": 500
+      }
     }
   ]
 }

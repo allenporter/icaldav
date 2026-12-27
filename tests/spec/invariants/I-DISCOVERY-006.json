@@ -302,6 +302,90 @@
         "succeeded": false,
         "error_kind": "http"
       }
+    },
+    {
+      "name": "follow-redirects-fails",
+      "operation": {
+        "kind": "follow_discovery_redirects"
+      },
+      "response": {
+        "succeeded": false
+      }
+    },
+    {
+      "name": "follow-redirects-wrong-target",
+      "operation": {
+        "kind": "follow_discovery_redirects",
+        "expected_target": "http://example.com/dav/"
+      },
+      "response": {
+        "succeeded": true,
+        "followed_target": "http://example.com/wrong/"
+      }
+    },
+    {
+      "name": "reject-unsafe-redirect-still-sent-auth",
+      "operation": {
+        "kind": "reject_unsafe_or_invalid_redirect",
+        "failure_reason": "https_downgrade"
+      },
+      "response": {
+        "rejected": true,
+        "error_raised": true,
+        "auth_sent_on_downgrade_or_cross_origin": true
+      }
+    },
+    {
+      "name": "fallback-404-skips-root",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 404,
+        "redirected_before_error": false
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav"],
+        "succeeded": true,
+        "error_kind": null
+      }
+    },
+    {
+      "name": "fallback-404-fails-after-probing-root",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 404,
+        "redirected_before_error": false
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav", "/"],
+        "succeeded": false,
+        "error_kind": "http"
+      }
+    },
+    {
+      "name": "non-fallback-401-reports-succeeded",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 401,
+        "redirected_before_error": false
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav"],
+        "succeeded": true,
+        "error_kind": "auth"
+      }
+    },
+    {
+      "name": "non-fallback-401-wrong-error-kind",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 401,
+        "redirected_before_error": false
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav"],
+        "succeeded": false,
+        "error_kind": "http"
+      }
     }
   ]
 }

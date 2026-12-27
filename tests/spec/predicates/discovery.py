@@ -93,7 +93,7 @@ def _check_well_known_caldav_redirect(
         return _check_well_known_server(op, resp, policy)
     if kind == "client_redirect":
         return _check_well_known_client(op, resp)
-    return [f"Unknown I-DISCOVERY-001 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-DISCOVERY-001 operation kind: {kind!r}")
 
 
 def _check_authenticated_principal(
@@ -171,7 +171,7 @@ def _check_current_user_principal_semantics(
         return _check_unauthenticated_principal(resp)
     if kind == "proppatch_protected":
         return _check_proppatch_protected(resp)
-    return [f"Unknown I-DISCOVERY-002 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-DISCOVERY-002 operation kind: {kind!r}")
 
 
 def _check_principal_home_set(resp: dict[str, Any]) -> list[str]:
@@ -183,7 +183,7 @@ def _check_principal_home_set(resp: dict[str, Any]) -> list[str]:
     child_tags = resp.get("child_tags")
     hrefs = resp.get("hrefs")
     if not isinstance(child_tags, list) or not isinstance(hrefs, list):
-        return ["RFC 4791 §6.2.1: child_tags and hrefs must be lists"]
+        raise ValueError("RFC 4791 §6.2.1: child_tags and hrefs must be lists")
     violations: list[str] = []
     if any(tag != _DAV_HREF for tag in child_tags):
         violations.append(
@@ -251,7 +251,7 @@ def _check_calendar_home_set_and_resourcetype(
         return _check_allprop_home_set(resp, policy)
     if kind == "calendar_resourcetype":
         return _check_calendar_resourcetype(op, resp)
-    return [f"Unknown I-DISCOVERY-003 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-DISCOVERY-003 operation kind: {kind!r}")
 
 
 def _check_calendar_collection_resourcetype(
@@ -295,7 +295,7 @@ def _check_calendar_collection_resourcetype(
             if forbidden
             else []
         )
-    return [f"Unknown resource_kind: {rkind!r}"]
+    raise ValueError(f"Unknown resource_kind: {rkind!r}")
 
 
 def _check_calendar_collection_semantics(
@@ -320,7 +320,7 @@ def _check_calendar_collection_semantics(
                 f"RFC 4791 §4.2: rejected nested MKCALENDAR must verify after.exists is False, got {after.get('exists')!r}"
             )
         return violations
-    return [f"Unknown I-DISCOVERY-004 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-DISCOVERY-004 operation kind: {kind!r}")
 
 
 def _has_www_authenticate(resp: dict[str, Any]) -> bool:
@@ -400,7 +400,7 @@ def _check_unauthenticated_cup_propfind(
         return _check_401_with_challenge(
             resp, "unauthenticated PROPFIND retrieving DAV:current-user-principal"
         )
-    return [f"Unknown target_kind: {target_kind!r}"]
+    raise ValueError(f"Unknown target_kind: {target_kind!r}")
 
 
 def _check_current_user_principal_auth_enforcement(
@@ -411,7 +411,7 @@ def _check_current_user_principal_auth_enforcement(
     resp = ex.response or {}
     after = ex.after or {}
     if op.get("kind") != "propfind_with_auth":
-        return [f"Unknown I-DISCOVERY-005 operation kind: {op.get('kind')!r}"]
+        raise ValueError(f"Unknown I-DISCOVERY-005 operation kind: {op.get('kind')!r}")
 
     auth_state = op.get("auth_state")
     if auth_state == "invalid_credentials":
@@ -426,8 +426,8 @@ def _check_current_user_principal_auth_enforcement(
             )
         if target_kind == "endpoint":
             return _check_authenticated_cup_endpoint(op, resp, after)
-        return [f"Unknown target_kind: {target_kind!r}"]
-    return [f"Unknown auth_state: {auth_state!r}"]
+        raise ValueError(f"Unknown target_kind: {target_kind!r}")
+    raise ValueError(f"Unknown auth_state: {auth_state!r}")
 
 
 def _check_follow_discovery_redirects(
@@ -517,7 +517,7 @@ def _check_client_discovery_redirect_semantics(
         return _check_reject_unsafe_redirect(resp)
     if kind == "well_known_fallback":
         return _check_well_known_fallback(op, resp)
-    return [f"Unknown I-DISCOVERY-006 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-DISCOVERY-006 operation kind: {kind!r}")
 
 
 def _check_options_calendar_access_advertisement(

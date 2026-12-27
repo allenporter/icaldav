@@ -148,6 +148,58 @@
         "status": 207,
         "matched_hrefs": []
       }
+    },
+    {
+      "name": "wrong-description-element-tag",
+      "operation": {
+        "kind": "search_property_set",
+        "expected_properties": [
+          "{DAV:}displayname"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": "<D:principal-search-property-set xmlns:D=\"DAV:\"><D:principal-search-property><D:prop><D:displayname/></D:prop><D:label xml:lang=\"en\">Display name</D:label></D:principal-search-property></D:principal-search-property-set>"
+      }
+    },
+    {
+      "name": "empty-description-text",
+      "operation": {
+        "kind": "search_property_set",
+        "expected_properties": [
+          "{DAV:}displayname"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": "<D:principal-search-property-set xmlns:D=\"DAV:\"><D:principal-search-property><D:prop><D:displayname/></D:prop><D:description xml:lang=\"en\">   </D:description></D:principal-search-property></D:principal-search-property-set>"
+      }
+    },
+    {
+      "name": "missing-expected-searchable-property",
+      "operation": {
+        "kind": "search_property_set",
+        "expected_properties": [
+          "{DAV:}displayname"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": "<D:principal-search-property-set xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "advertised-property-returns-400-in-search",
+      "operation": {
+        "kind": "searchable_consistency",
+        "property": "{DAV:}displayname",
+        "expected_hrefs": [
+          "/principals/alice/"
+        ]
+      },
+      "response": {
+        "status": 400
+      }
     }
   ]
 }
