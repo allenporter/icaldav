@@ -13,7 +13,6 @@ from icaldav.engine.property_specs import (
     PROPERTY_SPECS,
     caldav_property_specs,
     classify_caldav_collection,
-    evaluate_resource_properties,
     resolve_caldav_supported_reports,
 )
 from icaldav.protocol import CALDAV, CALSERVER, CalDavProp, CalDavReport, CalDavTag
@@ -64,6 +63,7 @@ from icaldav.webdav.engine.principal_reports import (
 from icaldav.webdav.engine.principal_search import (
     evaluate_principal_search as _webdav_evaluate_principal_search,
 )
+from icaldav.webdav.engine.prop_eval import evaluate_resource_properties
 from icaldav.webdav.engine.prop_eval import (
     required_privileges_for_propfind as _webdav_required_privileges_for_propfind,
 )
@@ -1406,7 +1406,7 @@ def test_evaluate_resource_standard_live_metadata_and_null_omission() -> None:
         created_at=created,
         last_modified=modified,
     )
-    status = evaluate_resource_properties(populated, tags)
+    status = evaluate_resource_properties(populated, tags, PROPERTY_SPECS)
     assert [b.status_code for b in status.propstats] == [200]
     props = status.propstats[0].properties
     assert props[PropertyTag(DAV, DavProp.CREATIONDATE)] == "2026-03-04T05:06:07Z"
@@ -1425,7 +1425,7 @@ def test_evaluate_resource_standard_live_metadata_and_null_omission() -> None:
         kind=WebDavResourceKind.COLLECTION,
         collection_kind=CalDavTag.CALENDAR,
     )
-    unset_status = evaluate_resource_properties(unset, tags)
+    unset_status = evaluate_resource_properties(unset, tags, PROPERTY_SPECS)
     assert [b.status_code for b in unset_status.propstats] == [404]
     assert set(unset_status.propstats[0].properties) == set(tags)
 

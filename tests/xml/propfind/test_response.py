@@ -23,10 +23,23 @@ from icaldav.webdav.engine.models import (
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, qname, strip_ns
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import MAX_XML_DEPTH, encode_infoset
-from icaldav.xml.propfind import (
-    build_propfind_response_xml,
-    parse_multistatus_xml,
+from icaldav.webdav.xml.propfind import (
+    PropfindItem,
 )
+from icaldav.webdav.xml.propfind import (
+    parse_multistatus_xml as _parse_webdav_multistatus_xml,
+)
+from icaldav.xml.propfind import (
+    CALDAV_HREF_SET_PROPS,
+    build_propfind_response_xml,
+)
+
+
+def parse_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
+    return _parse_webdav_multistatus_xml(
+        xml_bytes, extra_href_set_props=CALDAV_HREF_SET_PROPS
+    )
+
 
 ALL_NON_ABSTRACT_PRIVILEGES = tuple(
     flatten_non_abstract_privileges(DEFAULT_SUPPORTED_PRIVILEGES)

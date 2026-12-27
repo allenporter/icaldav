@@ -11,9 +11,7 @@ from typing import Literal, NoReturn, overload
 
 from icaldav.webdav.engine.paths import prefix_wire_href
 from icaldav.webdav.protocol import (
-    XML_INFOSET_PREFIX as _XML_INFOSET_PREFIX,
-)
-from icaldav.webdav.protocol import (
+    XML_INFOSET_PREFIX,
     InfosetCodec,
     encode_wire_href,
     is_infoset_value,
@@ -475,7 +473,7 @@ def effective_xml_lang(elem: ET.Element, inherited_lang: str | None) -> str | No
 
 def encode_infoset(elem: ET.Element) -> str:
     """Encode an XML element as an Infoset dead-property string."""
-    return f"{_XML_INFOSET_PREFIX}{ET.tostring(elem, encoding='unicode')}"
+    return f"{XML_INFOSET_PREFIX}{ET.tostring(elem, encoding='unicode')}"
 
 
 def decode_infoset(stored_value: str) -> ET.Element:

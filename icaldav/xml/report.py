@@ -63,9 +63,6 @@ from icaldav.webdav.xml.namespaces import DAV_HREF, DAV_PROP
 from icaldav.webdav.xml.sync import (
     parse_sync_collection_elements,
 )
-from icaldav.webdav.xml.sync import (
-    parse_sync_collection_page as _parse_webdav_sync_collection_page,
-)
 from icaldav.xml.calendar_data import parse_report_props
 from icaldav.xml.filter import parse_calendar_filter
 
@@ -405,27 +402,3 @@ def parse_report_response(xml_bytes: bytes) -> list[ReportResource]:
         for resp in parse_multistatus(xml_bytes).responses
         if (resource := _parse_report_resource(resp)) is not None
     ]
-
-
-def parse_sync_collection_page(
-    xml_bytes: bytes, *, collection_url: str | None = None
-) -> SyncCollectionPage:
-    """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT.
-
-    Raises:
-        ValueError: If the XML is empty, malformed, unsafe, or non-`DAV:multistatus`.
-    """
-    page = _parse_webdav_sync_collection_page(xml_bytes, collection_url=collection_url)
-    return SyncCollectionPage(
-        resources=[
-            ReportResource(
-                href=item.href,
-                etag=item.etag,
-                ics_data=item.properties.get(_CALDAV_CALENDAR_DATA_TAG),
-            )
-            for item in page.resources
-        ],
-        sync_token=page.sync_token,
-        has_more=page.has_more,
-        deleted_hrefs=page.deleted_hrefs,
-    )

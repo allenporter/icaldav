@@ -8,7 +8,7 @@ from aiohttp import web
 
 from icaldav.engine.filter_spec import validate_comp_filter
 from icaldav.engine.models import CalendarQuery
-from icaldav.engine.property_specs import required_privileges_for_props
+from icaldav.engine.property_specs import PROPERTY_SPECS
 from icaldav.engine.reports import (
     calendar_query_props,
     evaluate_calendar_query,
@@ -33,6 +33,7 @@ from icaldav.server.http import (
 )
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.engine.models import PropfindMode
+from icaldav.webdav.engine.prop_eval import required_privileges_for_props
 from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, SyncLevel
 from icaldav.webdav.server.access import (
     canonical_target_href,
@@ -103,7 +104,9 @@ class ReportHandler:
                 _READ_PRIV,
                 *(
                     priv
-                    for priv in required_privileges_for_props(requested_props)
+                    for priv in required_privileges_for_props(
+                        requested_props, PROPERTY_SPECS
+                    )
                     if priv != _READ_PRIV
                 ),
             )

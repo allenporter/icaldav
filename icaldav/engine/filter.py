@@ -34,7 +34,7 @@ from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedProperty
 from ical.timezone import IcsTimezoneInfo
 from ical.todo import Todo
-from ical.types.duration import add_duration as ical_add_duration
+from ical.types.duration import add_duration
 
 from icaldav.engine.alarm_filter import matches_valarm_time_range
 from icaldav.engine.filter_spec import (
@@ -203,7 +203,7 @@ def _effective_end_time(
     ):
         return None
     try:
-        return ical_add_duration(model.dtstart, model.duration, default_tz)
+        return add_duration(model.dtstart, model.duration, default_tz)
     except OverflowError:
         return None
 

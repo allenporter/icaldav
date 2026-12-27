@@ -32,9 +32,6 @@ from icaldav.webdav.xml.propfind import (
 from icaldav.webdav.xml.propfind import (
     build_propfind_response_xml as _build_webdav_propfind_response_xml,
 )
-from icaldav.webdav.xml.propfind import (
-    parse_multistatus_xml as _parse_webdav_multistatus_xml,
-)
 from icaldav.xml.proppatch import build_supported_calendar_component_set_element
 
 _D = Ns(DAV)
@@ -69,19 +66,6 @@ class PropfindItem(WebDavPropfindItem):
             and _CALDAV_CALENDAR_TAG in ps.properties.get(_DAV_RESOURCETYPE_TAG, ())
             for ps in self.propstats
         )
-
-
-def parse_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
-    """Parse a WebDAV `<DAV:multistatus>` XML response body into CalDAV `PropfindItem` instances.
-
-    Raises:
-        ValueError: If the envelope is empty, malformed, unsafe, or non-`DAV:multistatus`,
-            or if a 200 OK propstat contains malformed `DAV:lockdiscovery` or `DAV:supportedlock`.
-    """
-    items = _parse_webdav_multistatus_xml(
-        xml_bytes, extra_href_set_props=CALDAV_HREF_SET_PROPS
-    )
-    return [PropfindItem(href=item.href, propstats=item.propstats) for item in items]
 
 
 def _build_caldav_property(
