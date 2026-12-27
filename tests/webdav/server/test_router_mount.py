@@ -63,7 +63,7 @@ from icaldav.webdav.xml.sync import (
     parse_sync_collection_page,
 )
 
-from .conftest import DictPrincipalStore
+from ..conftest import DictPrincipalStore
 
 
 async def test_http_auth_config_basic_and_bearer(aiohttp_client) -> None:

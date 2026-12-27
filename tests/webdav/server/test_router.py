@@ -55,7 +55,7 @@ from icaldav.webdav.xml.sync import (
     parse_sync_collection_page,
 )
 
-from .conftest import ANON_AUTH, DictPrincipalStore
+from ..conftest import ANON_AUTH, DictPrincipalStore
 
 
 class _ClosingTrackStore(MemoryWebDavStore):

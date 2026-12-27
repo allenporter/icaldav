@@ -23,7 +23,7 @@ from icaldav.webdav.store.types import (
 from icaldav.webdav.xml.lock import build_lock_request_xml
 from tests.webdav.test_minimal_virtual_fs import MinimalVirtualFsStore
 
-from .conftest import AiohttpClientFactory, WebDavTestClient
+from ..conftest import AiohttpClientFactory, WebDavTestClient
 
 
 class RecordingObserver(MutationObserver):
