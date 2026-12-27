@@ -348,14 +348,19 @@ def _index_unique_responses(root: ET.Element) -> dict[str, ET.Element]:
     return by_href
 
 
-def _assert_changed_200_propstat(resp: ET.Element) -> None:
-    """Assert a changed member response has a 200 OK propstat with getetag and no direct status."""
-    assert resp.find(qname(DAV, "status")) is None
-    propstats = resp.findall(qname(DAV, "propstat"))
-    assert len(propstats) == 1
-    assert propstats[0].findtext(qname(DAV, "status")) == "HTTP/1.1 200 OK"
-    assert (
-        propstats[0].find(f"{qname(DAV, 'prop')}/{qname(DAV, 'getetag')}") is not None
+def _changed_propstat_summary(
+    resp: ET.Element,
+) -> tuple[str | None, list[tuple[str | None, bool]]]:
+    """Return `(direct_status, [(propstat_status, has_getetag), ...])` for a member response."""
+    return (
+        resp.findtext(qname(DAV, "status")),
+        [
+            (
+                ps.findtext(qname(DAV, "status")),
+                ps.find(f"{qname(DAV, 'prop')}/{qname(DAV, 'getetag')}") is not None,
+            )
+            for ps in resp.findall(qname(DAV, "propstat"))
+        ],
     )
 
 
@@ -413,7 +418,10 @@ async def test_report_sync_collection_delta_pagination_emits_507_and_error(
     p1_root = ET.fromstring(await p1.read())
     p1_by_href = _index_unique_responses(p1_root)
     assert set(p1_by_href) == {"/work/z.ics", "/work/m.ics", "/work/"}
-    _assert_changed_200_propstat(p1_by_href["/work/z.ics"])
+    assert _changed_propstat_summary(p1_by_href["/work/z.ics"]) == (
+        None,
+        [("HTTP/1.1 200 OK", True)],
+    )
     assert p1_by_href["/work/m.ics"].find(qname(DAV, "propstat")) is None
     assert (
         p1_by_href["/work/m.ics"].findtext(qname(DAV, "status"))
@@ -438,7 +446,10 @@ async def test_report_sync_collection_delta_pagination_emits_507_and_error(
     p2_root = ET.fromstring(await p2.read())
     p2_by_href = _index_unique_responses(p2_root)
     assert set(p2_by_href) == {"/work/b.ics"}
-    _assert_changed_200_propstat(p2_by_href["/work/b.ics"])
+    assert _changed_propstat_summary(p2_by_href["/work/b.ics"]) == (
+        None,
+        [("HTTP/1.1 200 OK", True)],
+    )
     tok2 = _single_sync_token(p2_root)
     assert tok2 != tok1
 
