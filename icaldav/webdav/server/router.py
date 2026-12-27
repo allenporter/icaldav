@@ -28,7 +28,11 @@ from icaldav.webdav.server.context import DEFAULT_MAX_RESOURCE_SIZE, WebDavConte
 from icaldav.webdav.server.handlers.acl import AclHandler
 from icaldav.webdav.server.handlers.collection import CollectionHandler
 from icaldav.webdav.server.handlers.lock import LockHandler
-from icaldav.webdav.server.handlers.options import build_allow_methods, handle_options
+from icaldav.webdav.server.handlers.options import (
+    build_collection_allow_header,
+    build_root_or_principal_allow_header,
+    handle_options,
+)
 from icaldav.webdav.server.handlers.propfind import PropfindHandler
 from icaldav.webdav.server.handlers.report import ReportHandler
 from icaldav.webdav.server.handlers.resource import ResourceHandler
@@ -58,30 +62,6 @@ from icaldav.webdav.store.protocols import (
 )
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
-_ALLOW_COLLECTION = ", ".join(
-    (
-        HttpMethod.OPTIONS,
-        HttpMethod.DELETE,
-        HttpMethod.PROPFIND,
-        HttpMethod.PROPPATCH,
-        HttpMethod.COPY,
-        HttpMethod.MOVE,
-        HttpMethod.REPORT,
-        HttpMethod.ACL,
-        HttpMethod.LOCK,
-        HttpMethod.UNLOCK,
-    )
-)
-_ALLOW_PRINCIPAL = ", ".join(
-    (
-        HttpMethod.OPTIONS,
-        HttpMethod.PROPFIND,
-        HttpMethod.REPORT,
-        HttpMethod.ACL,
-        HttpMethod.LOCK,
-        HttpMethod.UNLOCK,
-    )
-)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 _WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
@@ -227,10 +207,6 @@ class WebDavRouter:
             (HttpMethod.UNLOCK, False): self.lock_handler.handle_unlock,
         }
 
-    def _allow_header(self, base: str) -> str:
-        enabled = set(build_allow_methods(self.ctx).split(", "))
-        return ", ".join(m for m in base.split(", ") if m in enabled)
-
     async def _handle_mkcol(self, request: web.Request) -> web.StreamResponse:
         segments = get_request_segments(request)
         if (
@@ -250,7 +226,9 @@ class WebDavRouter:
                     405,
                     "Method Not Allowed: Collection already exists",
                     headers={
-                        HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL),
+                        HttpHeader.ALLOW: build_root_or_principal_allow_header(
+                            self.ctx
+                        ),
                         HttpHeader.CACHE_CONTROL: "no-store",
                     },
                 )
@@ -259,7 +237,9 @@ class WebDavRouter:
                     405,
                     "Method Not Allowed: Principal already exists",
                     headers={
-                        HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL),
+                        HttpHeader.ALLOW: build_root_or_principal_allow_header(
+                            self.ctx
+                        ),
                         HttpHeader.CACHE_CONTROL: "no-store",
                     },
                 )
@@ -334,7 +314,7 @@ class WebDavRouter:
         return web.Response(
             status=405,
             text="Method Not Allowed",
-            headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL)},
+            headers={HttpHeader.ALLOW: build_root_or_principal_allow_header(self.ctx)},
         )
 
     async def _dispatch_principal(
@@ -374,7 +354,7 @@ class WebDavRouter:
                 return web.Response(
                     status=405,
                     text="Method Not Allowed",
-                    headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_COLLECTION)},
+                    headers={HttpHeader.ALLOW: build_collection_allow_header(self.ctx)},
                 )
             return web.Response(status=404, text="Not Found")
         return await self.resource_handler.handle_get(request)
@@ -389,7 +369,7 @@ class WebDavRouter:
             return web.Response(
                 status=405,
                 text="Method Not Allowed",
-                headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_COLLECTION)},
+                headers={HttpHeader.ALLOW: build_collection_allow_header(self.ctx)},
             )
         return await self.resource_handler.handle_put(request)
 
@@ -435,7 +415,9 @@ class WebDavRouter:
                 return web.Response(
                     status=405,
                     text="Method Not Allowed",
-                    headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL)},
+                    headers={
+                        HttpHeader.ALLOW: build_root_or_principal_allow_header(self.ctx)
+                    },
                 )
         return await handler(request)
 

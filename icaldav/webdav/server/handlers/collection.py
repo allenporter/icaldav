@@ -30,7 +30,8 @@ from icaldav.webdav.server.copymove_validation import (
     copymove_multistatus_error_response,
 )
 from icaldav.webdav.server.handlers.options import (
-    build_allow_methods,
+    build_collection_allow_header,
+    build_resource_allow_header,
     build_root_or_principal_allow_header,
 )
 from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
@@ -130,20 +131,15 @@ class CollectionHandler:
             or await self.ctx.store.get_resource_meta(ResourcePath(path=coll.canonical))
             is not None
         ):
-            is_coll_target = coll_meta is not None
-            allow = [
-                m
-                for m in build_allow_methods(self.ctx).split(", ")
-                if m not in (HttpMethod.MKCOL, HttpMethod.MKCALENDAR)
-                and (
-                    not is_coll_target
-                    or m not in (HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PUT)
-                )
-            ]
+            allow_header = (
+                build_collection_allow_header(self.ctx)
+                if coll_meta is not None
+                else build_resource_allow_header(self.ctx)
+            )
             raise DavHttpError(
                 405,
                 "Method Not Allowed: Target already exists",
-                headers={HttpHeader.ALLOW: ", ".join(allow)},
+                headers={HttpHeader.ALLOW: allow_header},
             )
         await self.ctx.policy.check_mkcol(
             request, coll, parent_exists=(parent_meta is not None)

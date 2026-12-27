@@ -19,6 +19,11 @@ from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import check_privileges
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.handlers.options import (
+    build_collection_allow_header,
+    build_resource_allow_header,
+    build_root_or_principal_allow_header,
+)
 from icaldav.webdav.server.http import (
     DavHttpError,
     get_request_segments,
@@ -45,49 +50,8 @@ from icaldav.xml.proppatch import (
 )
 
 _NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
-_ALLOW_ROOT_OR_PRINCIPAL = ", ".join(
-    (
-        HttpMethod.OPTIONS,
-        HttpMethod.PROPFIND,
-        HttpMethod.REPORT,
-        HttpMethod.ACL,
-        HttpMethod.LOCK,
-        HttpMethod.UNLOCK,
-    )
-)
 _ALLOW_WELL_KNOWN = ", ".join(
     (HttpMethod.OPTIONS, HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PROPFIND)
-)
-_ALLOW_COLLECTION = ", ".join(
-    (
-        HttpMethod.OPTIONS,
-        HttpMethod.DELETE,
-        HttpMethod.PROPFIND,
-        HttpMethod.PROPPATCH,
-        HttpMethod.COPY,
-        HttpMethod.MOVE,
-        HttpMethod.REPORT,
-        HttpMethod.ACL,
-        HttpMethod.LOCK,
-        HttpMethod.UNLOCK,
-    )
-)
-_ALLOW_RESOURCE = ", ".join(
-    (
-        HttpMethod.OPTIONS,
-        HttpMethod.GET,
-        HttpMethod.HEAD,
-        HttpMethod.PUT,
-        HttpMethod.DELETE,
-        HttpMethod.PROPFIND,
-        HttpMethod.PROPPATCH,
-        HttpMethod.COPY,
-        HttpMethod.MOVE,
-        HttpMethod.REPORT,
-        HttpMethod.ACL,
-        HttpMethod.LOCK,
-        HttpMethod.UNLOCK,
-    )
 )
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
@@ -148,12 +112,16 @@ class CollectionHandler:
             )
             is not None
         ):
-            raise _resource_must_be_null_error(_ALLOW_RESOURCE)
+            raise _resource_must_be_null_error(
+                build_resource_allow_header(self.webdav_ctx)
+            )
         if cal_ancestor:
             raise _calendar_location_not_ok_error()
         if await self.ctx.store.collection_exists(coll):
             raise _mapped_target_error(
-                _ALLOW_COLLECTION, "Collection already exists", is_calendar=True
+                build_collection_allow_header(self.webdav_ctx),
+                "Collection already exists",
+                is_calendar=True,
             )
         required_locks = await collect_locks_for_paths(
             self.webdav_ctx, (parent.canonical,)
@@ -173,11 +141,13 @@ class CollectionHandler:
         )
         if len(segments) == 1:
             raise _mapped_target_error(
-                _ALLOW_ROOT_OR_PRINCIPAL, "Collection already exists", is_calendar=True
+                build_root_or_principal_allow_header(self.webdav_ctx),
+                "Collection already exists",
+                is_calendar=True,
             )
         if await self.ctx.principal_store.get_principal_by_path(target_path):
             raise _mapped_target_error(
-                _ALLOW_ROOT_OR_PRINCIPAL,
+                build_root_or_principal_allow_header(self.webdav_ctx),
                 "Principal resource already exists",
                 is_calendar=True,
             )
@@ -211,7 +181,9 @@ class CollectionHandler:
                 request, self.webdav_ctx, "/", authorized_paths=("/",)
             )
             raise _mapped_target_error(
-                _ALLOW_ROOT_OR_PRINCIPAL, "Collection already exists", is_calendar=True
+                build_root_or_principal_allow_header(self.webdav_ctx),
+                "Collection already exists",
+                is_calendar=True,
             )
         if segments[0] == "principals":
             await self._reject_create_principals(request, segments)
