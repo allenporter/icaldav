@@ -17,7 +17,10 @@ from multidict import CIMultiDict, MultiMapping
 
 from icaldav.webdav.engine.acl import normalized_origin
 from icaldav.webdav.engine.models import PropfindRequest, WebDavMultiStatus
-from icaldav.webdav.engine.paths import strip_base_path_segments
+from icaldav.webdav.engine.paths import (
+    resolve_local_wire_segments,
+    strip_base_path_segments,
+)
 from icaldav.webdav.protocol import (
     Depth,
     HttpHeader,
@@ -336,9 +339,7 @@ def resolve_canonical_uri_path(
                 cross_origin_status, "Bad Request: Cross-origin URI rejected"
             ) from err
         raise
-    decoded = decode_wire_path_segments(split.path, allow_empty=True)
-    assert decoded is not None
-    stripped = strip_base_path_segments(decoded, base_path)
+    stripped = resolve_local_wire_segments(split.path, base_path, allow_empty=True)
     if stripped is None:
         raise DavHttpError(cross_origin_status, "Cross-prefix URI rejected")
     return (f"/{'/'.join(stripped)}" if stripped else "/"), split.path.endswith("/")

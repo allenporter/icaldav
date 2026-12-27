@@ -25,13 +25,12 @@ from icaldav.webdav.auth import (
     validate_realm,
 )
 from icaldav.webdav.engine.models import PropfindMode
-from icaldav.webdav.engine.paths import strip_base_path_segments
+from icaldav.webdav.engine.paths import resolve_local_wire_segments
 from icaldav.webdav.protocol import (
     DAV,
     DavProp,
     HttpHeader,
     HttpMethod,
-    decode_wire_path_segments,
 )
 from icaldav.webdav.server.access import USER_REQUEST_KEY, current_user
 from icaldav.webdav.server.digest_auth import (
@@ -328,10 +327,7 @@ def _is_exempt_request(
         HttpMethod.HEAD,
     ):
         return False
-    decoded = decode_wire_path_segments(request.raw_path)
-    if decoded is None:
-        return False
-    stripped = strip_base_path_segments(decoded, base_path)
+    stripped = resolve_local_wire_segments(request.raw_path, base_path)
     if stripped is None:
         return False
     trailing = "/" if stripped and request_has_trailing_slash(request) else ""

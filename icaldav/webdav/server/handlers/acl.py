@@ -17,9 +17,9 @@ from icaldav.webdav.engine.acl import (
     validate_acl_aces,
 )
 from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
-from icaldav.webdav.engine.paths import strip_base_path_segments
+from icaldav.webdav.engine.paths import resolve_local_wire_segments
 from icaldav.webdav.engine.principals import principal_collection_exists
-from icaldav.webdav.protocol import DAV, DavPrivilege, decode_wire_path_segments
+from icaldav.webdav.protocol import DAV, DavPrivilege
 from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -56,10 +56,7 @@ def _extract_immutable_aces(existing_raw: str | None) -> list[AccessControlEntry
 
 
 def _normalize_principal_local_path(raw_path: str, base_path: str) -> str | None:
-    decoded = decode_wire_path_segments(raw_path)
-    if decoded is None:
-        return None
-    stripped = strip_base_path_segments(decoded, base_path)
+    stripped = resolve_local_wire_segments(raw_path, base_path)
     if stripped is None:
         return None
     return f"/{'/'.join(stripped)}/" if stripped else "/"
