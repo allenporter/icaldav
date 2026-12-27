@@ -25,7 +25,6 @@ from icaldav.webdav.server.copymove_ops import (
 )
 from icaldav.webdav.server.http import (
     DavHttpError,
-    collection_parent,
     evaluate_collection_preconditions,
     evaluate_preconditions,
     get_request_target,
@@ -45,6 +44,7 @@ from icaldav.webdav.store.types import (
     ResourceMeta,
     ResourcePath,
     is_descendant_or_self,
+    parent_collection,
 )
 from icaldav.webdav.xml.error import (
     MultiStatusErrorEntry,
@@ -342,7 +342,7 @@ async def _reject_reserved_collection_copymove(
     overwrite: bool,
     is_move: bool,
 ) -> None:
-    src_parent = collection_parent(src_coll)
+    src_parent = parent_collection(src_coll)
     src_href = collection_href(src_coll)
     await check_privileges(
         request,
@@ -438,7 +438,7 @@ async def _validate_collection_paths(
 async def _validate_collection_copymove(
     op: _CopyMoveOp, src_coll: CollectionPath, dst_coll: CollectionPath
 ) -> tuple[CollectionMeta, CollectionMeta | ResourceMeta | None, frozenset[str]]:
-    src_parent, dst_parent = collection_parent(src_coll), collection_parent(dst_coll)
+    src_parent, dst_parent = parent_collection(src_coll), parent_collection(dst_coll)
     src_meta = await _validate_collection_paths(
         op, src_coll, dst_coll, src_parent, dst_parent
     )
@@ -492,7 +492,7 @@ async def _reject_static_collection_copymove(
     if is_static:
         src_checks = [(src_href, _UNBIND_PRIV if is_move else _READ_PRIV)]
     elif is_move:
-        src_checks = [(collection_href(collection_parent(src_coll)), _UNBIND_PRIV)]
+        src_checks = [(collection_href(parent_collection(src_coll)), _UNBIND_PRIV)]
     else:
         src_checks = [(src_href, _READ_PRIV)]
     await reject_unexpected_body(

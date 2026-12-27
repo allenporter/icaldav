@@ -19,7 +19,6 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
-    collection_parent,
     get_request_segments,
 )
 from icaldav.webdav.server.streams import (
@@ -32,6 +31,7 @@ from icaldav.webdav.store.types import (
     CollectionPath,
     PropertyTag,
     ResourcePath,
+    parent_collection,
 )
 from icaldav.webdav.xml.error import MultiStatusErrorEntry, build_need_privileges_xml
 
@@ -295,12 +295,12 @@ async def check_bind_on_parent(
     parent_meta = await ctx.store.get_collection_meta(parent)
     target = parent
     if parent_meta is None:
-        target = collection_parent(parent)
+        target = parent_collection(parent)
         while (
             target.canonical != "/"
             and await ctx.store.get_collection_meta(target) is None
         ):
-            target = collection_parent(target)
+            target = parent_collection(target)
     target_h = collection_href(target)
     if await has_any_privilege(request, ctx, target_h, (bind_priv,)):
         return parent_meta

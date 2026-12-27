@@ -35,7 +35,6 @@ from icaldav.webdav.store.types import (
     CollectionPath,
     ResourceMeta,
     ResourcePath,
-    parent_collection,
 )
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.propfind import PropertyBuilder, build_propfind_response_xml
@@ -552,8 +551,3 @@ async def evaluate_collection_preconditions(
         await _check_collection_if_none_match(
             request, store, coll, meta, check_member_etags=check_member_etags
         )
-
-
-def collection_parent(coll: CollectionPath) -> CollectionPath:
-    """Return the immediate parent `CollectionPath` (returning `'/'` for top-level)."""
-    return parent_collection(coll)
