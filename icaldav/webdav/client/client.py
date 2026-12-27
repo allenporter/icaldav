@@ -577,13 +577,7 @@ class WebDavClient(WebDavTransport):
         """
         if not auto_paginate:
             return await self._sync_collection_page(url, sync_token, limit, props=props)
-        resources, final_token, deleted_hrefs = await paginate_sync_collection(
+        return await paginate_sync_collection(
             lambda token: self._sync_collection_page(url, token, limit, props=props),
             sync_token,
-        )
-        return WebDavSyncPage(
-            resources=resources,
-            sync_token=final_token,
-            has_more=False,
-            deleted_hrefs=deleted_hrefs,
         )

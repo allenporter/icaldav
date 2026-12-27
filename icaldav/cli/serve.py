@@ -253,6 +253,14 @@ def _prepare_serve(args: argparse.Namespace) -> _ServeConfig | None:
     return config
 
 
+def _print_startup_error(config: _ServeConfig, err: Exception) -> int:
+    print(
+        f"Error starting server on http://{config.host}:{config.port}: {err}",
+        file=sys.stderr,
+    )
+    return 1
+
+
 def run_serve(args: argparse.Namespace) -> int:
     """Launch the `CalDavRouter` server synchronously via `aiohttp.web.run_app`.
 
@@ -274,11 +282,7 @@ def run_serve(args: argparse.Namespace) -> int:
     try:
         web.run_app(app, host=config.host, port=config.port)
     except (OSError, sqlite3.Error, RuntimeError) as err:
-        print(
-            f"Error starting server on http://{config.host}:{config.port}: {err}",
-            file=sys.stderr,
-        )
-        return 1
+        return _print_startup_error(config, err)
     return 0
 
 
@@ -305,11 +309,7 @@ async def run_serve_async(args: argparse.Namespace) -> int:
             else _create_memory_app(config)
         )
     except (OSError, sqlite3.Error, RuntimeError) as err:
-        print(
-            f"Error starting server on http://{config.host}:{config.port}: {err}",
-            file=sys.stderr,
-        )
-        return 1
+        return _print_startup_error(config, err)
     runner = web.AppRunner(app)
     try:
         try:
@@ -317,11 +317,7 @@ async def run_serve_async(args: argparse.Namespace) -> int:
             site = web.TCPSite(runner, config.host, config.port)
             await site.start()
         except OSError as err:
-            print(
-                f"Error starting server on http://{config.host}:{config.port}: {err}",
-                file=sys.stderr,
-            )
-            return 1
+            return _print_startup_error(config, err)
         bound_port = runner.addresses[0][1] if runner.addresses else config.port
         _print_startup_banner(config, bound_port)
         await asyncio.Event().wait()

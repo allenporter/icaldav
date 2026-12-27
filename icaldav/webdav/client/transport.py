@@ -18,7 +18,6 @@ from typing import Any, Self
 import aiohttp
 from yarl import URL
 
-from icaldav.webdav.client._redirects import send_with_safe_redirects
 from icaldav.webdav.client.auth import AuthProvider
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
@@ -26,6 +25,7 @@ from icaldav.webdav.client.exceptions import (
     WebDavResponseTooLargeError,
     classify_dav_error,
 )
+from icaldav.webdav.client.redirects import send_with_safe_redirects
 from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import format_etag
