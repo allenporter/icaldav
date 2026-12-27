@@ -11,16 +11,17 @@ from dataclasses import dataclass
 
 from aiohttp import web
 
-from icaldav.server.auth import HttpAuthConfig
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.sqlite_principal import SQLitePrincipalStore
-from icaldav.store.types import PrincipalInfo
+from icaldav.store import (
+    InMemoryPrincipalStore,
+    MemoryStore,
+    SQLitePrincipalStore,
+    SQLiteStore,
+    default_principal,
+)
 from icaldav.webdav.protocol import is_valid_path_segment
-from icaldav.webdav.server.auth import dict_basic_verifier
 
 _DEFAULT_USER = "user"
 _PASSWORD_ENV_VAR = "ICALDAV_PASSWORD"
@@ -137,18 +138,6 @@ def _resolve_serve_config(args: argparse.Namespace) -> _ServeConfig:
     )
 
 
-def _build_principal(user_id: str) -> PrincipalInfo:
-    """Build a default principal record with root calendar home for `user_id`."""
-    email = user_id if "@" in user_id else f"{user_id}@localhost"
-    return PrincipalInfo(
-        user_id=user_id,
-        principal_path=f"/principals/{user_id}/",
-        calendar_home_path="/",
-        email=f"mailto:{email}",
-        display_name=user_id,
-    )
-
-
 def _build_app(
     config: _ServeConfig,
     store: MemoryStore | SQLiteStore,
@@ -173,7 +162,7 @@ def _build_app(
 def _create_memory_app(config: _ServeConfig) -> web.Application:
     """Construct the `CalDavRouter` app backed by in-memory stores."""
     principal_user = config.username if config.username is not None else _DEFAULT_USER
-    principal = _build_principal(principal_user)
+    principal = default_principal(principal_user)
     store = MemoryStore()
     principal_store = InMemoryPrincipalStore([principal])
     return _build_app(config, store, principal_store, principal.principal_path)
@@ -183,17 +172,12 @@ async def _create_sqlite_app(config: _ServeConfig) -> web.Application:
     """Load or seed the SQLite principal before building the app so `owner_href` matches."""
     assert config.db_path is not None
     principal_user = config.username if config.username is not None else _DEFAULT_USER
-    default_principal = _build_principal(principal_user)
     principal_store = SQLitePrincipalStore(config.db_path)
     store: SQLiteStore | None = None
     try:
-        try:
-            active_principal = await principal_store.get_principal(
-                default_principal.user_id
-            )
-        except KeyError:
-            await principal_store.add_principal(default_principal)
-            active_principal = default_principal
+        active_principal = await principal_store.ensure_principal(
+            default_principal(principal_user)
+        )
         store = SQLiteStore(config.db_path)
         return _build_app(
             config, store, principal_store, active_principal.principal_path

@@ -8,10 +8,10 @@ import pytest
 import icaldav
 from icaldav.client import CalDavClient, CalDavSyncManager
 from icaldav.server import HttpAuthConfig, create_app
+from icaldav.server.auth import dict_basic_verifier
 from icaldav.store import SQLiteStore, SQLiteSyncCache
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.client.auth import BasicAuth
-from icaldav.webdav.server.auth import dict_basic_verifier
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 
@@ -63,8 +63,17 @@ def test_import() -> None:
                 ),
                 "icaldav.store.filesystem": ("FilesystemStore",),
                 "icaldav.store.memory": ("MemoryStore",),
+                "icaldav.store.principal": (
+                    "InMemoryPrincipalStore",
+                    "default_principal",
+                ),
                 "icaldav.store.sqlite": ("SQLiteStore",),
-                "icaldav.store.types": ("CalendarStore",),
+                "icaldav.store.sqlite_principal": ("SQLitePrincipalStore",),
+                "icaldav.store.types": (
+                    "CalendarStore",
+                    "PrincipalInfo",
+                    "PrincipalStore",
+                ),
             },
             ("principal", "sqlite_principal", "types"),
             id="store",

@@ -9,6 +9,7 @@ RFC References:
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from itertools import batched
 from pathlib import Path
 
@@ -71,7 +72,7 @@ def _normalize_group_members(member_paths: tuple[str, ...]) -> list[str]:
 
 async def _upsert_principal(
     conn: aiosqlite.Connection, principal: PrincipalInfo
-) -> None:
+) -> PrincipalInfo:
     """Upsert a principal row and replace its alternate URIs and direct group members atomically."""
     new_path = _normalize_principal_path(principal.principal_path)
     async with conn.execute(
@@ -119,6 +120,28 @@ async def _upsert_principal(
             "INSERT INTO principal_group_members (group_user_id, member_principal_path) VALUES (?, ?)",
             [(principal.user_id, path) for path in member_paths],
         )
+    return replace(
+        principal,
+        principal_path=new_path,
+        alternate_uris=tuple(uri for _, uri in alt_rows),
+        group_members=tuple(member_paths),
+    )
+
+
+async def _select_principal(
+    conn: aiosqlite.Connection, user_id: str
+) -> PrincipalInfo | None:
+    """Return the hydrated `PrincipalInfo` for `user_id`, or `None` if absent."""
+    async with conn.execute(
+        """
+        SELECT user_id, principal_path, calendar_home_path, email, display_name
+        FROM principals
+        WHERE user_id = ?
+        """,
+        (user_id,),
+    ) as cursor:
+        row = await cursor.fetchone()
+    return (await _hydrate_principals(conn, [row]))[0] if row is not None else None
 
 
 def _escape_like(value: str) -> str:
@@ -198,20 +221,20 @@ class SQLitePrincipalStore(SQLiteBase):
         async with self._acquire(write=True) as conn:
             await _upsert_principal(conn, principal)
 
+    async def ensure_principal(self, principal: PrincipalInfo) -> PrincipalInfo:
+        """Return the existing principal for `principal.user_id`, inserting `principal` if absent."""
+        async with self._acquire(write=True) as conn:
+            existing = await _select_principal(conn, principal.user_id)
+            if existing is not None:
+                return existing
+            return await _upsert_principal(conn, principal)
+
     async def get_principal(self, user_id: str) -> PrincipalInfo:
         """Resolve PrincipalInfo by user_id."""
         async with self._acquire(write=False) as conn:
-            async with conn.execute(
-                """
-                SELECT user_id, principal_path, calendar_home_path, email, display_name
-                FROM principals
-                WHERE user_id = ?
-                """,
-                (user_id,),
-            ) as cursor:
-                row = await cursor.fetchone()
-            if row is not None:
-                return (await _hydrate_principals(conn, [row]))[0]
+            principal = await _select_principal(conn, user_id)
+            if principal is not None:
+                return principal
             raise KeyError(f"Principal for user '{user_id}' not found")
 
     async def search_principals(self, match_str: str) -> list[PrincipalInfo]:
