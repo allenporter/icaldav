@@ -151,10 +151,10 @@ class ExpectedInstance:
     """Canonical expanded instance produced by the brute-force reference oracle."""
 
     comp: str
-    dtstart_utc: datetime | None
-    dtend_utc: datetime | None
+    dtstart: date | datetime | None
+    dtend: date | datetime | None
     summary: str
-    recurrence_id_utc: datetime | None
+    recurrence_id: date | datetime | None
     is_initial: bool
     is_recurring: bool
     requires_dtend: bool = False
@@ -687,16 +687,13 @@ def _slot_end_from_pair(
     base_end: date | datetime,
     occ_start: date | datetime,
     default_tz: tzinfo,
-) -> datetime:
+) -> date | datetime:
     if (
         not isinstance(base_start, datetime)
         and not isinstance(base_end, datetime)
         and not isinstance(occ_start, datetime)
     ):
-        end_day = occ_start + timedelta(days=(base_end - base_start).days)
-        return datetime(
-            end_day.year, end_day.month, end_day.day, tzinfo=default_tz
-        ).astimezone(UTC)
+        return occ_start + timedelta(days=(base_end - base_start).days)
     delta = to_utc_instant(base_end, default_tz) - to_utc_instant(
         base_start, default_tz
     )
@@ -707,7 +704,7 @@ def _effective_slot_end(
     entry: _ScheduleEntry,
     occ_start: date | datetime,
     default_tz: tzinfo,
-) -> tuple[datetime | None, bool]:
+) -> tuple[date | datetime | None, bool]:
     if entry.duration is not None:
         return add_duration_rfc5545(occ_start, entry.duration, default_tz), False
     if entry.dtstart is not None and entry.dtend is not None:
@@ -720,10 +717,8 @@ def _effective_slot_end(
             _slot_end_from_pair(entry.dtstart, entry.due, occ_start, default_tz),
             False,
         )
-    if not isinstance(occ_start, datetime) and entry.comp == "VEVENT":
-        return _day_bounds_utc(occ_start, default_tz)[1], True
-    if not isinstance(occ_start, datetime) and entry.comp == "VJOURNAL":
-        return _day_bounds_utc(occ_start, default_tz)[1], False
+    if not isinstance(occ_start, datetime) and entry.comp in ("VEVENT", "VJOURNAL"):
+        return occ_start + timedelta(days=1), False
     return None, False
 
 
@@ -823,9 +818,9 @@ def _rdate_slot_end(
     r_end: date | datetime | None,
     r_dur: OracleDuration | None,
     default_tz: tzinfo,
-) -> tuple[datetime | None, bool]:
+) -> tuple[date | datetime | None, bool]:
     if r_end is not None:
-        return to_utc_instant(r_end, default_tz), False
+        return _expected_temporal(r_end, default_tz), False
     if r_dur is not None:
         return add_duration_rfc5545(r_start, r_dur, default_tz), False
     return _effective_slot_end(master, r_start, default_tz)
@@ -835,8 +830,8 @@ def _master_slots(
     master: _ScheduleEntry,
     default_tz: tzinfo,
     horizon_end: datetime,
-) -> list[tuple[date | datetime, datetime | None, bool]]:
-    """Return non-excluded `(occ_start, end_utc, requires_dtend)` slots for `master`."""
+) -> list[tuple[date | datetime, date | datetime | None, bool]]:
+    """Return non-excluded `(occ_start, end_val, requires_dtend)` slots for `master`."""
     if master.dtstart is None:
         return []
     base_starts = (
@@ -844,7 +839,7 @@ def _master_slots(
         if master.rrule is not None
         else [master.dtstart]
     )
-    raw_slots: list[tuple[date | datetime, datetime | None, bool]] = [
+    raw_slots: list[tuple[date | datetime, date | datetime | None, bool]] = [
         (occ, *_effective_slot_end(master, occ, default_tz)) for occ in base_starts
     ]
     raw_slots.extend(
@@ -853,7 +848,7 @@ def _master_slots(
     )
     ex_utcs = {to_utc_instant(ex, default_tz) for ex in master.exdates}
     seen: set[datetime] = set()
-    slots: list[tuple[date | datetime, datetime | None, bool]] = []
+    slots: list[tuple[date | datetime, date | datetime | None, bool]] = []
     for occ, exp_end, req_dtend in raw_slots:
         occ_u = to_utc_instant(occ, default_tz)
         if occ_u not in ex_utcs and occ_u not in seen:
@@ -866,12 +861,12 @@ def _master_slots(
 def _slot_overlaps_window(
     comp_name: str,
     occ_start: date | datetime,
-    end_utc: datetime | None,
+    end_val: date | datetime | None,
     window: OracleTimeRange,
     default_tz: tzinfo,
 ) -> bool:
     if comp_name == "VEVENT":
-        return _event_overlaps(occ_start, end_utc, None, window, default_tz)
+        return _event_overlaps(occ_start, end_val, None, window, default_tz)
     if comp_name == "VTODO":
         synthetic = _ScheduleEntry(
             comp="VTODO",
@@ -879,7 +874,7 @@ def _slot_overlaps_window(
             summary="",
             dtstart=occ_start,
             dtend=None,
-            due=end_utc,
+            due=end_val,
             completed=None,
             created=None,
             duration=None,
@@ -895,18 +890,18 @@ def _slot_overlaps_window(
 
 def _apply_future_override_to_slot(
     occ_start: date | datetime,
-    end_utc: datetime | None,
+    end_val: date | datetime | None,
     req_dtend: bool,
     rid_u: datetime,
     future_overrides: Sequence[tuple[datetime, _ScheduleEntry]],
     default_tz: tzinfo,
-) -> tuple[date | datetime, datetime | None, bool, _ScheduleEntry | None]:
+) -> tuple[date | datetime, date | datetime | None, bool, _ScheduleEntry | None]:
     active: tuple[datetime, _ScheduleEntry] | None = None
     for anchor_u, fov in future_overrides:
         if anchor_u < rid_u:
             active = (anchor_u, fov)
     if active is None:
-        return occ_start, end_utc, req_dtend, None
+        return occ_start, end_val, req_dtend, None
     anchor_u, fov = active
     assert fov.recurrence_id is not None and fov.dtstart is not None
     if (
@@ -924,6 +919,16 @@ def _apply_future_override_to_slot(
     return shifted_start, eff_end, eff_req, fov
 
 
+def _expected_temporal(
+    val: date | datetime | None, default_tz: tzinfo
+) -> date | datetime | None:
+    return (
+        val
+        if val is None or not isinstance(val, datetime)
+        else to_utc_instant(val, default_tz)
+    )
+
+
 def _expand_non_recurring_group(
     group: Sequence[_ScheduleEntry],
     window: OracleTimeRange,
@@ -935,7 +940,7 @@ def _expand_non_recurring_group(
             e, window, default_tz
         ):
             continue
-        dtend_u, req_dtend = (
+        dtend_v, req_dtend = (
             _effective_slot_end(e, e.dtstart, default_tz)
             if e.dtstart is not None
             else (None, False)
@@ -943,14 +948,10 @@ def _expand_non_recurring_group(
         out.append(
             ExpectedInstance(
                 comp=e.comp,
-                dtstart_utc=(
-                    to_utc_instant(e.dtstart, default_tz)
-                    if e.dtstart is not None
-                    else None
-                ),
-                dtend_utc=dtend_u,
+                dtstart=_expected_temporal(e.dtstart, default_tz),
+                dtend=_expected_temporal(dtend_v, default_tz),
                 summary=e.summary,
-                recurrence_id_utc=None,
+                recurrence_id=None,
                 is_initial=True,
                 is_recurring=False,
                 requires_dtend=req_dtend,
@@ -997,10 +998,10 @@ def _expand_master_slots_oracle(
             out.append(
                 ExpectedInstance(
                     comp=master.comp,
-                    dtstart_utc=to_utc_instant(eff_start, default_tz),
-                    dtend_utc=eff_end,
+                    dtstart=_expected_temporal(eff_start, default_tz),
+                    dtend=_expected_temporal(eff_end, default_tz),
                     summary=fov.summary if fov is not None else master.summary,
-                    recurrence_id_utc=rid_u,
+                    recurrence_id=_expected_temporal(occ_start, default_tz),
                     is_initial=(rid_u == initial_utc),
                     is_recurring=True,
                     requires_dtend=eff_req,
@@ -1042,10 +1043,10 @@ def _expand_group_oracle(
             instances.append(
                 ExpectedInstance(
                     comp=ov.comp,
-                    dtstart_utc=to_utc_instant(ov.dtstart, default_tz),
-                    dtend_utc=ov_end,
+                    dtstart=_expected_temporal(ov.dtstart, default_tz),
+                    dtend=_expected_temporal(ov_end, default_tz),
                     summary=ov.summary,
-                    recurrence_id_utc=rid_u,
+                    recurrence_id=_expected_temporal(ov.recurrence_id, default_tz),
                     is_initial=(rid_u == initial_utc),
                     is_recurring=True,
                     requires_dtend=ov_req,
@@ -1086,7 +1087,7 @@ def _original_slot_end_for_override(
     override: _ScheduleEntry,
     orig_start: date | datetime,
     default_tz: tzinfo,
-) -> datetime | None:
+) -> date | datetime | None:
     if master is not None:
         orig_u = to_utc_instant(orig_start, default_tz)
         for r_start, r_end, r_dur in master.rdates:
@@ -1210,33 +1211,31 @@ def summarize_expanded_wire_tree(
     for comp in tree.components:
         if comp.name == "VTIMEZONE":
             continue
-        dtstart_p = comp.first_prop("DTSTART")
-        dtend_p = comp.first_prop("DTEND")
-        summary_p = comp.first_prop("SUMMARY")
-        rec_p = comp.first_prop("RECURRENCE-ID")
+        tprops = [p for p in comp.properties if p.name in _TEMPORAL_PROPS]
+        vd = ["DATE" in (v.upper() for v in p.param_values("VALUE")) for p in tprops]
+        first = {
+            name.lower().replace("-", "_"): (
+                p.value if (p := comp.first_prop(name)) is not None else None
+            )
+            for name in ("DTSTART", "DTEND", "SUMMARY", "RECURRENCE-ID")
+        }
         items.append(
             {
                 "comp": comp.name,
-                "dtstart": dtstart_p.value if dtstart_p is not None else None,
-                "dtend": dtend_p.value if dtend_p is not None else None,
-                "summary": summary_p.value if summary_p is not None else None,
-                "recurrence_id": rec_p.value if rec_p is not None else None,
-                "temporal_values": [
-                    p.value for p in comp.properties if p.name in _TEMPORAL_PROPS
-                ],
+                **first,
+                "temporal_values": [p.value for p in tprops],
                 "forbidden_props": [
                     p.name for p in comp.properties if p.name in _RECURRENCE_PROPS
                 ],
-                "has_tzid_param": any(
-                    bool(p.param_values("TZID")) for p in comp.properties
-                ),
+                "has_tzid_param": any(p.param_values("TZID") for p in comp.properties),
                 "has_range_param": any(
-                    p.name == "RECURRENCE-ID" and bool(p.param_values("RANGE"))
+                    p.name == "RECURRENCE-ID" and p.param_values("RANGE")
                     for p in comp.properties
                 ),
-                "has_value_date_param": any(
-                    p.name in _TEMPORAL_PROPS and "DATE" in p.param_values("VALUE")
-                    for p in comp.properties
+                "has_value_date_param": any(vd),
+                "has_value_date_mismatch": any(
+                    is_vd != (len(p.value) == 8 and p.value.isdigit())
+                    for p, is_vd in zip(tprops, vd, strict=True)
                 ),
             }
         )

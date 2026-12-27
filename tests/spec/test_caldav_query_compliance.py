@@ -20,7 +20,7 @@ from .caldav_bridge import (
     parse_multistatus_verbatim,
 )
 from .invariant_registry import evaluate_raw
-from .oracle_policy import PolicyConfig
+from .oracle_policy import ExpandValueDateMode, PolicyConfig
 from .wire_helpers import (
     DAV_GETETAG,
     ICS_HEADERS,
@@ -4239,6 +4239,10 @@ def _summarize_expanded_component(comp: dict[str, object]) -> dict[str, object]:
         "LAST-MODIFIED",
     }
     single_map = _unique_prop_map(props)
+    tprops = [p for p in props if p[0] in temporal]
+    vd_flags = [
+        "DATE" in (str(v).upper() for v in p[1].get("VALUE", [])) for p in tprops
+    ]
     return {
         "comp": comp["name"],
         "dtstart": single_map["DTSTART"][1] if "DTSTART" in single_map else None,
@@ -4246,14 +4250,16 @@ def _summarize_expanded_component(comp: dict[str, object]) -> dict[str, object]:
         "recurrence_id": (
             single_map["RECURRENCE-ID"][1] if "RECURRENCE-ID" in single_map else None
         ),
-        "temporal_values": [p[2] for p in props if p[0] in temporal],
+        "temporal_values": [p[2] for p in tprops],
         "forbidden_props": [p[0] for p in props if p[0] in forbidden],
         "has_tzid_param": any("TZID" in p[1] for p in props),
         "has_range_param": any(
             p[0] == "RECURRENCE-ID" and "RANGE" in p[1] for p in props
         ),
-        "has_value_date_param": any(
-            p[0] in temporal and "DATE" in p[1].get("VALUE", []) for p in props
+        "has_value_date_param": any(vd_flags),
+        "has_value_date_mismatch": any(
+            is_vd != (len(str(p[2])) == 8 and str(p[2]).isdigit())
+            for p, is_vd in zip(tprops, vd_flags, strict=True)
         ),
     }
 
@@ -5395,10 +5401,11 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     day_tree = _parse_ics_tree(_extract_single_calendar_data(rep_day.body))
     assert day_tree is not None and isinstance(day_tree["components"], list)
     day_pmap = _unique_prop_map(day_tree["components"][0]["properties"])
-    assert (day_pmap["DTSTART"][1], day_pmap["DTEND"][1]) == (
-        "20260308T000000Z",
-        "20260309T000000Z",
-    )
+    expected_day_dtstart = {
+        ExpandValueDateMode.PRESERVE_VALUE_DATE: "20260308",
+        ExpandValueDateMode.CONVERT_TO_UTC: "20260308T000000Z",
+    }[spec_policy.expand_value_date_mode]
+    assert day_pmap["DTSTART"][1] == expected_day_dtstart
     has_vtz, day_items = _extract_expand_summary(day_tree)
     assert (
         evaluate_raw(
@@ -5409,7 +5416,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
                 "expected_instances": [
                     {
                         "comp": "VEVENT",
-                        "dtstart": "20260308T000000Z",
+                        "dtstart": expected_day_dtstart,
                         "summary": "AllDay",
                         "recurrence_id": None,
                         "is_initial": True,
@@ -5440,6 +5447,10 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     has_vtz, jn_items = _extract_expand_summary(
         _parse_ics_tree(_extract_single_calendar_data(rep_jn.body))
     )
+    expected_jn_date = {
+        ExpandValueDateMode.PRESERVE_VALUE_DATE: "20260309",
+        ExpandValueDateMode.CONVERT_TO_UTC: "20260309T000000Z",
+    }[spec_policy.expand_value_date_mode]
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
@@ -5449,9 +5460,9 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
                 "expected_instances": [
                     {
                         "comp": "VJOURNAL",
-                        "dtstart": "20260309T000000Z",
+                        "dtstart": expected_jn_date,
                         "summary": "JournalDay",
-                        "recurrence_id": "20260309T000000Z",
+                        "recurrence_id": expected_jn_date,
                         "is_initial": False,
                         "is_recurring": True,
                     }
@@ -5612,6 +5623,115 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
                 "has_vtimezone": has_vtz,
                 "masters": orph_masters,
                 "overrides": orph_overrides,
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-QUERY-013")
+async def test_i_query_013_expand_all_day_recurring_with_timezone(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-QUERY-013: recurring `VALUE=DATE` expansion uses `<C:timezone>` for overlap without shifting date type."""
+    assert (await bridge.request("MKCALENDAR", "/allday-tz/")).status == 201
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//AllDay//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:allday-tz-1\r\nDTSTAMP:20260101T000000Z\r\n"
+        b"DTSTART;VALUE=DATE:20281017\r\nRRULE:FREQ=DAILY;COUNT=2\r\n"
+        b"SUMMARY:AllDayRecur\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await bridge.request("PUT", "/allday-tz/ev.ics", headers=ICS_HEADERS, body=ics)
+    ).status == 201
+
+    la_vtz = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//TZ//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:America/Los_Angeles\r\n"
+        "BEGIN:DAYLIGHT\r\nDTSTART:20070311T020000\r\n"
+        "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\n"
+        "TZOFFSETFROM:-0800\r\nTZOFFSETTO:-0700\r\nTZNAME:PDT\r\nEND:DAYLIGHT\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:20071104T020000\r\n"
+        "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\n"
+        "TZOFFSETFROM:-0700\r\nTZOFFSETTO:-0800\r\nTZNAME:PST\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+    )
+    # 2028-10-18T06:00Z is 2028-10-17 23:00 PDT, so BOTH Oct 17 and Oct 18 overlap [2028-10-18T06:00Z, 2028-10-24T06:00Z).
+    body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:prop><C:calendar-data>"
+        '<C:expand start="20281018T060000Z" end="20281024T060000Z"/>'
+        "</C:calendar-data></D:prop>"
+        '<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        '<C:time-range start="20281018T060000Z" end="20281024T060000Z"/>'
+        "</C:comp-filter></C:comp-filter></C:filter>"
+        f"<C:timezone><![CDATA[{la_vtz}]]></C:timezone>"
+        "</C:calendar-query>"
+    ).encode()
+    rep = await bridge.request(
+        "REPORT",
+        "/allday-tz/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=body,
+    )
+    assert rep.status == 207
+    has_vtz, items = _extract_expand_summary(
+        _parse_ics_tree(_extract_single_calendar_data(rep.body))
+    )
+    expected_by_mode = {
+        ExpandValueDateMode.PRESERVE_VALUE_DATE: [
+            {
+                "comp": "VEVENT",
+                "dtstart": "20281017",
+                "summary": "AllDayRecur",
+                "recurrence_id": "20281017",
+                "is_initial": True,
+                "is_recurring": True,
+            },
+            {
+                "comp": "VEVENT",
+                "dtstart": "20281018",
+                "summary": "AllDayRecur",
+                "recurrence_id": "20281018",
+                "is_initial": False,
+                "is_recurring": True,
+            },
+        ],
+        ExpandValueDateMode.CONVERT_TO_UTC: [
+            {
+                "comp": "VEVENT",
+                "dtstart": "20281017T070000Z",
+                "summary": "AllDayRecur",
+                "recurrence_id": "20281017T070000Z",
+                "is_initial": True,
+                "is_recurring": True,
+            },
+            {
+                "comp": "VEVENT",
+                "dtstart": "20281018T070000Z",
+                "summary": "AllDayRecur",
+                "recurrence_id": "20281018T070000Z",
+                "is_initial": False,
+                "is_recurring": True,
+            },
+        ],
+    }
+    assert (
+        evaluate_raw(
+            "query_calendar_data_expand",
+            policy=spec_policy,
+            operation={
+                "kind": "expand",
+                "expected_instances": expected_by_mode[
+                    spec_policy.expand_value_date_mode
+                ],
+            },
+            response={
+                "status": rep.status,
+                "has_vtimezone": has_vtz,
+                "components": items,
             },
         )
         == []

@@ -71,6 +71,7 @@ class _QueryComponentPayload(TypedDict, total=False):
     forbidden_props: list[str]
     has_range_param: bool
     has_tzid_param: bool
+    has_value_date_mismatch: bool
     has_value_date_param: bool
     recurrence_id: str | None
     summary: str

@@ -13,6 +13,12 @@ from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Any
 
+from .oracle_policy_caldav import (
+    ExpandValueDateMode as ExpandValueDateMode,
+)
+from .oracle_policy_caldav import (
+    NonStandardFilterSupportMode as NonStandardFilterSupportMode,
+)
 from .oracle_policy_propfind import (
     PropfindInfinityMode as PropfindInfinityMode,
 )
@@ -85,19 +91,6 @@ class MultigetOutOfScopeMode(StrEnum):
     RETURN_404 = "RETURN_404"
     RETURN_403 = "RETURN_403"
     MAY_REJECT_TOP_LEVEL = "MAY_REJECT_TOP_LEVEL"
-
-
-class NonStandardFilterSupportMode(StrEnum):
-    """RFC 4791 §7.7: handling non-standard (X-*) names in CALDAV:filter.
-
-    Standard iCalendar components, properties, and parameters MUST be evaluated
-    (RFC 4791 §7.8). For non-standard names, servers MAY either:
-    - `REJECT_UNSUPPORTED`: fail with 403/409 + `<D:error><C:supported-filter/>`.
-    - `EVALUATE`: evaluate the non-standard filter target strictly.
-    """
-
-    REJECT_UNSUPPORTED = "REJECT_UNSUPPORTED"
-    EVALUATE = "EVALUATE"
 
 
 class MemberProppatchEtagMode(StrEnum):
@@ -774,6 +767,9 @@ class PolicyConfig:
     acl_principal_prop_set_property_principal_mode: AclPrincipalPropSetPropertyPrincipalMode = AclPrincipalPropSetPropertyPrincipalMode.INCLUDE_PROPERTY_PRINCIPALS
     principal_search_matching_mode: PrincipalSearchMatchingMode = (
         PrincipalSearchMatchingMode.CASELESS_SUBSTRING
+    )
+    expand_value_date_mode: ExpandValueDateMode = (
+        ExpandValueDateMode.PRESERVE_VALUE_DATE
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

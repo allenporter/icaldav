@@ -233,9 +233,9 @@ def test_expand_all_day_event_preserves_one_day_duration() -> None:
         expand=TimeRange(start="20260103T000000Z", end="20260104T000000Z")
     )
     out = apply_calendar_data_spec(ics, spec, default_tz=ZoneInfo("America/New_York"))
-    assert "DTSTART:20260103T050000Z" in out
-    assert "DTEND:20260104T050000Z" in out
-    assert "VALUE=DATE" not in out
+    assert "DTSTART;VALUE=DATE:20260103" in out
+    assert "RECURRENCE-ID;VALUE=DATE:20260103" in out
+    assert "DTEND" not in out
 
 
 def test_expand_non_recurring_preserves_x_params_and_drops_exrule() -> None:
@@ -961,7 +961,8 @@ def test_expand_recurring_nominal_p1d_fallback_uses_padded_window() -> None:
         ),
         default_tz=ZoneInfo("America/New_York"),
     )
-    assert "DTSTART:20261101T040000Z" in out
+    assert "DTSTART;VALUE=DATE:20261101" in out
+    assert "RECURRENCE-ID;VALUE=DATE:20261101" in out
     assert "SUMMARY:FallBackDay" in out
 
 

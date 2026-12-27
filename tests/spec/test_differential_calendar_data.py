@@ -10,7 +10,7 @@ HTTP/XML `REPORT` round-trips (`calendar-query` and `calendar-multiget`).
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -388,8 +388,22 @@ def _projection_payload_strategy(
     return _build()
 
 
-def _opt_utc(val: datetime | None) -> str | None:
-    return format_utc(val) if val is not None else None
+def _opt_temporal(val: date | datetime | None) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return format_utc(val)
+    return val.strftime("%Y%m%d")
+
+
+def _is_valid_date_token(token: str) -> bool:
+    if len(token) != 8 or not token.isdigit():
+        return False
+    try:
+        date.fromisoformat(token)
+    except ValueError:
+        return False
+    return True
 
 
 def _check_rid_contract(actual_rid: object, exp: ExpectedInstance) -> None:
@@ -398,8 +412,8 @@ def _check_rid_contract(actual_rid: object, exp: ExpectedInstance) -> None:
             actual_rid is None
         ), f"Non-recurring component leaked RECURRENCE-ID: {actual_rid!r}"
         return
-    assert exp.recurrence_id_utc is not None
-    exp_rid = format_utc(exp.recurrence_id_utc)
+    exp_rid = _opt_temporal(exp.recurrence_id)
+    assert exp_rid is not None
     if not exp.is_initial:
         assert (
             actual_rid == exp_rid
@@ -433,10 +447,10 @@ def _assert_expand_matches(actual_ics: str, expected: list[ExpectedInstance]) ->
         expected,
         key=lambda item: (
             item.comp,
-            _opt_utc(item.dtstart_utc) or "",
+            _opt_temporal(item.dtstart) or "",
             item.summary,
-            item.recurrence_id_utc is not None,
-            _opt_utc(item.recurrence_id_utc) or "",
+            item.recurrence_id is not None,
+            _opt_temporal(item.recurrence_id) or "",
         ),
     )
     for actual, exp in zip(actual_sorted, exp_sorted, strict=True):
@@ -444,24 +458,27 @@ def _assert_expand_matches(actual_ics: str, expected: list[ExpectedInstance]) ->
         assert actual["has_tzid_param"] is False, f"Retained TZID param: {actual!r}"
         assert actual["has_range_param"] is False, f"Retained RANGE param: {actual!r}"
         assert (
-            actual["has_value_date_param"] is False
-        ), f"Retained VALUE=DATE: {actual!r}"
+            actual["has_value_date_mismatch"] is False
+        ), f"VALUE=DATE param mismatch: {actual!r}"
         tvals = actual["temporal_values"]
         assert isinstance(tvals, list)
         assert all(
-            is_valid_utc_token(str(tv)) for tv in tvals
-        ), f"Non-UTC token: {tvals!r}"
+            is_valid_utc_token(str(tv)) or _is_valid_date_token(str(tv)) for tv in tvals
+        ), f"Invalid temporal token: {tvals!r}"
+        assert actual["has_value_date_param"] is any(
+            _is_valid_date_token(str(tv)) for tv in tvals
+        ), f"VALUE=DATE presence mismatch: {actual!r}"
         assert (actual["comp"], actual["dtstart"], actual["summary"]) == (
             exp.comp,
-            _opt_utc(exp.dtstart_utc),
+            _opt_temporal(exp.dtstart),
             exp.summary,
         )
         if exp.requires_dtend:
-            assert actual["dtend"] == _opt_utc(
-                exp.dtend_utc
-            ), f"Expected DTEND {_opt_utc(exp.dtend_utc)!r}, got {actual['dtend']!r}"
+            assert actual["dtend"] == _opt_temporal(
+                exp.dtend
+            ), f"Expected DTEND {_opt_temporal(exp.dtend)!r}, got {actual['dtend']!r}"
         elif actual["dtend"] is not None:
-            assert actual["dtend"] == _opt_utc(exp.dtend_utc)
+            assert actual["dtend"] == _opt_temporal(exp.dtend)
         _check_rid_contract(actual["recurrence_id"], exp)
 
 
@@ -1149,7 +1166,7 @@ def test_diff_expand_this_and_future_direct(
 def test_diff_expand_implicit_all_day_dst_direct(
     base_day: tuple[int, int, int], win_hour: int
 ) -> None:
-    """I-QUERY-013: implicit 1-day `VALUE=DATE` VEVENT without `DURATION` synthesizes nominal UTC `DTEND`."""
+    """I-QUERY-013: implicit 1-day `VALUE=DATE` VEVENT preserves `VALUE=DATE` without synthesizing `DTEND`."""
     d_tok = f"{base_day[0]:04d}{base_day[1]:02d}{base_day[2]:02d}"
     ics = _vcal(*_vevent("ad-1", "AllDay", f"DTSTART;VALUE=DATE:{d_tok}"))
     win_start = datetime(base_day[0], base_day[1], base_day[2], win_hour, 0, tzinfo=UTC)
@@ -1752,11 +1769,9 @@ def _assert_combo_expanded_vevents(
     assert len(actual_events) == len(exp_instances)
     exp_by_key = sorted(
         (
-            format_utc(inst.dtstart_utc) if inst.dtstart_utc is not None else None,
+            _opt_temporal(inst.dtstart),
             inst.summary,
-            format_utc(inst.recurrence_id_utc)
-            if inst.recurrence_id_utc is not None
-            else None,
+            _opt_temporal(inst.recurrence_id),
             inst.is_initial,
         )
         for inst in exp_instances
