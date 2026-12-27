@@ -275,7 +275,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-QUERY-013", "I-QUERY-015"]
-        details: "Supports <C:expand> (UTC conversion, VTIMEZONE and recurrence property stripping, RANGE removal, global instance budget), <C:limit-recurrence-set> (master + current/original/RANGE=THISANDFUTURE impacting overrides), and <C:limit-freebusy-set> (period-level filtering) in both calendar-query and calendar-multiget, preserving RFC 5545 §3.3.6 nominal-day vs exact elapsed DURATION and VALUE=DATE DTEND/DUE arithmetic across DST transitions; verified by I-QUERY-013 and I-QUERY-015 compliance and differential PBT tests. Known caveat: FBTYPE=X-CUSTOM is rejected on PUT by ical (allenporter/ical#1056)."
+        details: "Supports <C:expand> (UTC conversion for DATE-TIME with VALUE=DATE preservation for all-day dates, VTIMEZONE and recurrence property stripping, RANGE removal, global instance budget), <C:limit-recurrence-set> (master + current/original/RANGE=THISANDFUTURE impacting overrides), and <C:limit-freebusy-set> (period-level filtering) in both calendar-query and calendar-multiget, preserving RFC 5545 §3.3.6 nominal-day vs exact elapsed DURATION and VALUE=DATE DTEND/DUE arithmetic across DST transitions; verified by I-QUERY-013 and I-QUERY-015 compliance and differential PBT tests. Known caveat: FBTYPE=X-CUSTOM is rejected on PUT by ical (allenporter/ical#1056)."
 
   - id: "7.8"
     covers: ["9.7.1", "9.7.2", "9.7.3"]

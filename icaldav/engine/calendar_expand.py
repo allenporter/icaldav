@@ -23,7 +23,6 @@ from icaldav.engine.duration import (
 )
 from icaldav.engine.recurrence_overlap import (
     RecurringItem,
-    date_day_bounds_utc,
     item_overlaps_window,
     to_utc_clamped,
 )
@@ -37,6 +36,7 @@ from icaldav.engine.time_range import (
 )
 from icaldav.protocol import (
     ICAL_RANGE_THISANDFUTURE,
+    ICAL_VALUE_DATE,
     ICalComponent,
     ICalParam,
     ICalProp,
@@ -85,6 +85,10 @@ COMP_LIST_ATTRS: dict[str, str] = {
 
 def _format_utc(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _format_date(d: date) -> str:
+    return d.strftime("%Y%m%d")
 
 
 def parse_ical_temporal(raw: str) -> date | datetime | None:
@@ -137,40 +141,54 @@ def _filter_params(
     return kept or None
 
 
-def _convert_prop_to_utc(
+def _with_value_date_param(
+    params: Sequence[ParsedPropertyParameter] | None, drop: frozenset[str]
+) -> list[ParsedPropertyParameter]:
+    kept = _filter_params(params, drop) or []
+    return [
+        *kept,
+        ParsedPropertyParameter(name=ICalParam.VALUE, values=[ICAL_VALUE_DATE]),
+    ]
+
+
+def _normalize_temporal_prop(
     prop: ParsedProperty,
     *,
     model_val: date | datetime | None,
     vtimezones: dict[str, tzinfo],
     default_tz: tzinfo,
-    strip_range: bool,
 ) -> ParsedProperty:
     pname = prop.name.upper()
     drop_base = (
         frozenset({ICalParam.TZID, ICalParam.VALUE, ICalParam.RANGE})
-        if strip_range and pname == ICalProp.RECURRENCE_ID
+        if pname == ICalProp.RECURRENCE_ID
         else frozenset({ICalParam.TZID, ICalParam.VALUE})
     )
     if model_val is not None:
+        val, tz = model_val, default_tz
+    else:
+        has_tzid = any(p.name.upper() == ICalParam.TZID for p in (prop.params or ()))
+        if pname not in _UTC_CONVERT_PROPS and not has_tzid:
+            return prop
+        tz = _prop_tz(prop, vtimezones, default_tz)
+        parsed = parse_ical_temporal(prop.value)
+        if parsed is None:
+            return ParsedProperty(
+                name=prop.name,
+                value=prop.value,
+                params=_filter_params(prop.params, frozenset({ICalParam.TZID})),
+            )
+        val = parsed
+    if not isinstance(val, datetime):
+        # RFC 4791 §9.6.5 converts zoned DATE-TIME to UTC; preserve VALUE=DATE all-day dates.
         return ParsedProperty(
             name=prop.name,
-            value=_format_utc(to_utc_clamped(model_val, default_tz)),
-            params=_filter_params(prop.params, drop_base),
-        )
-    has_tzid = any(p.name.upper() == ICalParam.TZID for p in (prop.params or ()))
-    if pname not in _UTC_CONVERT_PROPS and not has_tzid:
-        return prop
-    tz = _prop_tz(prop, vtimezones, default_tz)
-    parsed = parse_ical_temporal(prop.value)
-    if parsed is None:
-        return ParsedProperty(
-            name=prop.name,
-            value=prop.value,
-            params=_filter_params(prop.params, frozenset({ICalParam.TZID})),
+            value=_format_date(val),
+            params=_with_value_date_param(prop.params, drop_base),
         )
     return ParsedProperty(
         name=prop.name,
-        value=_format_utc(to_utc_clamped(parsed, tz)),
+        value=_format_utc(to_utc_clamped(val, tz)),
         params=_filter_params(prop.params, drop_base),
     )
 
@@ -205,7 +223,7 @@ def _normalize_expanded_component(
     vtimezones: dict[str, tzinfo],
     default_tz: tzinfo,
 ) -> ParsedComponent:
-    """Strip recurrence rules and convert date/zoned date-time properties to UTC."""
+    """Strip recurrence rules, preserve `VALUE=DATE` values, and convert `DATE-TIME` properties to UTC."""
     temporal_map = _model_temporal_map(item)
     props: list[ParsedProperty] = []
     for prop in comp.properties:
@@ -213,24 +231,12 @@ def _normalize_expanded_component(
         if pname in _RECURRENCE_PROPS:
             continue
         props.append(
-            _convert_prop_to_utc(
+            _normalize_temporal_prop(
                 prop,
                 model_val=temporal_map.get(pname),
                 vtimezones=vtimezones,
                 default_tz=default_tz,
-                strip_range=True,
             )
-        )
-    if (
-        isinstance(item, Event)
-        and item.dtstart is not None
-        and not isinstance(item.dtstart, datetime)
-        and item.dtend is None
-        and item.duration is None
-    ):
-        _, day_end_utc = date_day_bounds_utc(item.dtstart, default_tz)
-        props.append(
-            ParsedProperty(name=ICalProp.DTEND, value=_format_utc(day_end_utc))
         )
     sub_comps = [
         _normalize_expanded_component(sub, None, vtimezones, default_tz)

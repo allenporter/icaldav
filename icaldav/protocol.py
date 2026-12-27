@@ -36,6 +36,9 @@ ICAL_VERSION = "2.0"
 ICAL_RANGE_THISANDFUTURE = "THISANDFUTURE"
 """iCalendar RECURRENCE-ID RANGE parameter value (RFC 5545 §3.2.13)."""
 
+ICAL_VALUE_DATE = "DATE"
+"""iCalendar VALUE parameter value for calendar dates without time (RFC 5545 §3.3.4)."""
+
 
 class CalDavProp(StrEnum):
     """Standard CalDAV property local tag names (RFC 4791)."""
