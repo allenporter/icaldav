@@ -6,7 +6,7 @@ import hashlib
 
 import pytest
 
-from icaldav.webdav.client.exceptions import parse_www_authenticate
+from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.server.digest_auth import (
     DigestAlgorithm,
     DigestAuthProvider,

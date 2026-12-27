@@ -14,7 +14,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import PrincipalInfo
-from icaldav.webdav.client.exceptions import parse_www_authenticate
+from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.server.auth import (
     DigestAlgorithm,
     DigestAuthProvider,
