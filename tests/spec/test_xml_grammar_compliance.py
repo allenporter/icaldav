@@ -1,4 +1,4 @@
-"""Cross-parser XML grammar compliance matrix and Hypothesis fuzzer (`I-XML-002`).
+"""Cross-parser XML grammar compliance matrix and Hypothesis fuzzer (`I-XML-002`, `I-XML-003`).
 
 Covers RFC 4918 §14/§17, RFC 3744 §5.5/§9/§10, RFC 4791 §1.2/§9, RFC 6578 §6,
 and RFC 3253 §3.8 across every WebDAV and CalDAV request XML parser.

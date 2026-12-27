@@ -1,4 +1,4 @@
-"""Clean-room XML namespace, error format, and grammar extensibility predicates (`I-XML-001`, `I-XML-002`)."""
+"""Clean-room XML namespace, error format, extensibility, and content predicates (`I-XML-001`–`I-XML-003`)."""
 
 from __future__ import annotations
 
@@ -77,16 +77,16 @@ _XML_002_ALLOWED_MESSAGES: dict[str, str] = {
     "foreign_extension_ignored": "RFC 4918 §17: foreign-namespace extension must be ignored",
     "valid_order_and_empty_prop_accepted": "RFC 4918 §17: valid child ordering or empty DAV:prop must succeed",
 }
-_XML_002_400_MESSAGES: dict[str, str] = {
-    "reserved_ns_child_rejected": "RFC 4918 §17 / RFC 4791 §1.2: unexpected reserved-namespace child must return 400",
+_XML_003_400_MESSAGES: dict[str, str] = {
     "non_xml_whitespace_or_text_rejected": "RFC 4918 §14.18 / XML 1.0 S: non-XML whitespace or text in element-only container must return 400",
+    "pcdata_child_element_rejected": "RFC 4918 §17: child element inside #PCDATA element must return 400",
 }
 
 
-def _check_xml_grammar_and_extensibility(
+def _check_xml_extensibility_and_ordering(
     ex: InvariantExample, _policy: PolicyConfig
 ) -> list[str]:
-    """I-XML-002: RFC 4918 §14.18/§17 extensibility, whitespace, reservation, and order rules."""
+    """I-XML-002: RFC 4918 §17 extensibility, reserved-namespace enforcement, and element ordering."""
     op = ex.operation or {}
     resp = ex.response or {}
     kind = op.get("kind")
@@ -103,14 +103,31 @@ def _check_xml_grammar_and_extensibility(
                 f"{_XML_002_ALLOWED_MESSAGES[kind]}: response body did not match expected semantics"
             )
         return violations
-    if isinstance(kind, str) and kind in _XML_002_400_MESSAGES:
+    if kind == "reserved_ns_child_rejected":
         if status != 400:
-            return [f"{_XML_002_400_MESSAGES[kind]}, got {status!r}"]
+            return [
+                f"RFC 4918 §17 / RFC 4791 §1.2: unexpected reserved-namespace child must return 400, got {status!r}"
+            ]
         return []
     raise ValueError(f"Unknown I-XML-002 operation kind: {kind!r}")
 
 
+def _check_xml_element_only_and_pcdata_content(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-XML-003: RFC 4918 §14.18 element-only whitespace and §17 #PCDATA content rules."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    if isinstance(kind, str) and kind in _XML_003_400_MESSAGES:
+        if resp.get("status") != 400:
+            return [f"{_XML_003_400_MESSAGES[kind]}, got {resp.get('status')!r}"]
+        return []
+    raise ValueError(f"Unknown I-XML-003 operation kind: {kind!r}")
+
+
 XML_PREDICATES: dict[str, InvariantPredicate] = {
     "xml_namespace_and_error_format": _check_xml_namespace_and_error_format,
-    "xml_grammar_and_extensibility": _check_xml_grammar_and_extensibility,
+    "xml_extensibility_and_ordering": _check_xml_extensibility_and_ordering,
+    "xml_element_only_and_pcdata_content": _check_xml_element_only_and_pcdata_content,
 }
