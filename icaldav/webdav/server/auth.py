@@ -1,9 +1,11 @@
-"""Opt-in HTTP Basic and Bearer authentication middleware for `WebDavRouter`.
+"""Opt-in HTTP Digest, Basic, and Bearer authentication middleware for `WebDavRouter`.
 
 RFC References:
     - RFC 9110 Section 11.6: HTTP Authentication (Authorization, WWW-Authenticate, 401).
+    - RFC 7616: HTTP Digest Access Authentication.
     - RFC 7617: The 'Basic' HTTP Authentication Scheme.
     - RFC 6750: The OAuth 2.0 Authorization Framework: Bearer Token Usage.
+    - RFC 4918 Section 20.1: Authentication of Clients (Digest & Basic-over-TLS).
 """
 
 from __future__ import annotations
@@ -19,6 +21,11 @@ from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
 from multidict import CIMultiDict
 
+from icaldav.webdav.auth import (
+    DigestAlgorithm,
+    escape_quoted_string,
+    validate_realm,
+)
 from icaldav.webdav.engine.models import PropfindMode
 from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import (
@@ -29,6 +36,11 @@ from icaldav.webdav.protocol import (
     decode_wire_path_segments,
 )
 from icaldav.webdav.server.access import USER_REQUEST_KEY, current_user
+from icaldav.webdav.server.digest_auth import (
+    DigestAuthProvider,
+    DigestHa1Lookup,
+    dict_digest_verifier,
+)
 from icaldav.webdav.server.http import (
     REQUEST_PROPFIND_KEY,
     DavHttpError,
@@ -36,6 +48,20 @@ from icaldav.webdav.server.http import (
 from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.propfind import parse_propfind_request
+
+__all__ = [
+    "BasicVerifier",
+    "BearerVerifier",
+    "DigestAlgorithm",
+    "DigestAuthProvider",
+    "DigestHa1Lookup",
+    "HttpAuthConfig",
+    "create_auth_middleware",
+    "create_default_user_middleware",
+    "dict_basic_verifier",
+    "dict_bearer_verifier",
+    "dict_digest_verifier",
+]
 
 type BasicVerifier = Callable[[str, str], Awaitable[str | None]]
 type BearerVerifier = Callable[[str], Awaitable[str | None]]
@@ -52,17 +78,6 @@ def _digest(value: str) -> bytes:
 def _is_printable_ascii(value: str) -> bool:
     """Return True iff every character in `value` is printable ASCII (0x21..0x7E)."""
     return bool(value) and all(0x21 <= ord(ch) <= 0x7E for ch in value)
-
-
-def _validate_realm(realm: str) -> None:
-    """Reject non-ASCII or HTTP control characters in a WWW-Authenticate realm (RFC 9110 §5.6.4)."""
-    if any(ord(ch) < 0x20 or ord(ch) >= 0x7F for ch in realm):
-        raise ValueError("realm must contain only printable ASCII characters")
-
-
-def _escape_quoted_string(value: str) -> str:
-    """Escape backslashes and double quotes for an RFC 9110 §5.6.4 quoted-string."""
-    return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def dict_basic_verifier(users: Mapping[str, str]) -> BasicVerifier:
@@ -110,46 +125,97 @@ def dict_bearer_verifier(tokens: Mapping[str, str]) -> BearerVerifier:
 
 @dataclass(frozen=True)
 class HttpAuthConfig:
-    """Configuration for opt-in HTTP Basic/Bearer authentication middleware.
+    """Configuration for opt-in HTTP Digest/Basic/Bearer authentication middleware.
 
     When `allow_anonymous` is True, requests without an `Authorization` header
     proceed unauthenticated (`current_user(request) is None`), except that
     unauthenticated `PROPFIND` requests retrieving `DAV:current-user-principal`
-    still return `401 Unauthorized` per RFC 6764 §7. Present but invalid
-    `Authorization` headers always return `401 Unauthorized`.
+    still return `401 Unauthorized` per RFC 6764 §7 (or `403 Forbidden` when only
+    Basic auth is configured with `require_tls_for_basic=True` on an insecure
+    channel). Present but invalid `Authorization` headers never downgrade.
+
+    `require_tls_for_basic` defaults to `False` for backwards compatibility with
+    local loopback development and existing deployments behind TLS-terminating
+    proxies; enable it to enforce RFC 4918 §20.1 Basic-over-TLS strictly. When
+    `trust_forwarded_proto` is `True`, only enable it behind a reverse proxy that
+    unconditionally strips and overwrites client-supplied `X-Forwarded-Proto`.
     """
 
     basic_verifier: BasicVerifier | None = None
     bearer_verifier: BearerVerifier | None = None
+    digest_provider: DigestAuthProvider | None = None
     realm: str = "WebDAV"
     allow_anonymous: bool = False
     exempt_paths: frozenset[str] = frozenset()
+    require_tls_for_basic: bool = False
+    trust_forwarded_proto: bool = False
 
     def __post_init__(self) -> None:
-        if self.basic_verifier is None and self.bearer_verifier is None:
+        if (
+            self.basic_verifier is None
+            and self.bearer_verifier is None
+            and self.digest_provider is None
+        ):
             raise ValueError(
-                "HttpAuthConfig requires at least one of basic_verifier or bearer_verifier"
+                "HttpAuthConfig requires at least one of basic_verifier, "
+                "bearer_verifier, or digest_provider"
             )
-        _validate_realm(self.realm)
+        validate_realm(self.realm)
+        if (
+            self.digest_provider is not None
+            and self.digest_provider.realm != self.realm
+        ):
+            raise ValueError(
+                "digest_provider.realm must match HttpAuthConfig.realm "
+                f"({self.digest_provider.realm!r} != {self.realm!r})"
+            )
 
 
-def _unauthorized_error(
-    config: HttpAuthConfig, *, bearer_invalid_token: bool = False
+def _is_secure_request(request: web.Request, config: HttpAuthConfig) -> bool:
+    """Return True if the request arrived over TLS (or trusted single `X-Forwarded-Proto: https`)."""
+    if request.secure:
+        return True
+    if not config.trust_forwarded_proto:
+        return False
+    forwarded = request.headers.getall(HttpHeader.X_FORWARDED_PROTO, [])
+    return len(forwarded) == 1 and forwarded[0].strip().lower() == "https"
+
+
+def _auth_error(
+    request: web.Request,
+    config: HttpAuthConfig,
+    *,
+    bearer_invalid_token: bool = False,
+    digest_stale: bool = False,
+    digest_stale_algorithm: DigestAlgorithm | None = None,
 ) -> DavHttpError:
-    """Build a 401 Unauthorized error with RFC-compliant WWW-Authenticate headers."""
-    escaped_realm = _escape_quoted_string(config.realm)
+    """Build a 401 (with challenges) or 403 (when only Basic is configured over insecure HTTP)."""
+    escaped_realm = escape_quoted_string(config.realm)
     headers: CIMultiDict[str] = CIMultiDict()
-    if config.basic_verifier is not None:
-        headers.add(
-            HttpHeader.WWW_AUTHENTICATE,
-            f'Basic realm="{escaped_realm}", charset="UTF-8"',
-        )
+    allow_basic = config.basic_verifier is not None and (
+        not config.require_tls_for_basic or _is_secure_request(request, config)
+    )
+    if config.digest_provider is not None:
+        for challenge in config.digest_provider.build_challenges(
+            stale=digest_stale, stale_algorithm=digest_stale_algorithm
+        ):
+            headers.add(HttpHeader.WWW_AUTHENTICATE, challenge)
     if config.bearer_verifier is not None:
         bearer_challenge = f'Bearer realm="{escaped_realm}"'
         if bearer_invalid_token:
             bearer_challenge += ', error="invalid_token"'
         headers.add(HttpHeader.WWW_AUTHENTICATE, bearer_challenge)
+    if allow_basic:
+        headers.add(
+            HttpHeader.WWW_AUTHENTICATE,
+            f'Basic realm="{escaped_realm}", charset="UTF-8"',
+        )
     headers.add(HttpHeader.CACHE_CONTROL, "no-store")
+    if HttpHeader.WWW_AUTHENTICATE not in headers:
+        # RFC 9110 §15.5.2 requires 401 to carry at least one challenge; avoid emitting Basic over HTTP.
+        return DavHttpError(
+            403, "TLS required for Basic authentication", headers=headers
+        )
     return DavHttpError(401, "Unauthorized", headers=headers)
 
 
@@ -167,9 +233,13 @@ def _parse_authorization_header(header: str) -> tuple[str, str] | None:
     return scheme.lower(), credentials
 
 
-async def _authenticate_basic(config: HttpAuthConfig, credentials: str) -> str | None:
-    """Validate RFC 7617 Basic credentials and return authenticated user_id or None."""
+async def _authenticate_basic(
+    request: web.Request, config: HttpAuthConfig, credentials: str
+) -> str | None:
+    """Validate RFC 7617 Basic credentials when permitted on this channel."""
     if config.basic_verifier is None or not _is_printable_ascii(credentials):
+        return None
+    if config.require_tls_for_basic and not _is_secure_request(request, config):
         return None
     try:
         decoded_bytes = base64.b64decode(credentials, validate=True)
@@ -191,26 +261,42 @@ async def _authenticate_bearer(config: HttpAuthConfig, credentials: str) -> str 
     return user_id if user_id and user_id.strip() else None
 
 
-async def _authenticate_header(config: HttpAuthConfig, header: str) -> str:
-    """Authenticate a single `Authorization` header, returning user_id or raising 401."""
+async def _authenticate_header(
+    request: web.Request, config: HttpAuthConfig, header: str
+) -> str:
+    """Authenticate a single `Authorization` header, returning user_id or raising 401/403."""
     parsed = _parse_authorization_header(header)
     if parsed is None:
-        raise _unauthorized_error(config)
+        raise _auth_error(request, config)
 
     scheme, credentials = parsed
+    if scheme == "digest" and config.digest_provider is not None:
+        result = await config.digest_provider.authenticate(
+            request.method, request.raw_path, credentials
+        )
+        if result.user_id is not None:
+            return result.user_id
+        raise _auth_error(
+            request,
+            config,
+            digest_stale=result.stale,
+            digest_stale_algorithm=result.algorithm,
+        )
     if scheme == "basic":
-        user_id = await _authenticate_basic(config, credentials)
+        user_id = await _authenticate_basic(request, config, credentials)
         if user_id is not None:
             return user_id
-        raise _unauthorized_error(config)
+        raise _auth_error(request, config)
     if scheme == "bearer":
         user_id = await _authenticate_bearer(config, credentials)
         if user_id is not None:
             return user_id
-        raise _unauthorized_error(
-            config, bearer_invalid_token=config.bearer_verifier is not None
+        raise _auth_error(
+            request,
+            config,
+            bearer_invalid_token=config.bearer_verifier is not None,
         )
-    raise _unauthorized_error(config)
+    raise _auth_error(request, config)
 
 
 async def _requires_auth_for_anonymous_propfind(request: web.Request) -> bool:
@@ -257,7 +343,7 @@ def _is_exempt_request(
 def create_auth_middleware(
     config: HttpAuthConfig, *, base_path: str = ""
 ) -> Middleware:
-    """Create an aiohttp middleware enforcing HTTP Basic/Bearer authentication."""
+    """Create an aiohttp middleware enforcing HTTP Digest/Basic/Bearer authentication."""
 
     @web.middleware
     async def _auth_middleware(
@@ -273,13 +359,13 @@ def create_auth_middleware(
                 and not await _requires_auth_for_anonymous_propfind(request)
             ):
                 return await handler(request)
-            return _unauthorized_error(config).to_response()
+            return _auth_error(request, config).to_response()
         if len(auth_headers) > 1:
-            return _unauthorized_error(config).to_response()
+            return _auth_error(request, config).to_response()
 
         try:
             request[USER_REQUEST_KEY] = await _authenticate_header(
-                config, auth_headers[0]
+                request, config, auth_headers[0]
             )
         except DavHttpError as err:
             return err.to_response()

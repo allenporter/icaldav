@@ -428,7 +428,8 @@ sections:
     title: "Authentication of Clients"
     requirements:
       - id: "REQ-4918-20.1-1"
-        summary: "Must support HTTP Digest auth or protect HTTP Basic auth over TLS."
+        summary: "Must support HTTP Digest auth and restrict HTTP Basic auth to secure connections."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "Basic and Bearer auth are implemented in server/auth.py; HTTP Digest auth is not implemented and TLS gating for Basic auth is left to deployment reverse proxies."
+        invariants: ["I-AUTH-001"]
+        details: "Server/client HTTP Digest auth (RFC 7616 SHA-256 and MD5, qop=\"auth\", stale=true, replay tracking) and opt-in Basic-over-TLS enforcement (require_tls_for_basic / BasicAuth require_tls) are implemented and covered by I-AUTH-001. Remains partially_implemented/prototype because Basic-over-HTTP stays allowed by default for backwards compatibility until promotion/closure."

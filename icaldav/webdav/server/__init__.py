@@ -1,9 +1,13 @@
 """Self-contained WebDAV server router, auth config, policy contracts, and extension registries."""
 
 from icaldav.webdav.server.auth import (
+    DigestAlgorithm,
+    DigestAuthProvider,
+    DigestHa1Lookup,
     HttpAuthConfig,
     dict_basic_verifier,
     dict_bearer_verifier,
+    dict_digest_verifier,
 )
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.server.observers import MutationObserver
@@ -17,6 +21,9 @@ from icaldav.webdav.server.router import WebDavRouter, create_app
 __all__ = [
     "DavHttpError",
     "DefaultWebDavPolicy",
+    "DigestAlgorithm",
+    "DigestAuthProvider",
+    "DigestHa1Lookup",
     "HttpAuthConfig",
     "MutationObserver",
     "WebDavExtensions",
@@ -25,4 +32,5 @@ __all__ = [
     "create_app",
     "dict_basic_verifier",
     "dict_bearer_verifier",
+    "dict_digest_verifier",
 ]

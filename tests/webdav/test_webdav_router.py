@@ -1496,7 +1496,10 @@ async def test_http_auth_config_basic_and_bearer(aiohttp_client) -> None:
 
     unauth = await client.get("/doc.txt")
     assert unauth.status == 401
-    assert 'Basic realm="WebDAV"' in unauth.headers["WWW-Authenticate"]
+    assert unauth.headers.getall("WWW-Authenticate") == [
+        'Bearer realm="WebDAV"',
+        'Basic realm="WebDAV", charset="UTF-8"',
+    ]
 
     ok = await client.put(
         "/doc.txt",

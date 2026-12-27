@@ -1,4 +1,4 @@
-"""Opt-in HTTP Basic and Bearer authentication middleware for `CalDavRouter`.
+"""Opt-in HTTP Digest, Basic, and Bearer authentication middleware for `CalDavRouter`.
 
 Re-exports the generic WebDAV auth primitives from `icaldav.webdav.server.auth`
 with CalDAV-specific `realm` and `/.well-known/caldav` exemption defaults.
@@ -10,26 +10,34 @@ from dataclasses import dataclass
 
 from icaldav.protocol import WELL_KNOWN_CALDAV
 from icaldav.webdav.server.auth import (
-    BasicVerifier as BasicVerifier,
-)
-from icaldav.webdav.server.auth import (
-    BearerVerifier as BearerVerifier,
+    BasicVerifier,
+    BearerVerifier,
+    DigestAlgorithm,
+    DigestAuthProvider,
+    DigestHa1Lookup,
+    create_auth_middleware,
+    create_default_user_middleware,
+    dict_basic_verifier,
+    dict_bearer_verifier,
+    dict_digest_verifier,
 )
 from icaldav.webdav.server.auth import (
     HttpAuthConfig as WebDavHttpAuthConfig,
 )
-from icaldav.webdav.server.auth import (
-    create_auth_middleware as create_auth_middleware,
-)
-from icaldav.webdav.server.auth import (
-    create_default_user_middleware as create_default_user_middleware,
-)
-from icaldav.webdav.server.auth import (
-    dict_basic_verifier as dict_basic_verifier,
-)
-from icaldav.webdav.server.auth import (
-    dict_bearer_verifier as dict_bearer_verifier,
-)
+
+__all__ = [
+    "BasicVerifier",
+    "BearerVerifier",
+    "DigestAlgorithm",
+    "DigestAuthProvider",
+    "DigestHa1Lookup",
+    "HttpAuthConfig",
+    "create_auth_middleware",
+    "create_default_user_middleware",
+    "dict_basic_verifier",
+    "dict_bearer_verifier",
+    "dict_digest_verifier",
+]
 
 
 @dataclass(frozen=True)

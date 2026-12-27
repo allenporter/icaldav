@@ -423,6 +423,7 @@ class HttpHeader(StrEnum):
     TRANSFER_ENCODING = "Transfer-Encoding"
     WWW_AUTHENTICATE = "WWW-Authenticate"
     X_CONTENT_TYPE_OPTIONS = "X-Content-Type-Options"
+    X_FORWARDED_PROTO = "X-Forwarded-Proto"
 
 
 class MediaType(StrEnum):

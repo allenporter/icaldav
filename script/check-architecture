@@ -64,14 +64,27 @@ ALLOWED_LAYER_IMPORTS: dict[str, frozenset[str]] = {
     ),
     "webdav.__init__": frozenset(),
     "webdav.protocol": frozenset(),
+    "webdav.auth": frozenset(),
     "webdav.store": frozenset({"webdav.protocol"}),
     "webdav.engine": frozenset({"webdav.protocol", "webdav.store"}),
     "webdav.xml": frozenset({"webdav.protocol", "webdav.store", "webdav.engine"}),
     "webdav.client": frozenset(
-        {"webdav.protocol", "webdav.store", "webdav.engine", "webdav.xml"}
+        {
+            "webdav.protocol",
+            "webdav.auth",
+            "webdav.store",
+            "webdav.engine",
+            "webdav.xml",
+        }
     ),
     "webdav.server": frozenset(
-        {"webdav.protocol", "webdav.store", "webdav.engine", "webdav.xml"}
+        {
+            "webdav.protocol",
+            "webdav.auth",
+            "webdav.store",
+            "webdav.engine",
+            "webdav.xml",
+        }
     ),
 }
 
@@ -85,6 +98,15 @@ FORBIDDEN_EXTERNAL_IMPORTS: dict[str, tuple[str, ...]] = {
     "server": ("ical", "aiosqlite", "sqlite3"),
     "webdav.__init__": ("aiohttp", "xml", "defusedxml", "ical", "aiosqlite", "sqlite3"),
     "webdav.protocol": (
+        "aiohttp",
+        "xml",
+        "defusedxml",
+        "ical",
+        "aiosqlite",
+        "sqlite3",
+        "yarl",
+    ),
+    "webdav.auth": (
         "aiohttp",
         "xml",
         "defusedxml",

@@ -14,11 +14,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Self
+from urllib.parse import urlsplit
 
 import aiohttp
 from yarl import URL
 
-from icaldav.webdav.client.auth import AuthProvider
+from icaldav.webdav.client.auth import AuthProvider, BasicAuth, DigestAuth
+from icaldav.webdav.client.auth.digest import send_with_digest_auth
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavPreconditionError,
@@ -391,6 +393,55 @@ class WebDavTransport:
             req_kwargs["ssl"] = self._request_ssl
         return req_kwargs
 
+    async def _send_attempt(
+        self,
+        session: aiohttp.ClientSession,
+        method: str,
+        url: str | URL,
+        *,
+        headers: Mapping[str, str] | None,
+        data: bytes | str | AsyncIterable[bytes] | None,
+        allow_redirects: bool,
+        send_auth: bool,
+        replayable: bool,
+    ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
+        if send_auth and isinstance(self.auth, DigestAuth):
+            return await send_with_digest_auth(
+                session,
+                self.auth,
+                method,
+                url,
+                headers=headers,
+                data=data,
+                allow_redirects=allow_redirects,
+                replayable=replayable,
+                build_kwargs=self._build_request_kwargs,
+            )
+        req_headers = dict(headers) if headers else {}
+        if send_auth and self.auth is not None:
+            if (
+                isinstance(self.auth, BasicAuth)
+                and self.auth.require_tls
+                and urlsplit(str(url)).scheme.lower() != "https"
+            ):
+                raise WebDavAuthError(
+                    url=str(url),
+                    status=0,
+                    message="Refusing to send HTTP Basic credentials over non-HTTPS URL",
+                )
+            auth_header = await self.auth.get_auth_header(session=session)
+            if auth_header:
+                _set_header(req_headers, HttpHeader.AUTHORIZATION, auth_header)
+        return await send_with_safe_redirects(
+            session,
+            method,
+            url,
+            headers=req_headers,
+            data=data,
+            allow_redirects=allow_redirects,
+            build_kwargs=self._build_request_kwargs,
+        )
+
     async def _acquire_response(
         self,
         session: aiohttp.ClientSession,
@@ -413,23 +464,16 @@ class WebDavTransport:
         )
 
         for attempt in range(max_retries + 1):
-            req_headers = dict(headers) if headers else {}
-            auth_header = (
-                await self.auth.get_auth_header(session=session)
-                if send_auth and self.auth is not None
-                else None
-            )
-            if auth_header:
-                req_headers[HttpHeader.AUTHORIZATION] = auth_header
             try:
-                resp, attempt_stack = await send_with_safe_redirects(
+                resp, attempt_stack = await self._send_attempt(
                     session,
                     method,
                     url,
-                    headers=req_headers,
+                    headers=headers,
                     data=data,
                     allow_redirects=allow_redirects,
-                    build_kwargs=self._build_request_kwargs,
+                    send_auth=send_auth,
+                    replayable=replayable,
                 )
             except aiohttp.ClientSSLError:
                 raise
