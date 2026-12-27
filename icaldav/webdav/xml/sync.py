@@ -14,8 +14,9 @@ from icaldav.webdav.engine.models import WebDavSyncQuery
 from icaldav.webdav.protocol import SyncLevel
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import (
+    XML_WHITESPACE,
     append_prop_elements,
-    assert_element_only,
+    assert_allowed_children,
     optional_single_child,
     parse_clark_tag,
     parse_http_status,
@@ -99,15 +100,23 @@ def build_sync_collection_xml(
     return serialize_xml(root)
 
 
+_ALLOWED_SYNC_COLLECTION_CHILDREN = frozenset(
+    {DAV_SYNC_TOKEN, _DAV_SYNC_LEVEL, _DAV_LIMIT, DAV_PROP}
+)
+_ALLOWED_SYNC_LIMIT_CHILDREN = frozenset({_DAV_NRESULTS})
+
+
 def _parse_sync_limit(limit_elem: ET.Element) -> int:
     """Parse `<DAV:limit><DAV:nresults>` into a positive ASCII integer (RFC 5323 §5.17)."""
-    assert_element_only(limit_elem, "DAV:limit")
+    assert_allowed_children(
+        limit_elem, "DAV:limit", (DAV,), _ALLOWED_SYNC_LIMIT_CHILDREN
+    )
     nresults_elem = require_single_child(
         limit_elem, _DAV_NRESULTS, "DAV:nresults", parent_label="DAV:limit"
     )
     if len(nresults_elem) != 0:
         raise ValueError("DAV:nresults must contain only character data")
-    raw = (nresults_elem.text or "").strip()
+    raw = (nresults_elem.text or "").strip(XML_WHITESPACE)
     if not raw or not raw.isascii() or not raw.isdigit():
         raise ValueError(f"Invalid DAV:nresults value: {raw!r}")
     value = int(raw)
@@ -116,10 +125,14 @@ def _parse_sync_limit(limit_elem: ET.Element) -> int:
     return value
 
 
-def parse_sync_collection_request(xml_bytes: bytes) -> WebDavSyncQuery:
-    """Parse a generic RFC 6578 `<DAV:sync-collection>` REPORT request body."""
+def parse_sync_collection_elements(
+    xml_bytes: bytes,
+) -> tuple[str, str, int | None, ET.Element]:
+    """Validate `<DAV:sync-collection>` and return `(sync_token, sync_level, limit, prop_elem)`."""
     root = parse_xml(xml_bytes, expected_root=DAV_SYNC_COLLECTION)
-    assert_element_only(root, "DAV:sync-collection")
+    assert_allowed_children(
+        root, "DAV:sync-collection", (DAV,), _ALLOWED_SYNC_COLLECTION_CHILDREN
+    )
     token_elem = require_single_child(
         root, DAV_SYNC_TOKEN, "DAV:sync-token", parent_label="DAV:sync-collection"
     )
@@ -133,12 +146,23 @@ def parse_sync_collection_request(xml_bytes: bytes) -> WebDavSyncQuery:
     prop_elem = require_single_child(
         root, DAV_PROP, "DAV:prop", parent_label="DAV:sync-collection"
     )
-    props = parse_prop_tag_list(prop_elem, "DAV:prop")
     limit_elem = optional_single_child(root, _DAV_LIMIT, "DAV:limit")
     limit = _parse_sync_limit(limit_elem) if limit_elem is not None else None
+    return (
+        (token_elem.text or "").strip(XML_WHITESPACE),
+        (level_elem.text or "").strip(XML_WHITESPACE),
+        limit,
+        prop_elem,
+    )
+
+
+def parse_sync_collection_request(xml_bytes: bytes) -> WebDavSyncQuery:
+    """Parse a generic RFC 6578 `<DAV:sync-collection>` REPORT request body."""
+    sync_token, sync_level, limit, prop_elem = parse_sync_collection_elements(xml_bytes)
+    props = parse_prop_tag_list(prop_elem, "DAV:prop")
     return WebDavSyncQuery(
-        sync_token=(token_elem.text or "").strip(),
-        sync_level=(level_elem.text or "").strip(),
+        sync_token=sync_token,
+        sync_level=sync_level,
         props=props,
         limit=limit,
     )

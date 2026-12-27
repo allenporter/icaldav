@@ -6,21 +6,11 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 from icaldav.engine.models import ReportResource, SyncCollectionQuery
-from icaldav.webdav.xml.codec import (
-    assert_element_only,
-    optional_single_child,
-    parse_xml,
-    require_single_child,
-    unquote_etag,
-)
+from icaldav.webdav.xml.codec import unquote_etag
 from icaldav.webdav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
 from icaldav.webdav.xml.namespaces import (
     DAV,
-    DAV_PROP,
-    DAV_SYNC_COLLECTION,
-    DAV_SYNC_TOKEN,
     DavProp,
-    DavTag,
     qname,
 )
 from icaldav.webdav.xml.sync import (
@@ -30,13 +20,11 @@ from icaldav.webdav.xml.sync import (
     is_truncated_response,
     parse_deleted_hrefs,
     parse_href_target,
+    parse_sync_collection_elements,
 )
 from icaldav.xml.calendar_data import parse_report_props
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 
-_DAV_SYNC_LEVEL = qname(DAV, DavTag.SYNC_LEVEL)
-_DAV_LIMIT = qname(DAV, DavTag.LIMIT)
-_DAV_NRESULTS = qname(DAV, DavTag.NRESULTS)
 _DAV_GETETAG = qname(DAV, DavProp.GETETAG)
 _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
 
@@ -60,47 +48,13 @@ class SyncCollectionPage:
     deleted_hrefs: list[str] = field(default_factory=list)
 
 
-def _parse_sync_limit(limit_elem: ET.Element) -> int:
-    """Parse <DAV:limit><DAV:nresults> into a positive ASCII integer (RFC 5323 §5.17)."""
-    assert_element_only(limit_elem, "DAV:limit")
-    nresults_elem = require_single_child(
-        limit_elem, _DAV_NRESULTS, "DAV:nresults", parent_label="DAV:limit"
-    )
-    if len(nresults_elem) != 0:
-        raise ValueError("DAV:nresults must contain only character data")
-    raw = (nresults_elem.text or "").strip()
-    if not raw or not raw.isascii() or not raw.isdigit():
-        raise ValueError(f"Invalid DAV:nresults value: {raw!r}")
-    value = int(raw)
-    if value <= 0:
-        raise ValueError(f"DAV:nresults must be positive, got {value}")
-    return value
-
-
 def parse_sync_collection(xml_bytes: bytes) -> SyncCollectionQuery:
     """Parse a <DAV:sync-collection> REPORT request XML body into a SyncCollectionQuery IR object."""
-    root = parse_xml(xml_bytes, expected_root=DAV_SYNC_COLLECTION)
-    assert_element_only(root, "DAV:sync-collection")
-    token_elem = require_single_child(
-        root, DAV_SYNC_TOKEN, "DAV:sync-token", parent_label="DAV:sync-collection"
-    )
-    if len(token_elem) != 0:
-        raise ValueError("DAV:sync-token must contain only character data")
-    level_elem = require_single_child(
-        root, _DAV_SYNC_LEVEL, "DAV:sync-level", parent_label="DAV:sync-collection"
-    )
-    if len(level_elem) != 0:
-        raise ValueError("DAV:sync-level must contain only character data")
-    prop_elem = require_single_child(
-        root, DAV_PROP, "DAV:prop", parent_label="DAV:sync-collection"
-    )
+    sync_token, sync_level, limit, prop_elem = parse_sync_collection_elements(xml_bytes)
     props, cal_data_spec = parse_report_props(prop_elem)
-    limit_elem = optional_single_child(root, _DAV_LIMIT, "DAV:limit")
-    limit = _parse_sync_limit(limit_elem) if limit_elem is not None else None
-
     return SyncCollectionQuery(
-        sync_token=(token_elem.text or "").strip(),
-        sync_level=(level_elem.text or "").strip(),
+        sync_token=sync_token,
+        sync_level=sync_level,
         limit=limit,
         props=props,
         calendar_data_spec=cal_data_spec,

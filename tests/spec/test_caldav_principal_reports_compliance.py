@@ -1584,11 +1584,7 @@ async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
         ({}, b'<D:principal-property-search xmlns:D="DAV:"/>'),
         (
             {},
-            b'<D:principal-property-search xmlns:D="DAV:"><D:prop><D:displayname/></D:prop><D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search></D:principal-property-search>',
-        ),
-        (
-            {},
-            b'<D:principal-property-search xmlns:D="DAV:"><D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search><D:apply-to-principal-collection-set/><D:prop/></D:principal-property-search>',
+            b'<D:principal-property-search xmlns:D="DAV:"><D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search><D:prop/><D:prop/></D:principal-property-search>',
         ),
         (
             {},

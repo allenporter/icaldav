@@ -18,6 +18,7 @@ from icaldav.webdav.xml.codec import (
     append_href,
     append_prop_elements,
     append_propstat,
+    assert_allowed_children,
     assert_element_only,
     effective_xml_lang,
     encode_infoset,
@@ -25,6 +26,7 @@ from icaldav.webdav.xml.codec import (
     parse_property_tag,
     parse_xml,
     qname_tag,
+    require_single_child,
     serialize_xml,
 )
 from icaldav.webdav.xml.multistatus import parse_multistatus
@@ -106,12 +108,41 @@ def _apply_prop_element(
             remove_props.append(tag)
 
 
+_ALLOWED_PROPPATCH_CHILDREN = frozenset({_DAV_SET, _DAV_REMOVE})
+_ALLOWED_SET_ONLY_CHILDREN = frozenset({_DAV_SET})
+_ALLOWED_ACTION_CHILDREN = frozenset({DAV_PROP})
+
+
+def _collect_update_actions(
+    root: ET.Element,
+    *,
+    expected_root: str,
+    allow_remove: bool,
+    reserved_namespaces: tuple[str, ...],
+) -> list[ET.Element]:
+    """Validate direct children of `<DAV:propertyupdate>` or `<CALDAV:mkcalendar>`."""
+    if not allow_remove and any(child.tag == _DAV_REMOVE for child in root):
+        raise ValueError(f"{expected_root} does not permit DAV:remove")
+    allowed_actions = (
+        _ALLOWED_PROPPATCH_CHILDREN if allow_remove else _ALLOWED_SET_ONLY_CHILDREN
+    )
+    assert_allowed_children(root, expected_root, reserved_namespaces, allowed_actions)
+    actions = [child for child in root if child.tag in allowed_actions]
+    if not actions:
+        allowed_desc = "DAV:set or DAV:remove" if allow_remove else "DAV:set"
+        raise ValueError(f"{expected_root} must contain at least one {allowed_desc}")
+    if not allow_remove and len(actions) != 1:
+        raise ValueError(f"{expected_root} must contain exactly one DAV:set element")
+    return actions
+
+
 def parse_property_update(
     xml_bytes: bytes,
     *,
     expected_root: str,
     allow_remove: bool,
     allow_null_namespace: bool,
+    reserved_namespaces: tuple[str, ...],
 ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
     """Parse property set/remove instructions from an XML body in document order.
 
@@ -122,29 +153,35 @@ def parse_property_update(
     if root is None:
         return {}, []
 
+    actions = _collect_update_actions(
+        root,
+        expected_root=expected_root,
+        allow_remove=allow_remove,
+        reserved_namespaces=reserved_namespaces,
+    )
+
     root_lang = effective_xml_lang(root, None)
     set_props: dict[PropertyTag, str] = {}
     remove_props: list[PropertyTag] = []
-    for action in root:
-        if action.tag == _DAV_REMOVE and not allow_remove:
-            raise ValueError(f"{expected_root} does not permit DAV:remove")
-        if action.tag not in (_DAV_SET, _DAV_REMOVE):
-            continue
+    for action in actions:
+        label = "DAV:set" if action.tag == _DAV_SET else "DAV:remove"
+        # DAV:set and DAV:remove are DAV:-defined (RFC 4918 §14.23/§14.26), even inside CALDAV:mkcalendar.
+        assert_allowed_children(action, label, (DAV,), _ALLOWED_ACTION_CHILDREN)
+        prop_wrapper = require_single_child(
+            action, DAV_PROP, "DAV:prop", parent_label=label
+        )
+        assert_element_only(prop_wrapper, "DAV:prop")
         action_lang = effective_xml_lang(action, root_lang)
-        for prop_wrapper in action:
-            if prop_wrapper.tag != DAV_PROP:
-                continue
-            assert_element_only(prop_wrapper, "DAV:prop")
-            wrapper_lang = effective_xml_lang(prop_wrapper, action_lang)
-            for prop_elem in prop_wrapper:
-                _apply_prop_element(
-                    action.tag,
-                    prop_elem,
-                    wrapper_lang,
-                    set_props,
-                    remove_props,
-                    allow_null_namespace=allow_null_namespace,
-                )
+        wrapper_lang = effective_xml_lang(prop_wrapper, action_lang)
+        for prop_elem in prop_wrapper:
+            _apply_prop_element(
+                action.tag,
+                prop_elem,
+                wrapper_lang,
+                set_props,
+                remove_props,
+                allow_null_namespace=allow_null_namespace,
+            )
     return set_props, remove_props
 
 
@@ -157,6 +194,7 @@ def parse_proppatch_request(
         expected_root=_DAV_PROPERTYUPDATE,
         allow_remove=True,
         allow_null_namespace=True,
+        reserved_namespaces=(DAV,),
     )
 
 

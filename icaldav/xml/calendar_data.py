@@ -14,11 +14,14 @@ from icaldav.engine.filter import TimeRange
 from icaldav.protocol import CalDavAttr, CalDavBool
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
+    XML_WHITESPACE,
+    assert_allowed_children,
     assert_element_only,
     assert_empty_element,
+    assert_empty_reserved_element,
     parse_clark_tag,
 )
-from icaldav.webdav.xml.namespaces import qname
+from icaldav.webdav.xml.namespaces import DAV, qname
 from icaldav.xml.namespaces import CALDAV, CalDavDataTag, CalDavProp
 
 MAX_COMP_FILTER_DEPTH = 8
@@ -37,23 +40,32 @@ _CALDAV_DATA_LIMIT_RECURRENCE_SET = qname(CALDAV, CalDavDataTag.LIMIT_RECURRENCE
 _CALDAV_DATA_LIMIT_FREEBUSY_SET = qname(CALDAV, CalDavDataTag.LIMIT_FREEBUSY_SET)
 
 
-def _assert_empty_data_elem(elem: ET.Element, label: str) -> None:
-    if len(elem) != 0 or (elem.text and elem.text.strip()):
-        raise ValueError(f"{label} must be empty")
+_RESERVED_CALDAV_NS = (DAV, CALDAV)
+_ALLOWED_COMP_CHILDREN = frozenset(
+    {_CALDAV_DATA_ALLPROP, _CALDAV_DATA_ALLCOMP, _CALDAV_DATA_PROP, _CALDAV_DATA_COMP}
+)
+_ALLOWED_CALENDAR_DATA_CHILDREN = frozenset(
+    {
+        _CALDAV_DATA_COMP,
+        _CALDAV_DATA_EXPAND,
+        _CALDAV_DATA_LIMIT_RECURRENCE_SET,
+        _CALDAV_DATA_LIMIT_FREEBUSY_SET,
+    }
+)
 
 
 def _parse_required_data_range(elem: ET.Element, label: str) -> TimeRange:
-    _assert_empty_data_elem(elem, label)
-    start = (elem.get(CalDavAttr.START) or "").strip()
-    end = (elem.get(CalDavAttr.END) or "").strip()
+    assert_empty_reserved_element(elem, label, _RESERVED_CALDAV_NS)
+    start = (elem.get(CalDavAttr.START) or "").strip(XML_WHITESPACE)
+    end = (elem.get(CalDavAttr.END) or "").strip(XML_WHITESPACE)
     if not start or not end:
         raise ValueError(f"{label} requires non-empty 'start' and 'end' attributes")
     return TimeRange(start=start, end=end)
 
 
 def _parse_calendar_prop_spec(elem: ET.Element) -> CalendarPropSpec:
-    _assert_empty_data_elem(elem, "CALDAV:prop")
-    name = (elem.get(CalDavAttr.NAME) or "").strip()
+    assert_empty_reserved_element(elem, "CALDAV:prop", _RESERVED_CALDAV_NS)
+    name = (elem.get(CalDavAttr.NAME) or "").strip(XML_WHITESPACE)
     if not name:
         raise ValueError("CALDAV:prop missing required 'name' attribute")
     novalue_raw = elem.get(CalDavAttr.NOVALUE, CalDavBool.NO)
@@ -155,7 +167,7 @@ def _set_builder_wildcard(
     is_prop: bool,
 ) -> None:
     _count_data_node(node_count)
-    _assert_empty_data_elem(child, f"CALDAV:{label}")
+    assert_empty_reserved_element(child, f"CALDAV:{label}", _RESERVED_CALDAV_NS)
     if is_prop:
         if builder.all_prop:
             raise ValueError("CALDAV:comp allows at most one allprop element")
@@ -202,8 +214,6 @@ def _add_comp_child_to_builder(
         _add_prop_to_builder(builder, child, node_count)
     elif child.tag == _CALDAV_DATA_COMP:
         _add_nested_comp_to_builder(builder, child, depth, node_count)
-    else:
-        raise ValueError(f"Unexpected child element inside CALDAV:comp: {child.tag!r}")
 
 
 def _parse_calendar_comp_builder(
@@ -214,8 +224,10 @@ def _parse_calendar_comp_builder(
             f"CALDAV:comp nesting depth exceeds limit of {MAX_COMP_FILTER_DEPTH}"
         )
     _count_data_node(node_count)
-    assert_element_only(elem, "CALDAV:comp")
-    name = (elem.get(CalDavAttr.NAME) or "").strip()
+    assert_allowed_children(
+        elem, "CALDAV:comp", _RESERVED_CALDAV_NS, _ALLOWED_COMP_CHILDREN
+    )
+    name = (elem.get(CalDavAttr.NAME) or "").strip(XML_WHITESPACE)
     if not name:
         raise ValueError("CALDAV:comp missing required 'name' attribute")
     builder = _CompSpecBuilder(name=name)
@@ -236,7 +248,12 @@ def _set_unique_data_child[T](current: T | None, value: T, label: str) -> T:
 
 def _parse_calendar_data_spec(elem: ET.Element) -> CalendarDataSpec:
     """Parse partial-retrieval directives inside `<CALDAV:calendar-data>` (RFC 4791 §9.6)."""
-    assert_element_only(elem, "CALDAV:calendar-data")
+    assert_allowed_children(
+        elem,
+        "CALDAV:calendar-data",
+        _RESERVED_CALDAV_NS,
+        _ALLOWED_CALENDAR_DATA_CHILDREN,
+    )
     comp: CalendarCompSpec | None = None
     expand: TimeRange | None = None
     limit_recur: TimeRange | None = None
@@ -262,10 +279,6 @@ def _parse_calendar_data_spec(elem: ET.Element) -> CalendarDataSpec:
                 limit_fb,
                 _parse_required_data_range(child, "CALDAV:limit-freebusy-set"),
                 "limit-freebusy-set",
-            )
-        else:
-            raise ValueError(
-                f"Unexpected child element inside CALDAV:calendar-data: {child.tag!r}"
             )
 
     if expand is not None and limit_recur is not None:

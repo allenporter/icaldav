@@ -10,11 +10,13 @@ from icaldav.webdav.engine.models import PrincipalSearchQuery, SearchCriteria
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     append_prop_elements,
+    assert_allowed_children,
     assert_element_only,
-    assert_empty_element,
+    assert_empty_reserved_element,
     parse_clark_tag,
     parse_prop_tag_list,
     parse_xml,
+    require_single_child,
     serialize_xml,
 )
 from icaldav.webdav.xml.namespaces import (
@@ -88,7 +90,7 @@ def _parse_principal_match_property(pp_elem: ET.Element) -> PropertyTag:
         raise ValueError(
             "DAV:principal-property must contain exactly one property element"
         )
-    assert_empty_element(children[0], children[0].tag)
+    assert_empty_reserved_element(children[0], children[0].tag, (DAV,))
     return parse_clark_tag(children[0].tag)
 
 
@@ -116,6 +118,12 @@ def _collect_principal_match_children(
     )
 
 
+_ALLOWED_PROPERTY_SEARCH_CHILDREN = frozenset({DAV_PROP, _DAV_MATCH})
+_ALLOWED_PPS_CHILDREN = frozenset(
+    {_DAV_PROPERTY_SEARCH, DAV_PROP, _DAV_APPLY_TO_PRINCIPAL_COLLECTION_SET}
+)
+
+
 def parse_principal_match(xml_bytes: bytes) -> PrincipalMatchSpec:
     """Parse an RFC 3744 §9.3 `<DAV:principal-match>` REPORT request body."""
     root = parse_xml(xml_bytes, expected_root=DAV_PRINCIPAL_MATCH)
@@ -127,7 +135,7 @@ def parse_principal_match(xml_bytes: bytes) -> PrincipalMatchSpec:
             "DAV:principal-match must contain exactly one of DAV:self or DAV:principal-property"
         )
     if self_elem is not None:
-        assert_empty_element(self_elem, "DAV:self")
+        assert_empty_reserved_element(self_elem, "DAV:self", (DAV,))
 
     props = (
         parse_prop_tag_list(prop_elem, "DAV:prop") if prop_elem is not None else None
@@ -155,18 +163,20 @@ def build_principal_property_search_xml(
 
 def _parse_property_search_elem(elem: ET.Element) -> list[SearchCriteria]:
     """Parse one `<DAV:property-search>` `(prop, match)` element into per-property criteria."""
-    assert_element_only(elem, "DAV:property-search")
-    dav_children = [c for c in elem if c.tag.startswith(_DAV_PREFIX)]
-    if [c.tag for c in dav_children] != [DAV_PROP, _DAV_MATCH]:
-        raise ValueError(
-            "DAV:property-search must contain DAV:prop followed by DAV:match"
-        )
-    search_tags = parse_prop_tag_list(dav_children[0], "DAV:prop")
+    assert_allowed_children(
+        elem, "DAV:property-search", (DAV,), _ALLOWED_PROPERTY_SEARCH_CHILDREN
+    )
+    prop_elem = require_single_child(
+        elem, DAV_PROP, "DAV:prop", parent_label="DAV:property-search"
+    )
+    match_elem = require_single_child(
+        elem, _DAV_MATCH, "DAV:match", parent_label="DAV:property-search"
+    )
+    search_tags = parse_prop_tag_list(prop_elem, "DAV:prop")
     if not search_tags:
         raise ValueError(
             "DAV:property-search/DAV:prop must contain at least one property"
         )
-    match_elem = dav_children[1]
     if len(match_elem) != 0:
         raise ValueError("DAV:match must contain only character data")
     match_text = match_elem.text or ""
@@ -176,32 +186,31 @@ def _parse_property_search_elem(elem: ET.Element) -> list[SearchCriteria]:
 def parse_principal_property_search(xml_bytes: bytes) -> PrincipalSearchQuery:
     """Parse and validate an RFC 3744 §9.4 `<DAV:principal-property-search>` request body."""
     root = parse_xml(xml_bytes, expected_root=DAV_PRINCIPAL_PROPERTY_SEARCH)
-    assert_element_only(root, "DAV:principal-property-search")
+    assert_allowed_children(
+        root, "DAV:principal-property-search", (DAV,), _ALLOWED_PPS_CHILDREN
+    )
 
     criteria: list[SearchCriteria] = []
     props: tuple[PropertyTag, ...] | None = None
     apply_to_pcs = False
-    phase = 0
     for child in root:
-        if not child.tag.startswith(_DAV_PREFIX):
-            continue
-        if child.tag == _DAV_PROPERTY_SEARCH and phase == 0:
+        if child.tag == _DAV_PROPERTY_SEARCH:
             criteria.extend(_parse_property_search_elem(child))
-        elif child.tag == DAV_PROP and criteria and phase < 1:
-            phase = 1
+        elif child.tag == DAV_PROP:
+            if props is not None:
+                raise ValueError(
+                    "Duplicate DAV:prop element in DAV:principal-property-search"
+                )
             props = parse_prop_tag_list(child, "DAV:prop")
-        elif (
-            child.tag == _DAV_APPLY_TO_PRINCIPAL_COLLECTION_SET
-            and criteria
-            and phase < 2
-        ):
-            phase = 2
-            assert_empty_element(child, "DAV:apply-to-principal-collection-set")
-            apply_to_pcs = True
-        else:
-            raise ValueError(
-                f"Unexpected or out-of-order element in DAV:principal-property-search: {child.tag!r}"
+        elif child.tag == _DAV_APPLY_TO_PRINCIPAL_COLLECTION_SET:
+            if apply_to_pcs:
+                raise ValueError(
+                    "Duplicate DAV:apply-to-principal-collection-set element in DAV:principal-property-search"
+                )
+            assert_empty_reserved_element(
+                child, "DAV:apply-to-principal-collection-set", (DAV,)
             )
+            apply_to_pcs = True
     if not criteria:
         raise ValueError(
             "DAV:principal-property-search must contain at least one DAV:property-search element"
@@ -216,7 +225,7 @@ def parse_principal_property_search(xml_bytes: bytes) -> PrincipalSearchQuery:
 def parse_principal_search_property_set(xml_bytes: bytes) -> None:
     """Parse and validate an empty RFC 3744 §9.5 `<DAV:principal-search-property-set>` body."""
     root = parse_xml(xml_bytes, expected_root=DAV_PRINCIPAL_SEARCH_PROPERTY_SET)
-    assert_empty_element(root, "DAV:principal-search-property-set")
+    assert_empty_reserved_element(root, "DAV:principal-search-property-set", (DAV,))
 
 
 def build_principal_search_property_set_xml(

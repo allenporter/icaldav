@@ -69,6 +69,7 @@ def parse_mkcalendar_request(xml_bytes: bytes) -> dict[PropertyTag, str]:
         expected_root=_CALDAV_MKCALENDAR,
         allow_remove=False,
         allow_null_namespace=False,
+        reserved_namespaces=(DAV, CALDAV),
     )
     return set_props
 

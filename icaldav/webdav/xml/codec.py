@@ -7,6 +7,7 @@ import logging
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from typing import Literal, NoReturn, overload
 
 from icaldav.webdav.engine.paths import prefix_wire_href
@@ -60,6 +61,10 @@ MAX_XML_NAMESPACE_URI_LEN = 2048
 
 MAX_XML_TEXT_CHARS = 64 * 1024 * 1024
 """Maximum total character data length permitted in a single parsed document."""
+
+# XML 1.0 §2.3 production S (excludes Unicode whitespace such as U+00A0).
+XML_WHITESPACE = " \t\r\n"
+_XML_WHITESPACE_BYTES = b" \t\r\n"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -314,7 +319,7 @@ def parse_xml(
             forbidden DTD/entity declarations, exceeds `MAX_XML_DEPTH`, exceeds any
             `direct_child_limits` cap, or has wrong root tag.
     """
-    if not xml_bytes or not xml_bytes.strip():
+    if not xml_bytes or not xml_bytes.strip(_XML_WHITESPACE_BYTES):
         if allow_empty:
             return None
         raise ValueError("Empty XML payload")
@@ -333,7 +338,7 @@ def parse_xml_tolerant(
 
     `expected_root` is matched strictly in Clark notation (e.g. `"{DAV:}multistatus"`).
     """
-    if not xml_bytes or not xml_bytes.strip():
+    if not xml_bytes or not xml_bytes.strip(_XML_WHITESPACE_BYTES):
         return None
     try:
         root = _parse_xml_bytes(xml_bytes)
@@ -357,7 +362,7 @@ def peek_root_tag(xml_bytes: bytes) -> str:
     Rejects DTD/entity declarations and invalid namespaces encountered before the root
     start tag; callers must still run full XML parsing for body validation.
     """
-    if not xml_bytes or not xml_bytes.strip():
+    if not xml_bytes or not xml_bytes.strip(_XML_WHITESPACE_BYTES):
         return ""
     parser = _create_safe_expat_parser()
 
@@ -434,15 +439,40 @@ def append_propstat(
 
 
 def assert_element_only(elem: ET.Element, label: str) -> None:
-    """Ensure `elem` contains only child elements and whitespace text."""
-    if (elem.text or "").strip() or any((c.tail or "").strip() for c in elem):
+    """Ensure `elem` contains only child elements and XML 1.0 `S` whitespace."""
+    if (elem.text or "").strip(XML_WHITESPACE) or any(
+        (c.tail or "").strip(XML_WHITESPACE) for c in elem
+    ):
         raise ValueError(f"{label} must not contain character data")
 
 
 def assert_empty_element(elem: ET.Element, label: str) -> None:
-    """Ensure `elem` has no child elements and no non-whitespace text."""
-    if len(elem) != 0 or (elem.text or "").strip():
+    """Ensure `elem` has no child elements and only XML 1.0 `S` whitespace."""
+    if len(elem) != 0 or (elem.text or "").strip(XML_WHITESPACE):
         raise ValueError(f"{label} must be an empty element")
+
+
+def assert_empty_reserved_element(
+    elem: ET.Element,
+    label: str,
+    reserved_namespaces: tuple[str, ...],
+) -> None:
+    """Ensure a DTD-EMPTY protocol element has no character data or reserved-namespace children."""
+    assert_allowed_children(elem, label, reserved_namespaces, frozenset())
+
+
+def assert_allowed_children(
+    elem: ET.Element,
+    label: str,
+    reserved_namespaces: tuple[str, ...],
+    allowed: AbstractSet[str],
+) -> None:
+    """Reject non-XML whitespace and unexpected reserved-namespace children (RFC 4918 §17)."""
+    assert_element_only(elem, label)
+    prefixes = tuple(f"{{{ns}}}" for ns in reserved_namespaces)
+    for child in elem:
+        if child.tag.startswith(prefixes) and child.tag not in allowed:
+            raise ValueError(f"Unexpected child element in {label}: {child.tag!r}")
 
 
 def parse_prop_tag_list(

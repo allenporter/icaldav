@@ -1,0 +1,144 @@
+{
+  "id": "I-XML-002",
+  "title": "XML Extensibility, Reserved Namespace Enforcement, Element-Only Whitespace, and Order Independence",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "1.2",
+      "line_start": 266,
+      "line_end": 270,
+      "quote": "The namespace \"urn:ietf:params:xml:ns:caldav\" is reserved for the XML\n   elements defined in this specification, its revisions, and related\n   CalDAV specifications.  XML elements defined by individual\n   implementations MUST NOT use the \"urn:ietf:params:xml:ns:caldav\"\n   namespace, and instead should use a namespace that they control."
+    },
+    {
+      "rfc": 4918,
+      "section": "14.18",
+      "line_start": 4787,
+      "line_end": 4792,
+      "quote": "Description:   A generic container for properties defined on\n      resources.  All elements inside a 'prop' XML element MUST define\n      properties related to the resource, although possible property\n      names are in no way limited to those property names defined in\n      this document or other standards.  This element MUST NOT contain\n      text or mixed content."
+    },
+    {
+      "rfc": 4918,
+      "section": "17",
+      "line_start": 5629,
+      "line_end": 5636,
+      "quote": "The XML namespace extension ([REC-XML-NAMES]) is used in this\n   specification in order to allow for new XML elements to be added\n   without fear of colliding with other element names.  Although WebDAV\n   request and response bodies can be extended by arbitrary XML\n   elements, which can be ignored by the message recipient, an XML\n   element in the \"DAV:\" namespace SHOULD NOT be used in the request or\n   response body unless that XML element is explicitly defined in an\n   IETF RFC reviewed by a WebDAV working group."
+    },
+    {
+      "rfc": 4918,
+      "section": "17",
+      "line_start": 5638,
+      "line_end": 5645,
+      "quote": "For WebDAV to be both extensible and backwards-compatible, both\n   clients and servers need to know how to behave when unexpected or\n   unrecognized command extensions are received.  For XML processing,\n   this means that clients and servers MUST process received XML\n   documents as if unexpected elements and attributes (and all children\n   of unrecognized elements) were not there.  An unexpected element or\n   attribute includes one that may be used in another context but is not\n   expected here."
+    },
+    {
+      "rfc": 4918,
+      "section": "17",
+      "line_start": 5678,
+      "line_end": 5690,
+      "quote": "   o  Element ordering is irrelevant unless otherwise stated,\n\n   o  Extension attributes MAY be added,\n\n   o  For element type definitions of \"ANY\", the normative text\n      definition for that element defines what can be in it and what\n      that means.\n\n   o  For element type definitions of \"#PCDATA\", extension elements MUST\n      NOT be added.\n\n   o  For other element type definitions, including \"EMPTY\", extension\n      elements MAY be added."
+    }
+  ],
+  "statement": "WebDAV and CalDAV XML request parsers MUST ignore unknown foreign-namespace extension elements (and their subtrees) at root, nested, and DTD-EMPTY element positions without altering responses, MUST reject non-whitespace character data and non-XML-1.0 whitespace (such as U+00A0) in element-only and EMPTY containers and child elements inside #PCDATA with 400, and MUST accept valid child element reorderings and empty DAV:prop elements. Per the namespace reservation guidance in RFC 4918 §17 (DAV: SHOULD NOT) and RFC 4791 §1.2 (CALDAV: MUST NOT), unexpected elements in DAV: are rejected with 400 across DAV:/report containers, and unexpected CALDAV: elements are rejected with 400 inside CALDAV:-defined body, filter, and calendar-data containers (while remaining ignored at calendar-query and calendar-multiget roots so wrong-context elements like CALDAV:prop and CALDAV:href stay ignored per RFC 4918 §17 and I-XML-001, and inside DAV:-defined children such as MKCALENDAR's DAV:set).",
+  "rationale": "Consistent extensibility handling prevents valid real-world client extensions and element reorderings from failing with 400 while still catching malformed reserved-namespace payloads, child elements inside #PCDATA, and non-XML whitespace.",
+  "check": "xml_grammar_and_extensibility",
+  "positive_examples": [
+    {
+      "name": "foreign-extension-ignored-207",
+      "operation": {
+        "kind": "foreign_extension_ignored",
+        "expected_statuses": [200, 207]
+      },
+      "response": { "status": 207, "body_matches_expected": true }
+    },
+    {
+      "name": "foreign-extension-ignored-200",
+      "operation": {
+        "kind": "foreign_extension_ignored",
+        "expected_statuses": [200]
+      },
+      "response": { "status": 200, "body_matches_expected": true }
+    },
+    {
+      "name": "reserved-ns-child-rejected-400",
+      "operation": { "kind": "reserved_ns_child_rejected" },
+      "response": { "status": 400 }
+    },
+    {
+      "name": "non-xml-whitespace-rejected-400",
+      "operation": { "kind": "non_xml_whitespace_or_text_rejected" },
+      "response": { "status": 400 }
+    },
+    {
+      "name": "reordered-and-empty-prop-accepted-207",
+      "operation": {
+        "kind": "valid_order_and_empty_prop_accepted",
+        "expected_statuses": [200, 207]
+      },
+      "response": { "status": 207, "body_matches_expected": true }
+    },
+    {
+      "name": "reordered-and-empty-prop-accepted-201",
+      "operation": {
+        "kind": "valid_order_and_empty_prop_accepted",
+        "expected_statuses": [201]
+      },
+      "response": { "status": 201, "body_matches_expected": true }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "foreign-extension-rejected-400",
+      "operation": {
+        "kind": "foreign_extension_ignored",
+        "expected_statuses": [200, 207]
+      },
+      "response": { "status": 400, "body_matches_expected": true }
+    },
+    {
+      "name": "foreign-extension-body-mismatch",
+      "operation": {
+        "kind": "foreign_extension_ignored",
+        "expected_statuses": [200, 207]
+      },
+      "response": { "status": 207, "body_matches_expected": false }
+    },
+    {
+      "name": "reserved-ns-child-accepted-207",
+      "operation": { "kind": "reserved_ns_child_rejected" },
+      "response": { "status": 207 }
+    },
+    {
+      "name": "reserved-ns-child-crashed-500",
+      "operation": { "kind": "reserved_ns_child_rejected" },
+      "response": { "status": 500 }
+    },
+    {
+      "name": "non-xml-whitespace-accepted-207",
+      "operation": { "kind": "non_xml_whitespace_or_text_rejected" },
+      "response": { "status": 207 }
+    },
+    {
+      "name": "non-xml-whitespace-accepted-200",
+      "operation": { "kind": "non_xml_whitespace_or_text_rejected" },
+      "response": { "status": 200 }
+    },
+    {
+      "name": "reordered-rejected-400",
+      "operation": {
+        "kind": "valid_order_and_empty_prop_accepted",
+        "expected_statuses": [200, 207]
+      },
+      "response": { "status": 400, "body_matches_expected": true }
+    },
+    {
+      "name": "reordered-body-mismatch",
+      "operation": {
+        "kind": "valid_order_and_empty_prop_accepted",
+        "expected_statuses": [200, 207]
+      },
+      "response": { "status": 207, "body_matches_expected": false }
+    }
+  ]
+}
