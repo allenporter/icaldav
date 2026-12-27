@@ -1973,3 +1973,122 @@ async def test_nested_home_free_busy_rollup_and_expand_property_depth1() -> None
             )
         ]
         assert hrefs == ["/calendars/alice/", "/calendars/alice/work/"]
+
+
+async def test_report_calendar_multiget_deduplicates_collection_hrefs() -> None:
+    """RFC 4918 §14.24: collection calendar-multiget emits one response per canonical href."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/personal", kind=CollectionKind.CALENDAR)
+    app = create_app(store, default_user="user")
+    ics_a = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        "UID:dedup-a\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    ics_b = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        "UID:dedup-b\r\nDTSTART:20260716T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    ics_secret = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        "UID:secret-dup\r\nDTSTART:20260717T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+    async with TestClient(TestServer(app)) as client:
+        for path, body in (
+            ("/work/a.ics", ics_a),
+            ("/work/b.ics", ics_b),
+            ("/personal/secret.ics", ics_secret),
+        ):
+            assert (
+                await client.put(
+                    path, data=body, headers={"Content-Type": "text/calendar"}
+                )
+            ).status == 201
+
+        abs_a = str(client.make_url("/work/a.ics"))
+        multiget_xml = build_calendar_multiget_xml(
+            hrefs=[
+                "/work/a.ics",
+                "/work/b.ics",
+                "/work/a.ics",
+                abs_a,
+                "/work/%61.ics",
+                "/work/missing.ics",
+                "/work/missing.ics",
+                "/personal/secret.ics",
+                "/personal/secret.ics",
+            ]
+        )
+        resp = await client.request("REPORT", "/work/", data=multiget_xml)
+        assert resp.status == 207
+        raw_body = await resp.read()
+        assert b"secret-dup" not in raw_body
+        responses = ET.fromstring(raw_body).findall(qname(DAV, "response"))
+        hrefs = [r.findtext(qname(DAV, "href")) for r in responses]
+        assert hrefs == [
+            "/work/a.ics",
+            "/work/b.ics",
+            "/work/missing.ics",
+            "/personal/secret.ics",
+        ]
+        assert responses[2].findtext(qname(DAV, "status")) == "HTTP/1.1 404 Not Found"
+        assert responses[3].findtext(qname(DAV, "status")) == "HTTP/1.1 404 Not Found"
+
+
+@pytest.mark.parametrize(
+    "depth_headers",
+    [
+        [("Depth", "0"), ("Content-Type", "application/xml")],
+        [("Depth", "1"), ("Content-Type", "application/xml")],
+        [("Depth", "infinity"), ("Content-Type", "application/xml")],
+        [("Depth", "bogus"), ("Content-Type", "application/xml")],
+        [("Depth", "0"), ("Depth", "1"), ("Content-Type", "application/xml")],
+    ],
+    ids=["0", "1", "infinity", "bogus", "duplicate"],
+)
+async def test_report_leaf_query_and_expand_property_ignore_depth_header(
+    depth_headers: list[tuple[str, str]],
+) -> None:
+    """RFC 4918 §10.2: leaf calendar-query and expand-property ignore Depth headers."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    app = create_app(store, default_user="user")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        "UID:leaf-rep\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    query_body = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>"
+    )
+    expand_body = b'<D:expand-property xmlns:D="DAV:"><D:property name="displayname"/></D:expand-property>'
+
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.put(
+                "/work/ev.ics", data=ics, headers={"Content-Type": "text/calendar"}
+            )
+        ).status == 201
+
+        for body in (query_body, expand_body):
+            resp = await client.request(
+                "REPORT", "/work/ev.ics", data=body, headers=depth_headers
+            )
+            assert resp.status == 207
+            hrefs = [
+                r.findtext(qname(DAV, "href"))
+                for r in ET.fromstring(await resp.read()).findall(
+                    qname(DAV, "response")
+                )
+            ]
+            assert hrefs == ["/work/ev.ics"]
+
+        coll_expand_bad = await client.request(
+            "REPORT",
+            "/work/",
+            data=expand_body,
+            headers={"Depth": "2", "Content-Type": "application/xml"},
+        )
+        assert coll_expand_bad.status == 400

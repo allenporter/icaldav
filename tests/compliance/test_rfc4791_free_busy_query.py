@@ -354,6 +354,41 @@ async def test_free_busy_query_invalid_depth_returns_400(fb_client) -> None:
     assert resp.status == 400
 
 
+@pytest.mark.parametrize(
+    "depth_headers",
+    [
+        [("Content-Type", "application/xml"), ("Depth", "2")],
+        [("Content-Type", "application/xml"), ("Depth", "0"), ("Depth", "1")],
+    ],
+    ids=["invalid", "duplicate"],
+)
+async def test_free_busy_query_leaf_ignores_depth_header(
+    fb_client, depth_headers: list[tuple[str, str]]
+) -> None:
+    """RFC 4918 §10.2: free-busy-query on a leaf resource ignores Depth instead of returning 400."""
+    client, _ = fb_client
+    ev = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:fb-leaf\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260104T150000Z\r\nDTEND:20260104T160000Z\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await client.put(
+            "/work/leaf.ics", data=ev, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
+    xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
+    leaf_resp = await client.request(
+        "REPORT", "/work/leaf.ics", data=xml_body, headers=depth_headers
+    )
+    assert leaf_resp.status == 403
+    missing_resp = await client.request(
+        "REPORT", "/work/missing.ics", data=xml_body, headers=depth_headers
+    )
+    assert missing_resp.status == 404
+
+
 async def test_free_busy_query_depth_infinity_scans_calendar(fb_client) -> None:
     """Depth: infinity on a calendar collection scans its resources."""
     client, _ = fb_client
