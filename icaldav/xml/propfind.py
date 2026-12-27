@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
@@ -45,6 +47,37 @@ _CALDAV_CALENDAR_TAG = PropertyTag(CALDAV, CalDavTag.CALENDAR)
 _DAV_CURRENT_USER_PRINCIPAL_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
 _CALDAV_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
 _CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
+_CALDAV_MIN_DATE_TIME_TAG = PropertyTag(CALDAV, CalDavProp.MIN_DATE_TIME)
+_CALDAV_MAX_DATE_TIME_TAG = PropertyTag(CALDAV, CalDavProp.MAX_DATE_TIME)
+_CALDAV_MAX_INSTANCES_TAG = PropertyTag(CALDAV, CalDavProp.MAX_INSTANCES)
+_CALDAV_MAX_ATTENDEES_TAG = PropertyTag(CALDAV, CalDavProp.MAX_ATTENDEES_PER_INSTANCE)
+_TEXT_LIMIT_PROP_TAGS = {
+    _C(CalDavProp.MIN_DATE_TIME): _CALDAV_MIN_DATE_TIME_TAG,
+    _C(CalDavProp.MAX_DATE_TIME): _CALDAV_MAX_DATE_TIME_TAG,
+    _C(CalDavProp.MAX_INSTANCES): _CALDAV_MAX_INSTANCES_TAG,
+    _C(CalDavProp.MAX_ATTENDEES_PER_INSTANCE): _CALDAV_MAX_ATTENDEES_TAG,
+}
+_UTC_DATETIME_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
+
+
+def _parse_utc_limit(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not _UTC_DATETIME_RE.fullmatch(raw):
+        return None
+    try:
+        return datetime.strptime(raw, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def _parse_positive_int_limit(raw: Any) -> int | None:
+    if not isinstance(raw, str) or not raw.isascii() or not raw.isdigit():
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
 
 CALDAV_HREF_SET_PROPS = frozenset(
     {
@@ -66,6 +99,26 @@ class PropfindItem(WebDavPropfindItem):
             and _CALDAV_CALENDAR_TAG in ps.properties.get(_DAV_RESOURCETYPE_TAG, ())
             for ps in self.propstats
         )
+
+    @property
+    def min_date_time(self) -> datetime | None:
+        """Return parsed UTC `CALDAV:min-date-time` if present and valid in a 200 propstat."""
+        return _parse_utc_limit(self._first_ok_prop(_CALDAV_MIN_DATE_TIME_TAG))
+
+    @property
+    def max_date_time(self) -> datetime | None:
+        """Return parsed UTC `CALDAV:max-date-time` if present and valid in a 200 propstat."""
+        return _parse_utc_limit(self._first_ok_prop(_CALDAV_MAX_DATE_TIME_TAG))
+
+    @property
+    def max_instances(self) -> int | None:
+        """Return parsed positive `CALDAV:max-instances` if present and valid in a 200 propstat."""
+        return _parse_positive_int_limit(self._first_ok_prop(_CALDAV_MAX_INSTANCES_TAG))
+
+    @property
+    def max_attendees_per_instance(self) -> int | None:
+        """Return parsed positive `CALDAV:max-attendees-per-instance` if present and valid."""
+        return _parse_positive_int_limit(self._first_ok_prop(_CALDAV_MAX_ATTENDEES_TAG))
 
 
 def _build_caldav_property(
@@ -89,8 +142,14 @@ def _build_caldav_property(
                 for content_type, version in val
             ),
         )
-    if name == CalDavProp.MAX_RESOURCE_SIZE:
-        return el(_C(CalDavProp.MAX_RESOURCE_SIZE), text=str(val))
+    if name in (
+        CalDavProp.MAX_RESOURCE_SIZE,
+        CalDavProp.MIN_DATE_TIME,
+        CalDavProp.MAX_DATE_TIME,
+        CalDavProp.MAX_INSTANCES,
+        CalDavProp.MAX_ATTENDEES_PER_INSTANCE,
+    ):
+        return el(_C(name), text=str(val))
     if name == CalDavProp.SUPPORTED_COLLATION_SET:
         return el(
             _C(CalDavProp.SUPPORTED_COLLATION_SET),
@@ -174,6 +233,11 @@ def _parse_strict_discovery_prop(prop: ET.Element) -> tuple[PropertyTag, Any] | 
     if prop.tag == _C(CalDavProp.CALENDAR_DESCRIPTION):
         return (
             _CALDAV_DESCRIPTION_TAG,
+            prop.text.strip() if len(prop) == 0 and prop.text else "",
+        )
+    if (limit_tag := _TEXT_LIMIT_PROP_TAGS.get(prop.tag)) is not None:
+        return (
+            limit_tag,
             prop.text.strip() if len(prop) == 0 and prop.text else "",
         )
     return None

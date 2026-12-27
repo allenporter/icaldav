@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
+from icaldav.engine.limits import CalendarLimits
 from icaldav.store.types import CalendarStore, PrincipalStore
 from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
@@ -19,6 +20,7 @@ class ServerContext:
     store: CalendarStore
     principal_store: PrincipalStore
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
+    calendar_limits: CalendarLimits = field(default_factory=CalendarLimits)
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS
     max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES
     owner_href: str | None = None

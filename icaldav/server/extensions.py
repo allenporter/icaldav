@@ -68,7 +68,9 @@ def build_caldav_extensions(
         else build_caldav_extension_property
     )
     return WebDavExtensions(
-        property_specs=build_caldav_property_specs(server_ctx.max_resource_size),
+        property_specs=build_caldav_property_specs(
+            server_ctx.max_resource_size, limits=server_ctx.calendar_limits
+        ),
         property_builder=property_builder,
         extra_resource_types={CalDavTag.CALENDAR: qname(CALDAV, CalDavTag.CALENDAR)},
         report_handlers={

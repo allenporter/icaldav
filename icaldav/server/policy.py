@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 
 from aiohttp import web
 
+from icaldav.engine.limits import CalendarLimits, validate_calendar_limits
 from icaldav.engine.property_specs import DEFAULT_SUPPORTED_COMPONENTS
 from icaldav.engine.proppatch import validate_calendar_collection_props
 from icaldav.engine.validation import (
@@ -57,9 +58,11 @@ class CalDavPolicy(WebDavPolicy):
         store: CalendarStore,
         *,
         max_resource_size: int | None,
+        limits: CalendarLimits | None = None,
     ) -> None:
         self._store = store
         self._max_resource_size = max_resource_size
+        self._limits = limits if limits is not None else CalendarLimits()
 
     async def _get_supported_components(
         self, coll_path: CollectionPath
@@ -144,6 +147,10 @@ class CalDavPolicy(WebDavPolicy):
             raise DavHttpError.from_dav_error(
                 CALDAV, CalDavError.SUPPORTED_CALENDAR_COMPONENT
             )
+        if self._limits.has_any():
+            limit_err = validate_calendar_limits(ics_data, self._limits)
+            if limit_err is not None:
+                raise DavHttpError.from_dav_error(CALDAV, limit_err)
         return validation.uid
 
     def wrap_put_stream(

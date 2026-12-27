@@ -1,0 +1,303 @@
+{
+  "id": "I-CALPROP-006",
+  "title": "Optional Calendar Limit Properties (min/max-date-time, max-instances, max-attendees-per-instance)",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.2.6",
+      "line_start": 919,
+      "line_end": 933,
+      "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MUST be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).\n\nDescription:  The CALDAV:min-date-time is used to specify an iCalendar DATE-TIME value in UTC that indicates the earliest inclusive date that the server is willing to accept for any explicit DATE or DATE-TIME value in a calendar object resource stored in a calendar collection.  Any attempt to store a calendar object resource using a DATE or DATE-TIME value earlier than this value MUST result in an error, with the CALDAV:min-date-time precondition (Section 5.3.2.1) being violated.  Note that servers MUST accept recurring components that specify instances beyond this limit, provided none of those instances have been overridden."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.7",
+      "line_start": 970,
+      "line_end": 984,
+      "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MUST be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).\n\nDescription:  The CALDAV:max-date-time is used to specify an iCalendar DATE-TIME value in UTC that indicates the inclusive latest date that the server is willing to accept for any date or time value in a calendar object resource stored in a calendar collection.  Any attempt to store a calendar object resource using a DATE or DATE-TIME value later than this value MUST result in an error, with the CALDAV:max-date-time precondition (Section 5.3.2.1) being violated.  Note that servers MUST accept recurring components that specify instances beyond this limit, provided none of those instances have been overridden."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.8",
+      "line_start": 1025,
+      "line_end": 1036,
+      "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MUST be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).\n\nDescription:  The CALDAV:max-instances is used to specify a numeric value that indicates the maximum number of recurrence instances that a calendar object resource stored in a calendar collection can generate.  Any attempt to store a calendar object resource with a recurrence pattern that generates more instances than this value MUST result in an error, with the CALDAV:max-instances precondition (Section 5.3.2.1) being violated."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.9",
+      "line_start": 1060,
+      "line_end": 1061,
+      "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MUST be protected and SHOULD NOT be"
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.9",
+      "line_start": 1071,
+      "line_end": 1072,
+      "quote": "returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518])."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.9",
+      "line_start": 1074,
+      "line_end": 1081,
+      "quote": "Description:  The CALDAV:max-attendees-per-instance is used to specify a numeric value that indicates the maximum number of iCalendar ATTENDEE properties on any one instance of a calendar object resource stored in a calendar collection.  Any attempt to store a calendar object resource with more ATTENDEE properties per instance than this value MUST result in an error, with the CALDAV: max-attendees-per-instance precondition (Section 5.3.2.1) being violated."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1508,
+      "line_end": 1510,
+      "quote": "(CALDAV:min-date-time): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST have all of its iCalendar DATE or DATE-TIME property values (for each recurring"
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1519,
+      "line_end": 1521,
+      "quote": "instance) greater than or equal to the value of the CALDAV:min- date-time property value (Section 5.2.6) on the calendar collection where the resource will be stored;"
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1523,
+      "line_end": 1541,
+      "quote": "(CALDAV:max-date-time): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST have all of its iCalendar DATE or DATE-TIME property values (for each recurring instance) less than the value of the CALDAV:max-date-time property value (Section 5.2.7) on the calendar collection where the resource will be stored;\n\n(CALDAV:max-instances): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST generate a number of recurring instances less than or equal to the value of the CALDAV: max-instances property value (Section 5.2.8) on the calendar collection where the resource will be stored;\n\n(CALDAV:max-attendees-per-instance): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST have a number of ATTENDEE properties on any one instance less than or equal to the value of the CALDAV:max-attendees-per-instance property value (Section 5.2.9) on the calendar collection where the resource will be stored;"
+    }
+  ],
+  "statement": "When configured on a calendar collection, CALDAV:min-date-time, CALDAV:max-date-time, CALDAV:max-instances, and CALDAV:max-attendees-per-instance (RFC 4791 §5.2.6–§5.2.9, §5.3.2.1) MUST expose properly formatted UTC DATE-TIME or positive integer values only on calendar collections, MUST follow CalPropAllpropMode on bare DAV:allprop vs explicit/allprop+include retrieval, MUST reject PROPPATCH/MKCALENDAR mutations with 403 <DAV:cannot-modify-protected-property/>, and MUST enforce the corresponding precondition error on PUT, COPY, and MOVE while accepting recurring components whose un-overridden instances fall beyond min/max-date-time.",
+  "rationale": "Clients rely on advertised calendar limits to validate payloads before upload, and servers must consistently protect those properties and enforce them across PUT, COPY, and MOVE.",
+  "check": "calprop_calendar_limits",
+  "positive_examples": [
+    {
+      "name": "min-date-time-utc-on-calendar",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": true,
+        "value_kind": "utc_datetime",
+        "expected_value": "20260101T000000Z"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "raw_value": "20260101T000000Z"
+      }
+    },
+    {
+      "name": "max-instances-positive-int-on-calendar",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": true,
+        "value_kind": "positive_int",
+        "expected_value": "5"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "raw_value": "5"
+      }
+    },
+    {
+      "name": "limit-prop-404-on-non-calendar",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": false,
+        "value_kind": "positive_int"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "allprop-excludes-limit-props",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": [
+          "{urn:ietf:params:xml:ns:caldav}min-date-time",
+          "{urn:ietf:params:xml:ns:caldav}max-date-time",
+          "{urn:ietf:params:xml:ns:caldav}max-instances",
+          "{urn:ietf:params:xml:ns:caldav}max-attendees-per-instance"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "allprop-may-include-limit-props-under-may-include-mode",
+      "policy_modes": {"calprop_allprop_mode": "MAY_INCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}min-date-time"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}min-date-time"
+        ]
+      }
+    },
+    {
+      "name": "allprop-with-include-returns-limit-props",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": false,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}min-date-time"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}min-date-time"
+        ]
+      }
+    },
+    {
+      "name": "protected-limit-prop-proppatch-rejected-403",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}max-instances"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "write-precondition-allows-compliant-put",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "PUT",
+        "should_succeed": true
+      },
+      "response": {"status": 201}
+    },
+    {
+      "name": "write-precondition-rejects-min-date-time-violation",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "MOVE",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}min-date-time"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}min-date-time"]
+      },
+      "after": {"dest_exists": false, "src_exists": true}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "limit-prop-non-calendar-wrong-http-status",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": false,
+        "value_kind": "positive_int"
+      },
+      "response": {"status": 200, "prop_status": 404}
+    },
+    {
+      "name": "limit-prop-exposed-on-non-calendar",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": false,
+        "value_kind": "positive_int"
+      },
+      "response": {"status": 207, "prop_status": 200, "raw_value": "5"}
+    },
+    {
+      "name": "limit-prop-404-on-configured-calendar",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": true,
+        "value_kind": "utc_datetime"
+      },
+      "response": {"status": 207, "prop_status": 404}
+    },
+    {
+      "name": "limit-prop-invalid-utc-datetime",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": true,
+        "value_kind": "utc_datetime"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "raw_value": "2026-01-01T00:00:00Z"
+      }
+    },
+    {
+      "name": "limit-prop-invalid-positive-int",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": true,
+        "value_kind": "positive_int"
+      },
+      "response": {"status": 207, "prop_status": 200, "raw_value": "0"}
+    },
+    {
+      "name": "limit-prop-mismatched-expected-value",
+      "operation": {
+        "kind": "limit_prop",
+        "is_calendar": true,
+        "value_kind": "utc_datetime",
+        "expected_value": "20260101T000000Z"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "raw_value": "20250101T000000Z"
+      }
+    },
+    {
+      "name": "allprop-leaks-limit-prop-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}min-date-time"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}min-date-time"
+        ]
+      }
+    },
+    {
+      "name": "protected-limit-prop-proppatch-allows-200",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}max-instances"
+      },
+      "response": {"status": 207, "prop_status": 200, "error_conditions": []},
+      "after": {"unchanged": false}
+    },
+    {
+      "name": "write-precondition-missing-error-tag",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "PUT",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}max-attendees-per-instance"
+      },
+      "response": {"status": 403, "error_conditions": []},
+      "after": {"dest_exists": false}
+    }
+  ]
+}

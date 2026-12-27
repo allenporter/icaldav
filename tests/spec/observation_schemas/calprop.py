@@ -144,6 +144,18 @@ class _Calprop005Resp(_CalpropRespBase, total=False):
     raw_value: str
 
 
+@with_config(STRICT_CONFIG)
+class _Calprop006Op(_CalpropWritePrecondOp, total=False):
+    value_kind: Literal["utc_datetime", "positive_int"]
+    expected_value: str
+    kind: Literal[
+        "allprop_exclusion",
+        "limit_prop",
+        "protected_property_rejection",
+        "write_precondition",
+    ]
+
+
 SCHEMAS: dict[str, CheckObservationSchema] = {
     "calprop_calendar_description": schema(
         operation=_Calprop001Op, response=_Calprop001Resp, after=UnchangedAfter
@@ -159,5 +171,8 @@ SCHEMAS: dict[str, CheckObservationSchema] = {
     ),
     "calprop_max_resource_size": schema(
         operation=_Calprop005Op, response=_Calprop005Resp, after=_CalpropWriteAfter
+    ),
+    "calprop_calendar_limits": schema(
+        operation=_Calprop006Op, response=_Calprop005Resp, after=_CalpropWriteAfter
     ),
 }

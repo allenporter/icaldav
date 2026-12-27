@@ -28,6 +28,12 @@ ICAL_VERSION = "2.0"
 ICAL_VALUE_DATE = "DATE"
 """iCalendar VALUE parameter value for calendar dates without time (RFC 5545 §3.3.4)."""
 
+ICAL_VALUE_DATE_TIME = "DATE-TIME"
+"""iCalendar VALUE parameter value for date-time instants (RFC 5545 §3.3.5)."""
+
+ICAL_VALUE_PERIOD = "PERIOD"
+"""iCalendar VALUE parameter value for time periods (RFC 5545 §3.3.9)."""
+
 
 class CalDavProp(StrEnum):
     """Standard CalDAV property local tag names (RFC 4791)."""
@@ -55,6 +61,18 @@ class CalDavProp(StrEnum):
 
     MAX_RESOURCE_SIZE = "max-resource-size"
     """Maximum single resource payload size in bytes supported by calendar collection. RFC 4791 §5.2.5."""
+
+    MIN_DATE_TIME = "min-date-time"
+    """Earliest inclusive UTC DATE-TIME accepted in calendar collection. RFC 4791 §5.2.6."""
+
+    MAX_DATE_TIME = "max-date-time"
+    """Latest inclusive UTC DATE-TIME accepted in calendar collection. RFC 4791 §5.2.7."""
+
+    MAX_INSTANCES = "max-instances"
+    """Maximum number of recurrence instances a calendar object resource may generate. RFC 4791 §5.2.8."""
+
+    MAX_ATTENDEES_PER_INSTANCE = "max-attendees-per-instance"
+    """Maximum number of ATTENDEE properties on any single instance. RFC 4791 §5.2.9."""
 
     SUPPORTED_COLLATION_SET = "supported-collation-set"
     """Supported text-match collations for calendaring reports. RFC 4791 §7.5.1."""
@@ -197,6 +215,18 @@ class CalDavError(StrEnum):
     MAX_RESOURCE_SIZE = "max-resource-size"
     """Calendar object resource exceeds collection max-resource-size. RFC 4791 §5.3.2.1."""
 
+    MIN_DATE_TIME = "min-date-time"
+    """Calendar object resource contains a DATE/DATE-TIME earlier than min-date-time. RFC 4791 §5.3.2.1."""
+
+    MAX_DATE_TIME = "max-date-time"
+    """Calendar object resource contains a DATE/DATE-TIME later than max-date-time. RFC 4791 §5.3.2.1."""
+
+    MAX_INSTANCES = "max-instances"
+    """Calendar object resource generates more recurrence instances than max-instances. RFC 4791 §5.3.2.1."""
+
+    MAX_ATTENDEES_PER_INSTANCE = "max-attendees-per-instance"
+    """Calendar object resource instance has more ATTENDEE properties than max-attendees-per-instance. RFC 4791 §5.3.2.1."""
+
     SUPPORTED_FILTER = "supported-filter"
     """Filter targets an unsupported component, property, or parameter. RFC 4791 §7.8."""
 
@@ -240,6 +270,8 @@ class ICalProp(StrEnum):
     EXDATE = "EXDATE"
     EXRULE = "EXRULE"
     FREEBUSY = "FREEBUSY"
+    ATTENDEE = "ATTENDEE"
+    TRIGGER = "TRIGGER"
 
 
 class ICalParam(StrEnum):

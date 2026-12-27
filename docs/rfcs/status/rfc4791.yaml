@@ -127,9 +127,11 @@ sections:
     requirements:
       - id: "REQ-4791-5.2.6-1"
         summary: "May advertise and enforce CALDAV:min-date-time, CALDAV:max-date-time, CALDAV:max-instances, and CALDAV:max-attendees-per-instance."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Optional RFC 4791 §5.2.6–§5.2.9 collection constraint properties and their corresponding PUT preconditions are not implemented."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-CALPROP-006"]
+        diff_pbt_not_applicable: "Static optional limit property advertisement, protection, and write-time precondition boundary checks; deterministic compliance matrix suffices."
+        details: "Supports configurable optional CALDAV:min-date-time, CALDAV:max-date-time, CALDAV:max-instances, and CALDAV:max-attendees-per-instance (all default None) on calendar collections only (excluded from bare DAV:allprop, returned on explicit PROPFIND, DAV:allprop+DAV:include, and DAV:propname when configured, protected against PROPPATCH/MKCALENDAR even when unset), enforces 403 <CALDAV:min-date-time/>, <CALDAV:max-date-time/> (skipping VTIMEZONE rule anchors and RRULE UNTIL so un-overridden recurrences beyond the limit remain accepted), <CALDAV:max-instances/> (handling EXDATE/RDATE/overrides/RANGE=THISANDFUTURE/year-9999/unbounded RRULEs), and <CALDAV:max-attendees-per-instance/> (per component instance, excluding VALARM recipients) on PUT, COPY, and MOVE, and parses all four in CalDavClient PROPFIND/CalendarInfo. Deferred follow-up: RFC 4791 §7.8/§7.9 REPORT time-range element checks against min-date-time/max-date-time are not yet implemented."
 
   - id: "5.3.1"
     title: "MKCALENDAR Method"
@@ -165,7 +167,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-PRECOND-005", "I-COPYMOVE-003"]
-        details: "Enforces supported-calendar-data, valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE, including VTIMEZONE-per-TZID and recursive component nesting), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, max-resource-size, and calendar-collection-location-ok on collection COPY/MOVE; verified by I-PRECOND-005 and I-COPYMOVE-003 compliance and linearizability tests."
+        details: "Enforces supported-calendar-data, valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE, including VTIMEZONE-per-TZID and recursive component nesting), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, max-resource-size, optional min-date-time/max-date-time/max-instances/max-attendees-per-instance, and calendar-collection-location-ok on collection COPY/MOVE; verified by I-PRECOND-005, I-COPYMOVE-003, and I-CALPROP-006 compliance and linearizability tests."
 
   - id: "6.1"
     title: "Calendaring Privilege (WebDAV ACL Adherence)"

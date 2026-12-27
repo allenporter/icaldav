@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Self
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -35,11 +36,19 @@ class CalendarInfo:
         url: Resolved absolute HTTP(S) URL of the calendar collection.
         displayname: Non-empty `DAV:displayname` value, or None if absent/empty.
         description: Non-empty `CALDAV:calendar-description` value, or None if absent/empty.
+        min_date_time: Optional UTC `CALDAV:min-date-time` lower bound (RFC 4791 §5.2.6).
+        max_date_time: Optional UTC `CALDAV:max-date-time` upper bound (RFC 4791 §5.2.7).
+        max_instances: Optional `CALDAV:max-instances` limit (RFC 4791 §5.2.8).
+        max_attendees_per_instance: Optional `CALDAV:max-attendees-per-instance` limit (RFC 4791 §5.2.9).
     """
 
     url: str
     displayname: str | None = None
     description: str | None = None
+    min_date_time: datetime | None = None
+    max_date_time: datetime | None = None
+    max_instances: int | None = None
+    max_attendees_per_instance: int | None = None
 
 
 @dataclass(frozen=True)
@@ -336,6 +345,10 @@ class _DiscoverySession:
             PropertyTag(DAV, DavProp.RESOURCETYPE),
             PropertyTag(DAV, DavProp.DISPLAYNAME),
             desc_tag,
+            PropertyTag(CALDAV, CalDavProp.MIN_DATE_TIME),
+            PropertyTag(CALDAV, CalDavProp.MAX_DATE_TIME),
+            PropertyTag(CALDAV, CalDavProp.MAX_INSTANCES),
+            PropertyTag(CALDAV, CalDavProp.MAX_ATTENDEES_PER_INSTANCE),
         ]
         items, final_target = await self._propfind_follow_redirects(
             calendar_home, props, depth=1
@@ -361,6 +374,10 @@ class _DiscoverySession:
                         description=(
                             raw_desc if isinstance(raw_desc, str) and raw_desc else None
                         ),
+                        min_date_time=item.min_date_time,
+                        max_date_time=item.max_date_time,
+                        max_instances=item.max_instances,
+                        max_attendees_per_instance=item.max_attendees_per_instance,
                     ),
                 )
             )

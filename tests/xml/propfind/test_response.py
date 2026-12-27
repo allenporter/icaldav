@@ -1,6 +1,7 @@
 """Unit tests for PROPFIND Multi-Status XML response building and parsing."""
 
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
 
 import pytest
 from syrupy.assertion import SnapshotAssertion
@@ -32,6 +33,7 @@ from icaldav.webdav.xml.propfind import (
 from icaldav.xml.propfind import (
     CALDAV_HREF_SET_PROPS,
     build_propfind_response_xml,
+    parse_discovery_multistatus_xml,
 )
 
 
@@ -1098,4 +1100,77 @@ def test_build_propfind_response_sync_token_and_direct_error_condition() -> None
     assert (
         responses[1].find(f"{qname(DAV, 'error')}/{qname(DAV, 'valid-sync-token')}")
         is not None
+    )
+
+
+def test_propfind_serializes_and_parses_calendar_limits() -> None:
+    """PROPFIND serializes and parses optional RFC 4791 §5.2.6–§5.2.9 limit properties."""
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/cal/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag(DAV, DavProp.RESOURCETYPE): [
+                                "collection",
+                                "calendar",
+                            ],
+                            PropertyTag(
+                                CALDAV, CalDavProp.MIN_DATE_TIME
+                            ): "20260101T000000Z",
+                            PropertyTag(
+                                CALDAV, CalDavProp.MAX_DATE_TIME
+                            ): "20261231T235959Z",
+                            PropertyTag(CALDAV, CalDavProp.MAX_INSTANCES): "10",
+                            PropertyTag(
+                                CALDAV, CalDavProp.MAX_ATTENDEES_PER_INSTANCE
+                            ): "25",
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    xml_bytes = build_propfind_response_xml(ms)
+    items = parse_discovery_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    item = items[0]
+    assert item.min_date_time == datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    assert item.max_date_time == datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC)
+    assert item.max_instances == 10
+    assert item.max_attendees_per_instance == 25
+
+
+def test_propfind_limit_accessors_ignore_malformed_values() -> None:
+    """PropfindItem limit accessors return None for non-UTC or non-positive values."""
+    xml_bytes = (
+        f'<d:multistatus xmlns:d="DAV:" xmlns:c="{CALDAV}">'
+        "<d:response><d:href>/cal/</d:href><d:propstat><d:prop>"
+        "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+        "<c:min-date-time>2026-01-01T00:00:00Z</c:min-date-time>"
+        "<c:max-date-time>20260230T000000Z</c:max-date-time>"
+        "<c:max-instances>0</c:max-instances>"
+        f"<c:max-attendees-per-instance>{'9' * 5000}</c:max-attendees-per-instance>"
+        "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        "</d:multistatus>"
+    ).encode()
+    item = parse_discovery_multistatus_xml(xml_bytes)[0]
+    assert item.min_date_time is None
+    assert item.max_date_time is None
+    assert item.max_instances is None
+    assert item.max_attendees_per_instance is None
+
+    unicode_digit_xml = (
+        f'<d:multistatus xmlns:d="DAV:" xmlns:c="{CALDAV}">'
+        "<d:response><d:href>/cal/</d:href><d:propstat><d:prop>"
+        "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+        "<c:max-attendees-per-instance>\u0662</c:max-attendees-per-instance>"
+        "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        "</d:multistatus>"
+    ).encode()
+    assert (
+        parse_discovery_multistatus_xml(unicode_digit_xml)[0].max_attendees_per_instance
+        is None
     )
