@@ -8,16 +8,16 @@ from aiohttp import web
 
 from icaldav.engine.proppatch import validate_calendar_collection_props
 from icaldav.protocol import CALDAV, CalDavError, CalDavProp
-from icaldav.server.collections import (
-    check_bind_on_parent,
-    has_calendar_ancestor,
-    mkcol_if_auth_paths,
-)
+from icaldav.server.collections import has_calendar_ancestor
 from icaldav.server.context import ServerContext
 from icaldav.server.http import is_valid_collection_segment
-from icaldav.store.types import CollectionKind
+from icaldav.store.types import CalDavCollectionMeta, CollectionKind
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
-from icaldav.webdav.server.access import check_privileges
+from icaldav.webdav.server.access import (
+    check_bind_on_parent,
+    check_privileges,
+    collection_href,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.handlers.options import (
     build_collection_allow_header,
@@ -90,14 +90,23 @@ class CollectionHandler:
         coll: CollectionPath,
         parent: CollectionPath,
     ) -> None:
-        parent_kind = await check_bind_on_parent(
-            request, self.ctx, self.webdav_ctx, parent
+        parent_meta = await check_bind_on_parent(request, self.webdav_ctx, parent)
+        if parent_meta is None:
+            parent_kind: CollectionKind | None = None
+        elif isinstance(parent_meta, CalDavCollectionMeta):
+            parent_kind = parent_meta.kind
+        else:
+            parent_kind = await self.ctx.store.get_collection_kind(parent)
+        auth = (
+            (coll.canonical, collection_href(parent))
+            if parent_kind is not None
+            else (coll.canonical, "/")
         )
         parsed_if = await evaluate_if_header(
             request,
             self.webdav_ctx,
             coll.canonical,
-            authorized_paths=mkcol_if_auth_paths(coll.canonical, parent, parent_kind),
+            authorized_paths=auth,
         )
         cal_ancestor = parent.canonical != "/" and await has_calendar_ancestor(
             self.ctx.store, parent

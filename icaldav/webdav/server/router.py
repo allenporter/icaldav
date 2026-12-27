@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import inspect
-import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol, runtime_checkable
 
 from aiohttp import web
+from aiohttp.typedefs import Handler
 
-from icaldav.webdav.engine.paths import normalize_base_path, strip_base_path_segments
+from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.engine.property_specs import merge_property_specs
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
     HttpHeader,
     HttpMethod,
-    decode_wire_path_segments,
 )
 from icaldav.webdav.server.access import check_privileges
 from icaldav.webdav.server.auth import (
@@ -30,6 +29,7 @@ from icaldav.webdav.server.handlers.collection import CollectionHandler
 from icaldav.webdav.server.handlers.lock import LockHandler
 from icaldav.webdav.server.handlers.options import (
     build_collection_allow_header,
+    build_resource_allow_header,
     build_root_or_principal_allow_header,
     handle_options,
 )
@@ -75,6 +75,24 @@ _METHOD_NOT_ALLOWED_PRIV: dict[str, PropertyTag] = {
     HttpMethod.DELETE: _UNBIND_PRIV,
     HttpMethod.MOVE: _UNBIND_PRIV,
 }
+
+
+_KNOWN_TARGET_METHODS: frozenset[str] = frozenset(
+    {
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+        HttpMethod.PUT,
+        HttpMethod.DELETE,
+        HttpMethod.PROPFIND,
+        HttpMethod.PROPPATCH,
+        HttpMethod.COPY,
+        HttpMethod.MOVE,
+        HttpMethod.REPORT,
+        HttpMethod.ACL,
+        HttpMethod.LOCK,
+        HttpMethod.UNLOCK,
+    }
+)
 
 
 @runtime_checkable
@@ -178,6 +196,10 @@ class WebDavRouter:
         self.client_max_size = client_max_size
         self._reserved_prefixes = reserved_prefixes
         self._allow_root_resources = allow_root_resources
+        self._method_handlers: dict[str, Handler] = {
+            HttpMethod.OPTIONS: self._handle_options,
+            HttpMethod.MKCOL: self._handle_mkcol,
+        }
         self.propfind_handler = PropfindHandler(self.ctx)
         self.report_handler = ReportHandler(self.ctx)
         self.resource_handler = ResourceHandler(self.ctx)
@@ -207,6 +229,10 @@ class WebDavRouter:
             (HttpMethod.UNLOCK, False): self.lock_handler.handle_unlock,
         }
 
+    def add_method_handler(self, method: str, handler: Handler) -> None:
+        """Register an additional HTTP method handler (e.g. `MKCALENDAR`) on the catch-all router."""
+        self._method_handlers[method] = handler
+
     async def _handle_mkcol(self, request: web.Request) -> web.StreamResponse:
         segments = get_request_segments(request)
         if (
@@ -221,14 +247,13 @@ class WebDavRouter:
             await evaluate_if_header(
                 request, self.ctx, p_path, authorized_paths=(p_path, "/")
             )
+            allow = build_root_or_principal_allow_header(self.ctx)
             if len(segments) == 1:
                 raise DavHttpError(
                     405,
                     "Method Not Allowed: Collection already exists",
                     headers={
-                        HttpHeader.ALLOW: build_root_or_principal_allow_header(
-                            self.ctx
-                        ),
+                        HttpHeader.ALLOW: allow,
                         HttpHeader.CACHE_CONTROL: "no-store",
                     },
                 )
@@ -237,9 +262,7 @@ class WebDavRouter:
                     405,
                     "Method Not Allowed: Principal already exists",
                     headers={
-                        HttpHeader.ALLOW: build_root_or_principal_allow_header(
-                            self.ctx
-                        ),
+                        HttpHeader.ALLOW: allow,
                         HttpHeader.CACHE_CONTROL: "no-store",
                     },
                 )
@@ -317,11 +340,6 @@ class WebDavRouter:
             headers={HttpHeader.ALLOW: build_root_or_principal_allow_header(self.ctx)},
         )
 
-    async def _dispatch_principal(
-        self, request: web.Request, segments: tuple[str, ...]
-    ) -> web.StreamResponse:
-        return await self._dispatch_static_target(request, segments, is_principal=True)
-
     async def _classify_target(
         self, request: web.Request, segments: tuple[str, ...]
     ) -> RequestTarget:
@@ -373,15 +391,9 @@ class WebDavRouter:
             )
         return await self.resource_handler.handle_put(request)
 
-    async def _dispatch(self, request: web.Request) -> web.StreamResponse:
-        segments = get_request_segments(request)
-        if not segments:
-            if self.base_path:
-                return await self._dispatch_root(request)
-            raise DavHttpError(400, "Bad Request: Invalid path")
-        if self.ctx.principal_store is not None and segments[0] == "principals":
-            return await self._dispatch_principal(request, segments)
-        target = await self._classify_target(request, segments)
+    async def _dispatch_target(
+        self, request: web.Request, target: RequestTarget
+    ) -> web.StreamResponse:
         method = HttpMethod.GET if request.method == HttpMethod.HEAD else request.method
         if method == HttpMethod.GET:
             return await self._dispatch_get(request, target)
@@ -389,59 +401,29 @@ class WebDavRouter:
             return await self._dispatch_put(request, target)
         return await self._dispatch_map[(method, target.is_collection)](request)
 
-    async def _dispatch_root(self, request: web.Request) -> web.StreamResponse:
-        return await self._dispatch_static_target(
-            request, (), is_principal=False, allow_delete=True
-        )
-
-    async def _handle_method_not_allowed(
-        self,
-        request: web.Request,
-        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
-    ) -> web.StreamResponse:
-        # Run ACL checks on /principals/* 405s without inflating aiohttp's Allow header.
-        if self.ctx.principal_store is not None:
-            decoded = decode_wire_path_segments(request.raw_path)
-            stripped = (
-                strip_base_path_segments(decoded, self.ctx.base_path)
-                if decoded is not None
-                else None
+    async def _route(self, request: web.Request) -> web.StreamResponse:
+        if (direct := self._method_handlers.get(request.method)) is not None:
+            return await direct(request)
+        segments = get_request_segments(request)
+        if not segments:
+            return await self._dispatch_static_target(
+                request, (), is_principal=False, allow_delete=True
             )
-            if stripped and stripped[0] == "principals":
-                if (priv := _METHOD_NOT_ALLOWED_PRIV.get(request.method)) is not None:
-                    await check_privileges(
-                        request, self.ctx, [(f"/{'/'.join(stripped)}/", priv)]
-                    )
-                return web.Response(
-                    status=405,
-                    text="Method Not Allowed",
-                    headers={
-                        HttpHeader.ALLOW: build_root_or_principal_allow_header(self.ctx)
-                    },
-                )
-        return await handler(request)
-
-    def _register_principal_routes(self, app: web.Application) -> None:
-        for p_path in ("/principals", "/principals/{tail:.*}"):
-            for method in (
-                HttpMethod.PROPFIND,
-                HttpMethod.REPORT,
-                HttpMethod.ACL,
-                HttpMethod.LOCK,
-                HttpMethod.UNLOCK,
-            ):
-                app.router.add_route(method, p_path, self._dispatch)
-
-    def _path_pattern(self) -> str:
-        excluded = (
-            ("principals", *self._reserved_prefixes)
-            if self.ctx.principal_store is not None
-            else self._reserved_prefixes
-        )
-        if not excluded:
-            return r"/{path:.+}"
-        alt = "|".join(re.escape(p) for p in excluded)
-        return rf"/{{path:(?!(?:{alt})(?:/|%2[fF]|$)).+}}"
+        if self.ctx.principal_store is not None and segments[0] == "principals":
+            return await self._dispatch_static_target(
+                request, segments, is_principal=True
+            )
+        if segments[0] in self._reserved_prefixes:
+            return web.Response(status=404, text="Not Found")
+        if request.method not in _KNOWN_TARGET_METHODS:
+            # Reject unknown methods before store classification to avoid existence oracles.
+            return web.Response(
+                status=405,
+                text="Method Not Allowed",
+                headers={HttpHeader.ALLOW: build_resource_allow_header(self.ctx)},
+            )
+        target = await self._classify_target(request, segments)
+        return await self._dispatch_target(request, target)
 
     async def _close_stores(self, _app: web.Application) -> None:
         try:
@@ -477,53 +459,16 @@ class WebDavRouter:
             create_path_validation_middleware(
                 base_path=self.ctx.base_path,
                 options_handler=self._handle_options,
-                method_not_allowed_handler=self._handle_method_not_allowed,
             )
         )
         app = web.Application(
             client_max_size=self.client_max_size, middlewares=middlewares
         )
-
         app.on_cleanup.append(self._close_stores)
-        app.router.add_route(HttpMethod.OPTIONS, "/{tail:.*}", self._handle_options)
-        app.router.add_route(HttpMethod.MKCOL, "/{tail:.*}", self._handle_mkcol)
+        app.router.add_route("*", "/{tail:.*}", self._route)
         if self.base_path:
             # aiohttp add_subapp("/dav", app) omits the bare "/dav" path unless "" is registered.
-            app.router.add_route(HttpMethod.OPTIONS, "", self._handle_options)
-            app.router.add_route(HttpMethod.MKCOL, "", self._handle_mkcol)
-        root_methods = (
-            HttpMethod.PUT,
-            HttpMethod.PROPFIND,
-            HttpMethod.PROPPATCH,
-            HttpMethod.COPY,
-            HttpMethod.MOVE,
-            HttpMethod.REPORT,
-            HttpMethod.ACL,
-            HttpMethod.LOCK,
-            HttpMethod.UNLOCK,
-            HttpMethod.DELETE,
-        )
-        for root_path in ("", "/") if self.base_path else ("/",):
-            app.router.add_get(root_path, self._dispatch_root)
-            for method in root_methods:
-                app.router.add_route(method, root_path, self._dispatch_root)
-        if self.ctx.principal_store is not None:
-            self._register_principal_routes(app)
-        path_pattern = self._path_pattern()
-        app.router.add_get(path_pattern, self._dispatch)
-        for method in (
-            HttpMethod.PUT,
-            HttpMethod.DELETE,
-            HttpMethod.PROPFIND,
-            HttpMethod.PROPPATCH,
-            HttpMethod.COPY,
-            HttpMethod.MOVE,
-            HttpMethod.REPORT,
-            HttpMethod.ACL,
-            HttpMethod.LOCK,
-            HttpMethod.UNLOCK,
-        ):
-            app.router.add_route(method, path_pattern, self._dispatch)
+            app.router.add_route("*", "", self._route)
         return app
 
 

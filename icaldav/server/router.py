@@ -8,7 +8,6 @@ from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
-from icaldav.protocol import WELL_KNOWN_CALDAV
 from icaldav.server.asgi import AsgiApp
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
@@ -19,12 +18,8 @@ from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.policy import CalDavPolicy
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CalendarStore, PrincipalStore
-from icaldav.webdav.engine.paths import normalize_base_path, strip_base_path_segments
-from icaldav.webdav.protocol import (
-    HttpHeader,
-    HttpMethod,
-    decode_wire_path_segments,
-)
+from icaldav.webdav.engine.paths import normalize_base_path
+from icaldav.webdav.protocol import HttpHeader, HttpMethod
 from icaldav.webdav.server.http import (
     DEFAULT_MAX_XML_REQUEST_SIZE,
     DavHttpError,
@@ -45,7 +40,6 @@ from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 _ALLOW_WELL_KNOWN = ", ".join(
     (HttpMethod.OPTIONS, HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PROPFIND)
 )
-_WELL_KNOWN_CALDAV_PATHS = (WELL_KNOWN_CALDAV, f"{WELL_KNOWN_CALDAV}/")
 
 
 def _normalize_owner_href(owner_href: str | None) -> str | None:
@@ -139,19 +133,6 @@ def _create_caldav_path_middleware(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
         if isinstance(request.match_info.http_exception, web.HTTPException):
-            if isinstance(request.match_info.http_exception, web.HTTPMethodNotAllowed):
-                decoded = decode_wire_path_segments(request.raw_path)
-                stripped = (
-                    strip_base_path_segments(decoded, base_path)
-                    if decoded is not None
-                    else None
-                )
-                if stripped == [".well-known", "caldav"]:
-                    return web.Response(
-                        status=405,
-                        text="Method Not Allowed",
-                        headers={HttpHeader.ALLOW: _ALLOW_WELL_KNOWN},
-                    )
             return await handler(request)
         segments = get_request_segments(request)
         if not segments or segments[0] == "principals":
@@ -286,6 +267,9 @@ class CalDavRouter:
             observers=observers,
         )
         self.collection_handler = CollectionHandler(self.ctx, self.webdav_router.ctx)
+        self.webdav_router.add_method_handler(
+            HttpMethod.MKCALENDAR, self.collection_handler.handle_mkcalendar
+        )
 
     def create_app(self) -> web.Application:
         """Create an `aiohttp.web.Application` serving CalDAV via `WebDavRouter`.
@@ -311,20 +295,6 @@ class CalDavRouter:
                 base_path=self.base_path,
             )
         )
-        app.router.add_route(
-            HttpMethod.MKCALENDAR,
-            "/{tail:.*}",
-            self.collection_handler.handle_mkcalendar,
-        )
-        if self.base_path:
-            app.router.add_route(
-                HttpMethod.MKCALENDAR,
-                "",
-                self.collection_handler.handle_mkcalendar,
-            )
-        for wk_path in _WELL_KNOWN_CALDAV_PATHS:
-            app.router.add_get(wk_path, well_known_handler)
-            app.router.add_route(HttpMethod.PROPFIND, wk_path, well_known_handler)
         return app
 
     def create_asgi_app(self) -> AsgiApp:

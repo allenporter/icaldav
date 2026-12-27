@@ -550,21 +550,21 @@ async def test_router_collection_methods_and_missing_trailing_slash(
 
 
 @pytest.mark.parametrize(
-    ("method", "raw_path"),
+    ("method", "raw_path", "expected_status"),
     [
-        ("GET", "/principals%2Falice"),
-        ("DELETE", "/principals%2Falice"),
-        ("PUT", "/principals%2Falice/ev.ics"),
-        ("GET", "/.well-known%2Fcaldav"),
-        ("GET", "/%70rincipals/alice"),
-        ("DELETE", "/%70rincipals/alice"),
-        ("DELETE", "/%2e%77ell-known/caldav"),
+        ("GET", "/principals%2Falice", 400),
+        ("DELETE", "/principals%2Falice", 400),
+        ("PUT", "/principals%2Falice/ev.ics", 400),
+        ("GET", "/.well-known%2Fcaldav", 400),
+        ("GET", "/%70rincipals/alice", 405),
+        ("DELETE", "/%70rincipals/alice", 405),
+        ("DELETE", "/%2e%77ell-known/caldav", 405),
     ],
 )
 async def test_router_blocks_encoded_reserved_prefixes(
-    method: str, raw_path: str
+    method: str, raw_path: str, expected_status: int
 ) -> None:
-    """Percent-encoded /principals and /.well-known prefixes reject unsupported methods with 405."""
+    """Percent-encoded /principals and /.well-known prefixes reject encoded slashes (400) and unsupported methods (405)."""
     store = MemoryStore()
     app = CalDavRouter(store, default_user="user").create_app()
     async with TestClient(TestServer(app)) as client:
@@ -581,7 +581,9 @@ async def test_router_blocks_encoded_reserved_prefixes(
             writer.close()
             await writer.wait_closed()
     status_line = raw_resp.split(b"\r\n", 1)[0].decode("ascii")
-    assert " 405 " in status_line, f"{method} {raw_path!r} got {status_line!r}"
+    assert (
+        f" {expected_status} " in status_line
+    ), f"{method} {raw_path!r} got {status_line!r}"
     assert await store.collection_exists("/principals") is False
     assert await store.collection_exists("/.well-known") is False
 
@@ -607,6 +609,21 @@ async def test_router_unauth_collection_get_put_do_not_leak_existence(
             assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
             assert root.find(f".//{qname(DAV, expected_priv)}") is not None
             assert root.findtext(f".//{qname(DAV, 'href')}") == f"{path}/"
+
+
+async def test_router_unknown_method_does_not_leak_collection_existence() -> None:
+    """Unknown HTTP methods return uniform 405 Allow headers for existing and missing nested collections."""
+    store = MemoryStore()
+    await store.create_collection("/home", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/home/private", kind=CollectionKind.CALENDAR)
+    app = CalDavRouter(
+        store, auth=ANON_AUTH, owner_href="/principals/alice/"
+    ).create_app()
+    async with TestClient(TestServer(app)) as client:
+        existing = await client.request("POST", "/home/private")
+        missing = await client.request("POST", "/home/missing")
+        assert existing.status == missing.status == 405
+        assert existing.headers["Allow"] == missing.headers["Allow"]
 
 
 async def test_router_unauth_collection_head_does_not_leak_existence() -> None:
