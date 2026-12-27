@@ -17,13 +17,14 @@ async def test_well_known_caldav_redirect(
 
 
 @pytest.mark.parametrize("path", ["/.well-known/caldav", "/.well-known/caldav/"])
-@pytest.mark.parametrize("method", ["PUT", "DELETE"])
+@pytest.mark.parametrize("method", ["PUT", "DELETE", "POST"])
 async def test_well_known_caldav_rejects_writes(
     client: ServerTestClient, path: str, method: str
 ) -> None:
-    """/.well-known/caldav (with or without trailing slash) does not fall through to resource write routes (405)."""
+    """/.well-known/caldav (with or without trailing slash) returns 405 with Allow."""
     resp = await client.request(method, path)
     assert resp.status == 405
+    assert resp.headers["Allow"] == "OPTIONS, GET, HEAD, PROPFIND"
 
 
 async def test_options_allow_advertises_mkcol(client: ServerTestClient) -> None:

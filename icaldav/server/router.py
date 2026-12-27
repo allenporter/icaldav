@@ -94,7 +94,11 @@ async def _handle_well_known_middleware_request(
         await collection_handler.reject_well_known_create(
             request, list(segments), is_calendar=False
         )
-    if segments == (".well-known", "caldav") and request.method in (
+    if segments != (".well-known", "caldav"):
+        # Only /.well-known/caldav is mapped; unmapped paths return 404 rather
+        # than a 405 advertising methods that are rejected (RFC 9110 §15.5.6).
+        return web.Response(status=404, text="Not Found")
+    if request.method in (
         HttpMethod.GET,
         HttpMethod.HEAD,
         HttpMethod.OPTIONS,
