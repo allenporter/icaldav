@@ -73,8 +73,10 @@ class CalendarValidationResult:
 
 def _parse_single_vcalendar(ics_data: str) -> ParsedComponent | None:
     """Parse `ics_data` and return the single root VCALENDAR component, or None."""
-    # TODO(allenporter/ical#1055): Replace with strict IcsCalendarStream parsing once
-    # ical validates VERSION and allows top-level RFC 5545 X-* components under strict=True.
+    # Keep raw ParsedComponent inspection so callers can map CalDAV preconditions
+    # distinctly (valid-calendar-data vs supported-calendar-data vs
+    # valid-calendar-object-resource), permit unmodeled RFC 9073 IANA subcomponents
+    # (e.g. PARTICIPANT/VRESOURCE), and keep extract_calendar_uid lightweight.
     if not ics_data or not ics_data.strip():
         return None
     try:
@@ -108,8 +110,8 @@ def _extract_raw_uids(vcal: ParsedComponent) -> tuple[set[str], list[str | None]
 
 def _validate_version(vcal: ParsedComponent) -> CalDavError | None:
     """Return a CALDAV error condition if VCALENDAR lacks a single VERSION:2.0."""
-    # TODO(allenporter/ical#1055): Drop raw VERSION check once ical enforces explicit
-    # VERSION:2.0 under strict=True instead of defaulting missing or accepting 1.0/3.0.
+    # Inspect raw VERSION so missing/empty/duplicate maps to valid-calendar-data
+    # while non-2.0 maps to supported-calendar-data (RFC 4791 §5.2.4 / §5.3.2.1).
     versions = [p.value for p in vcal.properties if p.name.upper() == ICalProp.VERSION]
     if len(versions) != 1 or not versions[0] or not versions[0].strip():
         return CalDavError.VALID_CALENDAR_DATA
