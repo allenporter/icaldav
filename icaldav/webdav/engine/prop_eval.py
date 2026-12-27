@@ -5,11 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
-from icaldav.webdav.engine.acl import (
-    default_owner_acl,
-    evaluate_privileges,
-    flatten_non_abstract_privileges,
-)
+from icaldav.webdav.engine.acl import flatten_non_abstract_privileges
 from icaldav.webdav.engine.models import (
     BasePropertyValue,
     PropertyValue,
@@ -19,6 +15,7 @@ from icaldav.webdav.engine.models import (
     SpecialPropertyValue,
     WebDavResourceStatus,
 )
+from icaldav.webdav.engine.property_specs import evaluate_target_privileges
 from icaldav.webdav.protocol import DAV, DavPrivilege
 from icaldav.webdav.store.types import PropertyTag
 
@@ -78,19 +75,7 @@ def _granted_privileges(
         return set(flatten_non_abstract_privileges(ctx.supported_privileges))
     if not caller_known:
         return set()
-    aces = ctx.acl if ctx.acl is not None else default_owner_acl(ctx.owner_href)
-    return set(
-        evaluate_privileges(
-            aces,
-            current_principal_href=(
-                ctx.caller_principal.principal_path if ctx.caller_principal else None
-            ),
-            principal_groups=ctx.caller_groups,
-            owner_href=ctx.owner_href,
-            resource_href=ctx.href,
-            supported_privileges=ctx.supported_privileges,
-        )
-    )
+    return set(evaluate_target_privileges(ctx))
 
 
 def _is_prop_allowed(

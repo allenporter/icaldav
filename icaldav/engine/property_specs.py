@@ -40,12 +40,12 @@ from icaldav.store.types import (
 )
 from icaldav.webdav.engine.acl import AccessControlEntry, deserialize_acl
 from icaldav.webdav.engine.expand import PrincipalReportConfig
-from icaldav.webdav.engine.principals import principal_display_name
 from icaldav.webdav.engine.property_specs import (
     PropertySpec,
     WebDavResourceKind,
     WebDavResourceTarget,
     merge_property_specs,
+    resolve_displayname,
 )
 from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.principals import WebDavPrincipal
@@ -106,33 +106,21 @@ SUPPORTED_COLLATIONS: tuple[str, ...] = (Collation.ASCII_CASEMAP, Collation.OCTE
 
 
 def _principal_subject(ctx: WebDavResourceTarget) -> PrincipalInfo | None:
-    subject = (
-        ctx.target_principal
-        if ctx.kind == WebDavResourceKind.PRINCIPAL
-        else ctx.caller_principal
-    )
+    subject = ctx.subject_principal
     return subject if isinstance(subject, PrincipalInfo) else None
 
 
 def _resolve_caldav_displayname(ctx: WebDavResourceTarget) -> str | None:
-    if ctx.kind == WebDavResourceKind.ROOT:
-        return "root"
-    if ctx.kind == WebDavResourceKind.PRINCIPAL:
-        return (
-            principal_display_name(ctx.target_principal)
-            if ctx.target_principal is not None
-            else None
-        )
+    if (base := resolve_displayname(ctx)) is not None:
+        return base
     if ctx.kind == WebDavResourceKind.COLLECTION:
-        return ctx.displayname or ctx.href.strip("/").rsplit("/", 1)[-1]
+        return ctx.href.strip("/").rsplit("/", 1)[-1]
     return None
 
 
 def _resolve_caldav_supported_components(
     ctx: WebDavResourceTarget,
-) -> list[str] | None:
-    if ctx.collection_kind != CalDavTag.CALENDAR:
-        return None
+) -> list[str]:
     if ctx.custom_properties and _SUPPORTED_COMPONENT_SET_TAG in ctx.custom_properties:
         return list(
             decode_supported_calendar_component_set(
@@ -203,10 +191,12 @@ def build_caldav_property_specs(
             resolver=lambda ctx: s.email if (s := _principal_subject(ctx)) else None,
             protected=True,
         ),
-        PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET): PropertySpec(
-            resolver=_resolve_caldav_supported_components,
+        PropertyTag(
+            CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+        ): PropertySpec.for_collection(
+            CalDavTag.CALENDAR,
+            _resolve_caldav_supported_components,
             include_in_allprop=False,
-            protected=True,
         ),
         PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA): cal_const(
             CalDavTag.CALENDAR,
