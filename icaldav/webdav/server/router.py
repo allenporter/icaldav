@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol, runtime_checkable
 
 from aiohttp import web
-from aiohttp.typedefs import Handler
 
 from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.engine.property_specs import merge_property_specs
@@ -196,7 +195,9 @@ class WebDavRouter:
         self.client_max_size = client_max_size
         self._reserved_prefixes = reserved_prefixes
         self._allow_root_resources = allow_root_resources
-        self._method_handlers: dict[str, Handler] = {
+        self._method_handlers: dict[
+            str, Callable[[web.Request], Awaitable[web.StreamResponse]]
+        ] = {
             HttpMethod.OPTIONS: self._handle_options,
             HttpMethod.MKCOL: self._handle_mkcol,
         }
@@ -229,7 +230,11 @@ class WebDavRouter:
             (HttpMethod.UNLOCK, False): self.lock_handler.handle_unlock,
         }
 
-    def add_method_handler(self, method: str, handler: Handler) -> None:
+    def add_method_handler(
+        self,
+        method: str,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> None:
         """Register an additional HTTP method handler (e.g. `MKCALENDAR`) on the catch-all router."""
         self._method_handlers[method] = handler
 
