@@ -7,9 +7,11 @@ from collections.abc import Sequence
 from aiohttp import web
 
 from icaldav.engine.property_specs import load_calendar_resource_target
+from icaldav.engine.reports import calendar_query_metadata_flags
 from icaldav.server.context import ServerContext
 from icaldav.server.http import collection_ancestors
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
+from icaldav.webdav.engine.models import PropfindMode
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError
@@ -20,9 +22,8 @@ from icaldav.webdav.server.access import (
     has_any_privilege,
 )
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.http import DavHttpError
-from icaldav.webdav.store.protocols import WebDavStore
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.server.http import DavHttpError, RequestTarget
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
@@ -112,17 +113,26 @@ def mkcol_if_auth_paths(
     return (target_path, collection_href(parent) if parent_kind is not None else "/")
 
 
-async def snapshot_calendar_resource_targets(
+async def snapshot_report_targets(
     ctx: ServerContext,
-    resources: Sequence[CalendarResource],
+    resources: Sequence[CalendarResource] | None,
+    requested_props: Sequence[PropertyTag],
     user_id: str | None,
     owner_href: str | None,
     *,
-    include_props: bool,
-    include_acl: bool,
-    include_locks: bool,
-) -> tuple[dict[str, WebDavResourceTarget], bool]:
-    """Snapshot per-resource metadata inside the active read transaction."""
+    prop_mode: PropfindMode = PropfindMode.PROP,
+) -> tuple[dict[str, WebDavResourceTarget] | None, bool | None]:
+    """Snapshot per-resource metadata inside the active read transaction when needed."""
+    if not resources:
+        return None, None
+    if prop_mode != PropfindMode.PROP:
+        include_props, include_acl, include_locks = True, True, True
+    else:
+        include_props, include_acl, include_locks = calendar_query_metadata_flags(
+            requested_props
+        )
+        if not (include_props or include_acl or include_locks):
+            return None, None
     caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
         ctx.principal_store, user_id
     )
@@ -142,56 +152,25 @@ async def snapshot_calendar_resource_targets(
     return targets, caller_known
 
 
-async def _ensure_root_or_principal_target(
-    ctx: ServerContext,
-    target_href: str,
-    *,
-    allow_ordinary: bool,
-    allow_principal: bool,
-) -> None:
-    """Validate `/`, `/principals/`, or `/principals/<user>/` REPORT targets."""
-    if target_href.startswith("/principals/") and target_href != "/principals/":
-        if await ctx.principal_store.get_principal_by_path(target_href) is None:
+async def require_calendar_collection(
+    ctx: ServerContext, target: RequestTarget | None, target_href: str
+) -> CollectionPath:
+    """Validate that the request target is an existing calendar collection (404 / 403)."""
+    if target is None or target.is_principal or not target.segments:
+        if (
+            target_href.startswith("/principals/")
+            and target_href != "/principals/"
+            and await ctx.principal_store.get_principal_by_path(target_href) is None
+        ):
             raise DavHttpError(404, "Collection not found")
-        if not allow_principal:
-            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
-        return
-    if not allow_ordinary:
         raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
-    if target_href not in ("/", "/principals/"):
+    coll = target.collection_path
+    coll_kind = await ctx.store.get_collection_kind(coll)
+    if coll_kind is None:
         raise DavHttpError(404, "Collection not found")
-
-
-async def ensure_report_target(
-    ctx: ServerContext,
-    webdav_store: WebDavStore,
-    target_href: str,
-    collection_id: str,
-    resource_id: str = "",
-    *,
-    allow_ordinary: bool = True,
-    allow_principal: bool = False,
-) -> None:
-    """Raise 404 for missing targets and 403 `DAV:supported-report` for unsupported target kinds."""
-    if resource_id:
-        res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
-        if await webdav_store.get_resource_meta(res_path) is None:
-            raise DavHttpError(404, "Resource not found")
+    if coll_kind != CollectionKind.CALENDAR:
         raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
-    if collection_id:
-        coll = CollectionPath(path=f"/{collection_id}")
-        coll_kind = await ctx.store.get_collection_kind(coll)
-        if coll_kind is None:
-            raise DavHttpError(404, "Collection not found")
-        if not allow_ordinary and coll_kind == CollectionKind.COLLECTION:
-            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
-        return
-    await _ensure_root_or_principal_target(
-        ctx,
-        target_href,
-        allow_ordinary=allow_ordinary,
-        allow_principal=allow_principal,
-    )
+    return coll
 
 
 async def collect_calendar_resources_under(

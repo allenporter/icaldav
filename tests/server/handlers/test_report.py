@@ -337,15 +337,14 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
         )
     assert exc_info.value.status == 400
 
-    resp_mg = await handle_calendar_multiget(
-        router.ctx,
-        router.webdav_router.ctx,
-        req,
-        "work",
-        b"<C:calendar-multiget xmlns:C='urn:ietf:params:xml:ns:caldav'><broken",
-        is_leaf=False,
-    )
-    assert resp_mg.status == 400
+    with pytest.raises(DavHttpError) as mg_exc:
+        await handle_calendar_multiget(
+            router.ctx,
+            router.webdav_router.ctx,
+            req,
+            b"<C:calendar-multiget xmlns:C='urn:ietf:params:xml:ns:caldav'><broken",
+        )
+    assert mg_exc.value.status == 400
 
 
 def _single_sync_token(root: ET.Element) -> str:
