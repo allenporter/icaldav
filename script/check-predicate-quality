@@ -63,8 +63,8 @@ _UNCOVERED_RATCHET: dict[str, int] = {
     "lock_xml.py": 0,
     "mkcol.py": 0,
     "precond.py": 0,
-    "propfind.py": 22,
-    "proppatch.py": 9,
+    "propfind.py": 0,
+    "proppatch.py": 0,
     "query.py": 0,
     "sync.py": 0,
     "uri.py": 0,
@@ -73,10 +73,7 @@ _UNCOVERED_RATCHET: dict[str, int] = {
 # Per-module upper bound on masked violation sites; new modules default to 0.
 # Tighten entries downward whenever masked sites are burned down.
 # Also parsed via AST by `script/check-rfc-coverage` to warn on production_grade REQs.
-_MASKED_RATCHET: dict[str, int] = {
-    "propfind.py": 1,
-    "proppatch.py": 2,
-}
+_MASKED_RATCHET: dict[str, int] = {}
 
 # Per-file upper bound on literal dict keys passed to `evaluate_raw` that the
 # target predicate never reads; new compliance files default to 0.

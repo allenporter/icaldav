@@ -377,6 +377,205 @@
           }
         ]
       }
+    },
+    {
+      "name": "explicit-prop-returns-200-instead-of-207",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/",
+        "expected_found": [
+          "{DAV:}resourcetype"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": [
+                  "{DAV:}collection"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "explicit-prop-empty-href",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_found": [
+          "{DAV:}resourcetype"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": [
+                  "{DAV:}collection"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "explicit-prop-mismatched-href",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/",
+        "expected_found": [
+          "{DAV:}resourcetype"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/other/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": [
+                  "{DAV:}collection"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "explicit-prop-empty-propstat-props",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "explicit-prop-empty-tag-name",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "",
+                "text": null,
+                "child_tags": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "allprop-include-missing-404-prop",
+      "operation": {
+        "kind": "allprop_and_include",
+        "expected_href": "/cal/ev.ics",
+        "bare_allprop": false,
+        "must_include_200": [
+          "{DAV:}resourcetype"
+        ],
+        "must_include_404": [
+          "{urn:example}absent"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bare-allprop-unexpectedly-includes-excluded-prop",
+      "operation": {
+        "kind": "allprop_and_include",
+        "expected_href": "/cal/",
+        "bare_allprop": true,
+        "must_include_200": [
+          "{DAV:}resourcetype"
+        ],
+        "must_omit_200": [
+          "{DAV:}owner"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": [
+                  "{DAV:}collection"
+                ]
+              },
+              {
+                "tag": "{DAV:}owner",
+                "text": null,
+                "child_tags": [
+                  "{DAV:}href"
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

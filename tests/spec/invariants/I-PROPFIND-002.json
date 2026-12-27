@@ -539,14 +539,12 @@
     {
       "name": "getcontentlength-writable-200-instead-of-403",
       "operation": {
-        "kind": "getcontentlength_protected",
-        "sibling_props": ["{urn:example}note"]
+        "kind": "getcontentlength_protected"
       },
       "response": {
         "status": 207,
         "prop_statuses": {
-          "{DAV:}getcontentlength": 200,
-          "{urn:example}note": 200
+          "{DAV:}getcontentlength": 200
         }
       }
     },
@@ -584,6 +582,73 @@
       },
       "response": {
         "dest_creationdate": "2026-12-25T08:00:05Z"
+      }
+    },
+    {
+      "name": "getcontentlength-empty-null-text",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_length": "142",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontentlength", "text": null, "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "creationdate-contains-child-element",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": "2026-12-25T08:00:00Z", "child_tags": ["{DAV:}href"]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "getcontentlength-protected-returns-403-instead-of-207",
+      "operation": {
+        "kind": "getcontentlength_protected",
+        "sibling_props": ["{urn:example}note"]
+      },
+      "response": {
+        "status": 403,
+        "prop_statuses": {
+          "{DAV:}getcontentlength": 403,
+          "{urn:example}note": 424
+        }
+      }
+    },
+    {
+      "name": "copy-creationdate-invalid-rfc3339",
+      "policy_modes": {"copy_creationdate_mode": "REINITIALIZE"},
+      "operation": {
+        "kind": "copy_new_creationdate",
+        "source_creationdate": "2026-12-25T08:00:00Z"
+      },
+      "response": {
+        "dest_creationdate": "not-a-timestamp"
       }
     }
   ]

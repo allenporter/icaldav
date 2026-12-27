@@ -178,6 +178,45 @@
         "etag": "\"e2\"",
         "sync_reported_hrefs": []
       }
+    },
+    {
+      "name": "member-proppatch-weak-etag-rejected-under-may-change",
+      "policy_modes": {
+        "member_proppatch_etag_mode": "MAY_CHANGE"
+      },
+      "before": {
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "kind": "member_etag_sync",
+        "member_href": "/work/a.ics"
+      },
+      "after": {
+        "etag": "W/\"e2\"",
+        "sync_reported_hrefs": [
+          "/work/a.ics"
+        ]
+      }
+    },
+    {
+      "name": "infoset-roundtrip-returns-404",
+      "operation": {
+        "kind": "infoset_roundtrip",
+        "expected_xml": "<X:author xmlns:X=\"urn:x\" xml:lang=\"en\"><X:name>Alice</X:name></X:author>"
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "collection-proppatch-sync-returns-500",
+      "operation": {
+        "kind": "collection_sync_delta"
+      },
+      "after": {
+        "sync_status": 500,
+        "sync_reported_hrefs": []
+      }
     }
   ]
 }
