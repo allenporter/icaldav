@@ -7,10 +7,7 @@ from aiohttp import web
 from icaldav.webdav.engine.acl import deserialize_acl, serialize_acl
 from icaldav.webdav.engine.lock import check_write_locks
 from icaldav.webdav.protocol import Depth
-from icaldav.webdav.server.access import (
-    collection_href,
-    filter_hrefs_by_privileges,
-)
+from icaldav.webdav.server.access import collection_href, filter_hrefs_by_privileges
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.observers import (
     MutationBatch,
@@ -35,17 +32,18 @@ from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
+type _PropSnap = tuple[tuple[str, ...], bool, dict[PropertyTag, str]]
+type _AclSnap = tuple[tuple[str, ...], bool, str]
+
 
 async def collect_descendant_hrefs(
-    ctx: WebDavContext,
-    root_coll: CollectionPath,
+    ctx: WebDavContext, root_coll: CollectionPath
 ) -> list[str]:
     """Return sorted canonical hrefs for all stored descendants beneath `root_coll`."""
     stack = [root_coll]
     member_hrefs: list[str] = []
     while stack:
-        current = stack.pop()
-        for child in await ctx.store.list_children(current):
+        for child in await ctx.store.list_children(stack.pop()):
             if isinstance(child, CollectionMeta):
                 member_hrefs.append(collection_href(child.path))
                 stack.append(child.path)
@@ -66,9 +64,9 @@ async def append_copy_read_errors(
     readable = await filter_hrefs_by_privileges(
         request, ctx, member_hrefs, (_READ_PRIV,)
     )
-    seen_err_hrefs = {e.href for e in desc_errors}
+    seen = {e.href for e in desc_errors}
     for m_href in member_hrefs:
-        if m_href not in readable and m_href not in seen_err_hrefs:
+        if m_href not in readable and m_href not in seen:
             desc_errors.append(
                 MultiStatusErrorEntry(
                     href=m_href,
@@ -116,38 +114,28 @@ async def _migrate_acl(
         await ctx.external_acl_store.set_acl(dst, mutable)
 
 
-async def _snapshot_node_sidecars(
-    ctx: WebDavContext,
-    node_path: CollectionPath | ResourcePath,
-    rel: tuple[str, ...],
-    is_coll: bool,
-    prop_snaps: list[tuple[tuple[str, ...], bool, dict[PropertyTag, str]]],
-    acl_snaps: list[tuple[tuple[str, ...], bool, str]],
-    *,
-    include_acls: bool,
+async def _sync_resource(
+    ctx: WebDavContext, path: ResourcePath, *, deleted: bool
 ) -> None:
-    if ctx.external_property_store is not None:
-        props = await ctx.external_property_store.get_properties(node_path)
-        if props:
-            prop_snaps.append((rel, is_coll, props))
-    if include_acls and ctx.external_acl_store is not None:
-        mutable = _mutable_acl_json(await ctx.external_acl_store.get_acl(node_path))
-        if mutable is not None:
-            acl_snaps.append((rel, is_coll, mutable))
+    if ctx.external_sync_store is not None:
+        await ctx.external_sync_store.record_change(
+            path.collection_path, path, deleted=deleted
+        )
+
+
+def _rel_target(
+    dst_root: CollectionPath, rel: tuple[str, ...], is_coll: bool
+) -> CollectionPath | ResourcePath:
+    path_str = f"{dst_root.canonical}/{'/'.join(rel)}" if rel else dst_root.canonical
+    return CollectionPath(path=path_str) if is_coll else ResourcePath(path=path_str)
 
 
 async def _snapshot_subtree_sidecars(
-    ctx: WebDavContext,
-    root: CollectionPath,
-    *,
-    include_acls: bool,
-) -> tuple[
-    list[tuple[tuple[str, ...], bool, dict[PropertyTag, str]]],
-    list[tuple[tuple[str, ...], bool, str]],
-]:
+    ctx: WebDavContext, root: CollectionPath, *, include_acls: bool
+) -> tuple[list[_PropSnap], list[_AclSnap]]:
     """Snapshot dead properties (and optionally mutable ACLs) relative to `root`."""
-    prop_snaps: list[tuple[tuple[str, ...], bool, dict[PropertyTag, str]]] = []
-    acl_snaps: list[tuple[tuple[str, ...], bool, str]] = []
+    prop_snaps: list[_PropSnap] = []
+    acl_snaps: list[_AclSnap] = []
     if ctx.external_property_store is None and (
         not include_acls or ctx.external_acl_store is None
     ):
@@ -157,15 +145,21 @@ async def _snapshot_subtree_sidecars(
     ]
     while queue:
         node_path, rel, is_coll = queue.pop()
-        await _snapshot_node_sidecars(
-            ctx,
-            node_path,
-            rel,
-            is_coll,
-            prop_snaps,
-            acl_snaps,
-            include_acls=include_acls,
-        )
+        if ctx.external_property_store is not None and (
+            props := await ctx.external_property_store.get_properties(node_path)
+        ):
+            prop_snaps.append((rel, is_coll, props))
+        if (
+            include_acls
+            and ctx.external_acl_store is not None
+            and (
+                mutable := _mutable_acl_json(
+                    await ctx.external_acl_store.get_acl(node_path)
+                )
+            )
+            is not None
+        ):
+            acl_snaps.append((rel, is_coll, mutable))
         if is_coll and isinstance(node_path, CollectionPath):
             for child in await ctx.store.list_children(node_path):
                 name = child.path.canonical.rsplit("/", 1)[-1]
@@ -178,37 +172,23 @@ async def _snapshot_subtree_sidecars(
 async def _restore_subtree_sidecars(
     ctx: WebDavContext,
     dst_root: CollectionPath,
-    prop_snaps: list[tuple[tuple[str, ...], bool, dict[PropertyTag, str]]],
-    acl_snaps: list[tuple[tuple[str, ...], bool, str]],
+    prop_snaps: list[_PropSnap],
+    acl_snaps: list[_AclSnap],
 ) -> None:
     if ctx.external_property_store is not None:
         for rel, is_coll, props in prop_snaps:
-            path_str = (
-                f"{dst_root.canonical}/{'/'.join(rel)}" if rel else dst_root.canonical
+            await ctx.external_property_store.set_properties(
+                _rel_target(dst_root, rel, is_coll), props, []
             )
-            target: CollectionPath | ResourcePath = (
-                CollectionPath(path=path_str)
-                if is_coll
-                else ResourcePath(path=path_str)
-            )
-            await ctx.external_property_store.set_properties(target, props, [])
     if ctx.external_acl_store is not None:
         for rel, is_coll, acl_json in acl_snaps:
-            path_str = (
-                f"{dst_root.canonical}/{'/'.join(rel)}" if rel else dst_root.canonical
+            await ctx.external_acl_store.set_acl(
+                _rel_target(dst_root, rel, is_coll), acl_json
             )
-            target = (
-                CollectionPath(path=path_str)
-                if is_coll
-                else ResourcePath(path=path_str)
-            )
-            await ctx.external_acl_store.set_acl(target, acl_json)
 
 
 async def _stream_copy_resource(
-    ctx: WebDavContext,
-    src: ResourcePath,
-    dst: ResourcePath,
+    ctx: WebDavContext, src: ResourcePath, dst: ResourcePath
 ) -> None:
     meta = await ctx.store.get_resource_meta(src)
     if meta is None:
@@ -225,37 +205,8 @@ async def _stream_copy_resource(
         await maybe_aclose(stream)
 
 
-async def _sync_resource_upsert(ctx: WebDavContext, dst: ResourcePath) -> None:
-    if ctx.external_sync_store is not None:
-        await ctx.external_sync_store.record_change(
-            dst.collection_path, dst, deleted=False
-        )
-
-
-async def _sync_resource_delete(ctx: WebDavContext, src: ResourcePath) -> None:
-    if ctx.external_sync_store is not None:
-        await ctx.external_sync_store.record_change(
-            src.collection_path, src, deleted=True
-        )
-
-
-async def _delete_strict_descendant_locks(
-    ctx: WebDavContext,
-    coll: CollectionPath,
-) -> None:
-    """Remove locks rooted strictly beneath `coll`, preserving direct locks on `coll` (RFC 4918 §7.6)."""
-    if ctx.external_lock_store is None:
-        return
-    for lock in await ctx.external_lock_store.get_locks_in_subtree(coll):
-        if lock.lock_root != coll.canonical:
-            await ctx.external_lock_store.delete_lock(lock.token, lock.lock_root)
-
-
 async def cleanup_collection_sidecars(
-    ctx: WebDavContext,
-    coll: CollectionPath,
-    *,
-    delete_locks: bool,
+    ctx: WebDavContext, coll: CollectionPath, *, delete_locks: bool
 ) -> None:
     """Delete dead properties, ACLs, sync state, and descendant (or all) locks for a collection tree."""
     if ctx.external_property_store is not None:
@@ -268,14 +219,15 @@ async def cleanup_collection_sidecars(
         if delete_locks:
             await ctx.external_lock_store.delete_locks_in_subtree(coll)
         else:
-            await _delete_strict_descendant_locks(ctx, coll)
+            for lock in await ctx.external_lock_store.get_locks_in_subtree(coll):
+                if lock.lock_root != coll.canonical:
+                    await ctx.external_lock_store.delete_lock(
+                        lock.token, lock.lock_root
+                    )
 
 
 async def cleanup_resource_sidecars(
-    ctx: WebDavContext,
-    path: ResourcePath,
-    *,
-    delete_locks: bool,
+    ctx: WebDavContext, path: ResourcePath, *, delete_locks: bool
 ) -> None:
     """Delete dead properties, ACL, sync entry, and optionally locks for a single resource."""
     if ctx.external_property_store is not None:
@@ -284,35 +236,30 @@ async def cleanup_resource_sidecars(
         await ctx.external_acl_store.delete_acl(path, recursive=False)
     if delete_locks and ctx.external_lock_store is not None:
         await ctx.external_lock_store.delete_locks_in_subtree(path)
-    await _sync_resource_delete(ctx, path)
+    await _sync_resource(ctx, path, deleted=True)
 
 
-async def delete_resource_for_overwrite(
-    ctx: WebDavContext,
-    path: ResourcePath,
+async def _delete_for_overwrite(
+    ctx: WebDavContext, target: CollectionPath | ResourcePath
 ) -> bool:
-    """Delete a resource being replaced by a collection while preserving its direct lock (RFC 4918 §7.6)."""
-    if isinstance(ctx.store, OverwriteDeleteStore):
-        if not await ctx.store.delete_resource_for_overwrite(path):
-            return False
-    elif not await ctx.store.delete_resource(path):
-        return False
-    await cleanup_resource_sidecars(ctx, path, delete_locks=False)
-    return True
-
-
-async def delete_collection_for_overwrite(
-    ctx: WebDavContext,
-    path: CollectionPath,
-) -> bool:
-    """Delete a collection being replaced by a resource while preserving its direct lock (RFC 4918 §7.6)."""
-    if isinstance(ctx.store, OverwriteDeleteStore):
-        if not await ctx.store.delete_collection_for_overwrite(path):
-            return False
-    elif not await ctx.store.delete_collection(path):
-        return False
-    await cleanup_collection_sidecars(ctx, path, delete_locks=False)
-    return True
+    """Delete an overwritten target while preserving its direct root lock (RFC 4918 §7.6)."""
+    if isinstance(target, CollectionPath):
+        deleted = (
+            await ctx.store.delete_collection_for_overwrite(target)
+            if isinstance(ctx.store, OverwriteDeleteStore)
+            else await ctx.store.delete_collection(target)
+        )
+        if deleted:
+            await cleanup_collection_sidecars(ctx, target, delete_locks=False)
+        return deleted
+    deleted = (
+        await ctx.store.delete_resource_for_overwrite(target)
+        if isinstance(ctx.store, OverwriteDeleteStore)
+        else await ctx.store.delete_resource(target)
+    )
+    if deleted:
+        await cleanup_resource_sidecars(ctx, target, delete_locks=False)
+    return deleted
 
 
 async def collect_descendant_lock_errors(
@@ -325,20 +272,18 @@ async def collect_descendant_lock_errors(
     """Return 207 error entries for active descendant locks blocking a collection operation."""
     if ctx.lock_store is None or not sources:
         return []
-    desc_roots: dict[str, str] = {}
-    for coll in sources:
-        for lock in await ctx.lock_store.get_locks_in_subtree(coll):
-            if lock.lock_root not in excluded_roots:
-                desc_roots[lock.lock_root] = lock.lock_root_href
+    desc_roots = {
+        lock.lock_root: lock.lock_root_href
+        for coll in sources
+        for lock in await ctx.lock_store.get_locks_in_subtree(coll)
+        if lock.lock_root not in excluded_roots
+    }
     errors: list[MultiStatusErrorEntry] = []
     allow_anon = ctx.acl_store is None
     for lock_root, href in sorted(desc_roots.items()):
         scope_locks = await ctx.lock_store.get_locks_in_scope(lock_root)
         missing, non_creator = check_write_locks(
-            scope_locks,
-            submitted_tokens,
-            caller,
-            allow_anonymous_creator=allow_anon,
+            scope_locks, submitted_tokens, caller, allow_anonymous_creator=allow_anon
         )
         if missing:
             errors.append(
@@ -351,56 +296,35 @@ async def collect_descendant_lock_errors(
     return errors
 
 
-async def copy_resource_with_sidecars(
+async def _transfer_resource_with_sidecars(
     ctx: WebDavContext,
     src: ResourcePath,
     dst: ResourcePath,
     *,
     overwrite: bool,
+    is_move: bool,
 ) -> bool:
-    """Copy a single resource via native hook or streaming fallback, syncing dead props."""
     if isinstance(ctx.store, ResourceCopyMoveStore):
-        overwritten = await ctx.store.copy_resource(src, dst, overwrite=overwrite)
+        overwritten = (
+            await ctx.store.move_resource(src, dst, overwrite=overwrite)
+            if is_move
+            else await ctx.store.copy_resource(src, dst, overwrite=overwrite)
+        )
     else:
         overwritten = await ctx.store.get_resource_meta(dst) is not None
         if overwritten and not overwrite:
             raise FileExistsError(dst.canonical)
         await _stream_copy_resource(ctx, src, dst)
-    # Dead properties copy with resources; ACL entries do not (RFC 3744 §7.4).
+        if is_move:
+            await ctx.store.delete_resource(src)
     await _copy_properties(ctx, src, dst)
-    if ctx.external_acl_store is not None:
+    if is_move:
+        await _migrate_acl(ctx, src, dst)
+        await cleanup_resource_sidecars(ctx, src, delete_locks=True)
+    elif ctx.external_acl_store is not None:
+        # RFC 3744 §7.4: COPY destination gets fresh default ACL.
         await ctx.external_acl_store.delete_acl(dst, recursive=False)
-    await _sync_resource_upsert(ctx, dst)
-    return overwritten
-
-
-async def move_resource_with_sidecars(
-    ctx: WebDavContext,
-    src: ResourcePath,
-    dst: ResourcePath,
-    *,
-    overwrite: bool,
-) -> bool:
-    """Move a single resource, migrating dead props and mutable ACLs while clearing source locks."""
-    if isinstance(ctx.store, ResourceCopyMoveStore):
-        overwritten = await ctx.store.move_resource(src, dst, overwrite=overwrite)
-    else:
-        overwritten = await ctx.store.get_resource_meta(dst) is not None
-        if overwritten and not overwrite:
-            raise FileExistsError(dst.canonical)
-        await _stream_copy_resource(ctx, src, dst)
-        await ctx.store.delete_resource(src)
-    await _copy_properties(ctx, src, dst)
-    await _migrate_acl(ctx, src, dst)
-    if ctx.external_property_store is not None:
-        await ctx.external_property_store.delete_properties(src, recursive=False)
-    if ctx.external_acl_store is not None:
-        await ctx.external_acl_store.delete_acl(src, recursive=False)
-    if ctx.external_lock_store is not None:
-        # RFC 4918 §7.6: locks do not move with the source resource; dst locks remain.
-        await ctx.external_lock_store.delete_locks_in_subtree(src)
-    await _sync_resource_delete(ctx, src)
-    await _sync_resource_upsert(ctx, dst)
+    await _sync_resource(ctx, dst, deleted=False)
     return overwritten
 
 
@@ -417,7 +341,7 @@ async def _copy_subtree_resource(
     await _copy_properties(ctx, src_res, dst_res)
     if migrate_acls:
         await _migrate_acl(ctx, src_res, dst_res)
-    await _sync_resource_upsert(ctx, dst_res)
+    await _sync_resource(ctx, dst_res, deleted=False)
 
 
 async def _copy_subtree(
@@ -441,37 +365,22 @@ async def _copy_subtree(
     for child in await ctx.store.list_children(src):
         if isinstance(child, CollectionMeta):
             name = child.path.canonical.rsplit("/", 1)[-1]
-            dst_child = CollectionPath(path=f"{dst.canonical}/{name}")
             await _copy_subtree(
                 ctx,
                 child.path,
-                dst_child,
+                CollectionPath(path=f"{dst.canonical}/{name}"),
                 depth=Depth.INFINITY,
                 copy_bodies=copy_bodies,
                 migrate_acls=migrate_acls,
             )
         else:
-            dst_res = ResourcePath(path=f"{dst.canonical}/{child.path.filename}")
             await _copy_subtree_resource(
                 ctx,
                 child.path,
-                dst_res,
+                ResourcePath(path=f"{dst.canonical}/{child.path.filename}"),
                 copy_bodies=copy_bodies,
                 migrate_acls=migrate_acls,
             )
-
-
-async def _copy_collection_tree_fallback(
-    ctx: WebDavContext,
-    src: CollectionPath,
-    dst: CollectionPath,
-    *,
-    depth: Depth,
-    migrate_acls: bool,
-) -> None:
-    await _copy_subtree(
-        ctx, src, dst, depth=depth, copy_bodies=True, migrate_acls=migrate_acls
-    )
 
 
 async def _record_subtree_sync(ctx: WebDavContext, root: CollectionPath) -> None:
@@ -482,78 +391,56 @@ async def _record_subtree_sync(ctx: WebDavContext, root: CollectionPath) -> None
         if isinstance(child, CollectionMeta):
             await _record_subtree_sync(ctx, child.path)
         else:
-            await _sync_resource_upsert(ctx, child.path)
+            await _sync_resource(ctx, child.path, deleted=False)
 
 
-async def _copy_subtree_sidecars(
-    ctx: WebDavContext,
-    src: CollectionPath,
-    dst: CollectionPath,
-    *,
-    depth: Depth,
-) -> None:
-    await _copy_subtree(
-        ctx, src, dst, depth=depth, copy_bodies=False, migrate_acls=False
-    )
-
-
-async def copy_collection_with_sidecars(
+async def _transfer_collection_with_sidecars(
     ctx: WebDavContext,
     src: CollectionPath,
     dst: CollectionPath,
     *,
     depth: Depth,
     overwrite: bool,
+    is_move: bool,
 ) -> bool:
-    """Copy a collection (`depth` in `{'0', 'infinity'}`) and propagate dead properties/sync."""
     overwritten = await ctx.store.get_collection_meta(dst) is not None
     if overwritten and not overwrite:
         raise FileExistsError(dst.canonical)
     if isinstance(ctx.store, CollectionCopyMoveStore):
-        overwritten = await ctx.store.copy_collection(
-            src, dst, depth=depth, overwrite=overwrite
-        )
-        if overwritten:
-            await cleanup_collection_sidecars(ctx, dst, delete_locks=False)
-        await _copy_subtree_sidecars(ctx, src, dst, depth=depth)
+        if is_move:
+            prop_snaps, acl_snaps = await _snapshot_subtree_sidecars(
+                ctx, src, include_acls=True
+            )
+            overwritten = await ctx.store.move_collection(src, dst, overwrite=overwrite)
+            if overwritten:
+                await cleanup_collection_sidecars(ctx, dst, delete_locks=False)
+            await _restore_subtree_sidecars(ctx, dst, prop_snaps, acl_snaps)
+            await _record_subtree_sync(ctx, dst)
+            await cleanup_collection_sidecars(ctx, src, delete_locks=True)
+        else:
+            overwritten = await ctx.store.copy_collection(
+                src, dst, depth=depth, overwrite=overwrite
+            )
+            if overwritten:
+                await cleanup_collection_sidecars(ctx, dst, delete_locks=False)
+            await _copy_subtree(
+                ctx, src, dst, depth=depth, copy_bodies=False, migrate_acls=False
+            )
         return overwritten
     if overwritten:
-        # RFC 4918 §9.8.4: delete existing destination tree before Depth:0 or infinity copy.
         await ctx.store.delete_collection(dst)
         await cleanup_collection_sidecars(ctx, dst, delete_locks=False)
-    await _copy_collection_tree_fallback(ctx, src, dst, depth=depth, migrate_acls=False)
-    return overwritten
-
-
-async def move_collection_with_sidecars(
-    ctx: WebDavContext,
-    src: CollectionPath,
-    dst: CollectionPath,
-    *,
-    overwrite: bool,
-) -> bool:
-    """Move a collection tree, migrating dead props and mutable ACLs while clearing source locks."""
-    overwritten = await ctx.store.get_collection_meta(dst) is not None
-    if overwritten and not overwrite:
-        raise FileExistsError(dst.canonical)
-    if isinstance(ctx.store, CollectionCopyMoveStore):
-        prop_snaps, acl_snaps = await _snapshot_subtree_sidecars(
-            ctx, src, include_acls=True
-        )
-        overwritten = await ctx.store.move_collection(src, dst, overwrite=overwrite)
-        if overwritten:
-            await cleanup_collection_sidecars(ctx, dst, delete_locks=False)
-        await _restore_subtree_sidecars(ctx, dst, prop_snaps, acl_snaps)
-        await _record_subtree_sync(ctx, dst)
-    else:
-        if overwritten:
-            await ctx.store.delete_collection(dst)
-            await cleanup_collection_sidecars(ctx, dst, delete_locks=False)
-        await _copy_collection_tree_fallback(
-            ctx, src, dst, depth=Depth.INFINITY, migrate_acls=True
-        )
+    await _copy_subtree(
+        ctx,
+        src,
+        dst,
+        depth=Depth.INFINITY if is_move else depth,
+        copy_bodies=True,
+        migrate_acls=is_move,
+    )
+    if is_move:
         await ctx.store.delete_collection(src)
-    await cleanup_collection_sidecars(ctx, src, delete_locks=True)
+        await cleanup_collection_sidecars(ctx, src, delete_locks=True)
     return overwritten
 
 
@@ -568,14 +455,12 @@ async def execute_resource_copymove(
 ) -> tuple[bool, MutationBatch]:
     """Execute resource COPY/MOVE (including cross-kind overwrite) and snapshot observer events."""
     deleted_coll: CollectionPath | None = None
-    if isinstance(dst_meta, CollectionMeta) and await delete_collection_for_overwrite(
+    if isinstance(dst_meta, CollectionMeta) and await _delete_for_overwrite(
         ctx, dst_meta.path
     ):
         deleted_coll = dst_meta.path
-    overwritten = (
-        await move_resource_with_sidecars(ctx, src, dst, overwrite=overwrite)
-        if is_move
-        else await copy_resource_with_sidecars(ctx, src, dst, overwrite=overwrite)
+    overwritten = await _transfer_resource_with_sidecars(
+        ctx, src, dst, overwrite=overwrite, is_move=is_move
     )
     if not ctx.observers:
         return overwritten, ()
@@ -602,16 +487,12 @@ async def execute_collection_copymove(
 ) -> tuple[bool, MutationBatch]:
     """Execute collection COPY/MOVE (including cross-kind overwrite) and snapshot observer events."""
     deleted_res: ResourcePath | None = None
-    if isinstance(dst_meta, ResourceMeta) and await delete_resource_for_overwrite(
+    if isinstance(dst_meta, ResourceMeta) and await _delete_for_overwrite(
         ctx, dst_meta.path
     ):
         deleted_res = dst_meta.path
-    overwritten = (
-        await move_collection_with_sidecars(ctx, src, dst, overwrite=overwrite)
-        if is_move
-        else await copy_collection_with_sidecars(
-            ctx, src, dst, depth=depth, overwrite=overwrite
-        )
+    overwritten = await _transfer_collection_with_sidecars(
+        ctx, src, dst, depth=depth, overwrite=overwrite, is_move=is_move
     )
     if not ctx.observers:
         return overwritten, ()
