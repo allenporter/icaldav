@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from icaldav.webdav.xml.codec import (
+    append_href,
     effective_xml_lang,
+    format_http_status,
     parse_http_status,
+    parse_xml,
     parse_xml_tolerant,
+    serialize_xml,
 )
 from icaldav.webdav.xml.namespaces import (
     DAV_ERROR,
@@ -110,13 +115,18 @@ def _parse_raw_response(
     )
 
 
-def parse_multistatus(xml_bytes: bytes) -> RawMultiStatus:
+def parse_multistatus(xml_bytes: bytes, *, strict: bool = False) -> RawMultiStatus:
     """Parse a `<DAV:multistatus>` XML response body strictly by Clark-notation tags.
 
-    Returns an empty `RawMultiStatus` when input is empty, malformed, unsafe, or
-    has a root element other than `<DAV:multistatus>`.
+    When `strict` is `False` (default), returns an empty `RawMultiStatus` for
+    empty, malformed, unsafe, or wrong-root input; when `strict` is `True`,
+    raises `ValueError` via `parse_xml`.
     """
-    root = parse_xml_tolerant(xml_bytes, expected_root=DAV_MULTISTATUS)
+    root = (
+        parse_xml(xml_bytes, expected_root=DAV_MULTISTATUS)
+        if strict
+        else parse_xml_tolerant(xml_bytes, expected_root=DAV_MULTISTATUS)
+    )
     if root is None:
         return RawMultiStatus(responses=())
 
@@ -137,3 +147,34 @@ def parse_multistatus(xml_bytes: bytes) -> RawMultiStatus:
     return RawMultiStatus(
         responses=tuple(responses), sync_token=sync_token, xml_lang=root_lang
     )
+
+
+def build_response_element(
+    href: str,
+    *,
+    status_code: int | None = None,
+    error_child: ET.Element | None = None,
+    base_path: str = "",
+) -> ET.Element:
+    """Build a `<DAV:response>` with `<DAV:href>`, optional `<DAV:status>`, and optional `<DAV:error>`."""
+    resp_el = ET.Element(DAV_RESPONSE)
+    append_href(resp_el, href, base_path=base_path)
+    if status_code is not None:
+        ET.SubElement(resp_el, DAV_STATUS).text = format_http_status(status_code)
+    if error_child is not None:
+        err_el = ET.SubElement(resp_el, DAV_ERROR)
+        err_el.append(error_child)
+    return resp_el
+
+
+def build_multistatus_xml(
+    responses: Sequence[ET.Element],
+    *,
+    sync_token: str | None = None,
+) -> bytes:
+    """Serialize `<DAV:multistatus>` containing `responses` and optional `<DAV:sync-token>`."""
+    root = ET.Element(DAV_MULTISTATUS)
+    root.extend(responses)
+    if sync_token is not None:
+        ET.SubElement(root, DAV_SYNC_TOKEN).text = sync_token
+    return serialize_xml(root)
