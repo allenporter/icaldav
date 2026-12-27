@@ -9,7 +9,7 @@ from typing import Protocol, runtime_checkable
 from aiohttp import web
 
 from icaldav.webdav.engine.expand import ExpandLimitError
-from icaldav.webdav.engine.paths import normalize_base_path
+from icaldav.webdav.engine.paths import collection_href, normalize_base_path
 from icaldav.webdav.engine.principal_reports import UnsupportedReportError
 from icaldav.webdav.engine.principal_search import PrincipalCollectionPrivilegeError
 from icaldav.webdav.engine.property_specs import merge_property_specs
@@ -75,12 +75,14 @@ from icaldav.webdav.store.types import (
 from icaldav.webdav.xml.error import build_need_privileges_xml
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+_BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 _WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _METHOD_NOT_ALLOWED_PRIV: dict[str, PropertyTag] = {
     HttpMethod.GET: _READ_PRIV,
     HttpMethod.HEAD: _READ_PRIV,
+    HttpMethod.POST: _BIND_PRIV,
     HttpMethod.PUT: _WRITE_CONTENT_PRIV,
     HttpMethod.PROPPATCH: _WRITE_PROPS_PRIV,
     HttpMethod.DELETE: _UNBIND_PRIV,
@@ -91,6 +93,7 @@ _KNOWN_TARGET_METHODS: frozenset[str] = frozenset(
     {
         HttpMethod.GET,
         HttpMethod.HEAD,
+        HttpMethod.POST,
         HttpMethod.PUT,
         HttpMethod.DELETE,
         HttpMethod.PROPFIND,
@@ -226,6 +229,7 @@ class WebDavRouter:
             owner_href=normalize_owner_href(owner_href),
             default_user=default_user,
             reserved_prefixes=reserved_prefixes,
+            allow_root_resources=allow_root_resources,
             base_path=normalized_base_path,
             observers=tuple(observers),
         )
@@ -380,12 +384,32 @@ class WebDavRouter:
             )
         return await self.resource_handler.handle_put(request)
 
+    async def _dispatch_post(
+        self, request: web.Request, target: RequestTarget
+    ) -> web.StreamResponse:
+        if target.is_collection:
+            return await self.resource_handler.handle_post(request)
+        await check_privileges(
+            request,
+            self.ctx,
+            [(collection_href(target.resource_path.collection_path), _BIND_PRIV)],
+        )
+        if await self.ctx.store.get_resource_meta(target.resource_path) is None:
+            return web.Response(status=404, text="Resource Not Found")
+        return web.Response(
+            status=405,
+            text="Method Not Allowed",
+            headers={HttpHeader.ALLOW: build_resource_allow_header(self.ctx)},
+        )
+
     async def _dispatch_target(
         self, request: web.Request, target: RequestTarget
     ) -> web.StreamResponse:
         method = HttpMethod.GET if request.method == HttpMethod.HEAD else request.method
         if method == HttpMethod.GET:
             return await self._dispatch_get(request, target)
+        if method == HttpMethod.POST:
+            return await self._dispatch_post(request, target)
         if method == HttpMethod.PUT:
             return await self._dispatch_put(request, target)
         return await self._dispatch_map[(method, target.is_collection)](request)

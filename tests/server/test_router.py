@@ -1,6 +1,7 @@
 """Unit tests for CalDavRouter application creation and top-level router dispatch."""
 
 import asyncio
+import gzip
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -28,6 +29,9 @@ from icaldav.webdav.engine.acl import (
 )
 from icaldav.webdav.protocol import DAV, DavPrivilege, qname
 from icaldav.webdav.server.auth import dict_basic_verifier, dict_bearer_verifier
+from icaldav.webdav.server.policy import WebDavPolicy
+from icaldav.webdav.server.router import WebDavRouter
+from icaldav.webdav.store.memory import MemoryWebDavStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -615,8 +619,8 @@ async def test_router_unknown_method_does_not_leak_collection_existence(
     client = await make_client(
         auth=ANON_AUTH, default_user=None, owner_href="/principals/alice/"
     )
-    existing = await client.request("POST", "/home/private")
-    missing = await client.request("POST", "/home/missing")
+    existing = await client.request("PATCH", "/home/private")
+    missing = await client.request("PATCH", "/home/missing")
     assert existing.status == missing.status == 405
     assert existing.headers["Allow"] == missing.headers["Allow"]
 
@@ -1356,3 +1360,155 @@ async def test_router_raw_options_star_unauthorized_enforces_dav_read(
     href = root.find(f".//{qname(DAV, 'href')}")
     assert href is not None and href.text == "/"
     assert root.find(f".//{qname(DAV, 'read')}") is not None
+
+
+async def test_router_post_slashless_does_not_leak_collection_existence(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
+    """Unauthorized slashless POST returns identical 403 need-privileges href for existing and missing."""
+    await store.create_collection("/home", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/home/private", kind=CollectionKind.CALENDAR)
+    client = await make_client(
+        auth=ANON_AUTH, default_user=None, owner_href="/principals/alice/"
+    )
+    existing = await client.post("/home/private", data=b"x")
+    missing = await client.post("/home/missing", data=b"x")
+    assert existing.status == missing.status == 403
+    assert await existing.text() == await missing.text()
+    assert "/home/" in await existing.text()
+
+
+async def test_router_post_caldav_preconditions_and_observer() -> None:
+    """POST enforces CalDAV PUT preconditions, request headers, and fires on_resource_put."""
+    events: list[tuple[str, bool]] = []
+
+    class _Recorder(MutationObserver):
+        async def on_resource_put(
+            self, path: ResourcePath, meta: ResourceMeta, *, created: bool
+        ) -> None:
+            del meta
+            events.append((path.canonical, created))
+
+    store = MemoryStore()
+    app = create_app(
+        store,
+        default_user="user",
+        max_resource_size=300,
+        observers=[_Recorder()],
+    )
+    ics = (
+        b"BEGIN:VCALENDAR\r\n"
+        b"VERSION:2.0\r\n"
+        b"PRODID:-//Test//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\n"
+        b"UID:post-precond-1\r\n"
+        b"DTSTAMP:20260701T100000Z\r\n"
+        b"DTSTART:20260701T100000Z\r\n"
+        b"DTEND:20260701T110000Z\r\n"
+        b"SUMMARY:Ok\r\n"
+        b"END:VEVENT\r\n"
+        b"END:VCALENDAR\r\n"
+    )
+    ics_hdr = {"Content-Type": "text/calendar; charset=utf-8"}
+
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+
+        bad_type = await client.post(
+            "/cal/", headers={"Content-Type": "text/plain"}, data=b"hi"
+        )
+        assert bad_type.status == 403
+        assert "supported-calendar-data" in await bad_type.text()
+
+        bad_ics = await client.post("/cal/", headers=ics_hdr, data=b"NOT ICAL")
+        assert bad_ics.status == 403
+        assert "valid-calendar-data" in await bad_ics.text()
+
+        too_big = await client.post("/cal/", headers=ics_hdr, data=b"x" * 350)
+        assert too_big.status == 403
+        assert "max-resource-size" in await too_big.text()
+
+        bad_range = await client.post(
+            "/cal/",
+            headers={**ics_hdr, "Content-Range": "bytes 0-1/2"},
+            data=ics,
+        )
+        assert bad_range.status == 400
+
+        bad_enc = await client.post(
+            "/cal/",
+            headers={**ics_hdr, "Content-Encoding": "gzip"},
+            data=gzip.compress(ics),
+        )
+        assert bad_enc.status == 415
+
+        bad_inm = await client.post(
+            "/cal/", headers={**ics_hdr, "If-None-Match": "*"}, data=ics
+        )
+        assert bad_inm.status == 412
+
+        created = await client.post("/cal/", headers=ics_hdr, data=ics)
+        assert created.status == 201
+        loc = created.headers["Location"]
+        assert loc.startswith("/cal/") and loc.endswith(".ics")
+        assert events == [(loc, True)]
+
+        conflict = await client.post("/cal/", headers=ics_hdr, data=ics)
+        assert conflict.status == 403
+        assert "no-uid-conflict" in await conflict.text()
+
+
+async def test_router_post_custom_member_name_validation_and_collision() -> None:
+    """Invalid generated member names fail with 500; colliding names fail with 409."""
+
+    class _BadNamePolicy(WebDavPolicy):
+        async def new_member_name(
+            self, request: web.Request, collection: CollectionPath
+        ) -> str:
+            del request, collection
+            return "../escape"
+
+    class _FixedNamePolicy(WebDavPolicy):
+        async def new_member_name(
+            self, request: web.Request, collection: CollectionPath
+        ) -> str:
+            del request, collection
+            return "same"
+
+    bad_app = WebDavRouter(MemoryWebDavStore(), policy=_BadNamePolicy()).create_app()
+    async with TestClient(TestServer(bad_app)) as client:
+        assert (await client.request("MKCOL", "/c/")).status == 201
+        resp = await client.post("/c/", data=b"x")
+        assert resp.status == 500
+
+    class _CountingPolicy(WebDavPolicy):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def new_member_name(
+            self, request: web.Request, collection: CollectionPath
+        ) -> str:
+            del request, collection
+            self.calls += 1
+            return f"item-{self.calls}"
+
+    counting = _CountingPolicy()
+    counting_app = WebDavRouter(MemoryWebDavStore(), policy=counting).create_app()
+    async with TestClient(TestServer(counting_app)) as client:
+        assert (await client.request("MKCOL", "/c/")).status == 201
+        resp = await client.post("/c/", data=b"one")
+        assert resp.status == 201
+        assert resp.headers["Location"] == "/c/item-1"
+        assert counting.calls == 1
+
+    fixed_app = WebDavRouter(
+        MemoryWebDavStore(), policy=_FixedNamePolicy()
+    ).create_app()
+    async with TestClient(TestServer(fixed_app)) as client:
+        assert (await client.request("MKCOL", "/c/")).status == 201
+        first = await client.post("/c/", data=b"one")
+        assert first.status == 201
+        assert first.headers["Location"] == "/c/same"
+        second = await client.post("/c/", data=b"two")
+        assert second.status == 409

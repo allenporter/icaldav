@@ -39,7 +39,7 @@ _EXCLUDED_ON_COLLECTION: frozenset[HttpMethod] = frozenset(
     }
 )
 _EXCLUDED_ON_RESOURCE: frozenset[HttpMethod] = frozenset(
-    {HttpMethod.MKCOL, HttpMethod.MKCALENDAR}
+    {HttpMethod.POST, HttpMethod.MKCOL, HttpMethod.MKCALENDAR}
 )
 
 
@@ -76,6 +76,7 @@ def build_allow_methods(ctx: WebDavContext) -> str:
         HttpMethod.OPTIONS,
         HttpMethod.GET,
         HttpMethod.HEAD,
+        HttpMethod.POST,
         HttpMethod.PUT,
         HttpMethod.DELETE,
         HttpMethod.PROPFIND,

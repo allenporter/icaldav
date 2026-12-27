@@ -104,6 +104,8 @@ class DavProp(StrEnum):
     LOCKDISCOVERY = "lockdiscovery"
     """Listing of active locks covering the resource. RFC 4918 §15.8."""
 
+    ADD_MEMBER = "add-member"  # RFC 5995 §3.2.1.
+
 
 class DavReport(StrEnum):
     """Standard WebDAV REPORT root element local tag names (RFC 3253, RFC 3744, RFC 6578)."""
@@ -375,6 +377,7 @@ class HttpMethod(StrEnum):
     OPTIONS = "OPTIONS"
     GET = "GET"
     HEAD = "HEAD"
+    POST = "POST"
     PUT = "PUT"
     DELETE = "DELETE"
     PROPFIND = "PROPFIND"

@@ -31,7 +31,7 @@ from icaldav.client.exceptions import (
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.protocol import CALDAV
-from icaldav.server.router import create_app
+from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.auth import AuthChallenge, parse_www_authenticate
@@ -1993,3 +1993,48 @@ async def test_propfind_accepts_depth_enum_and_tuple_props() -> None:
             url, depth=Depth.INFINITY, props=(DavProp.GETETAG,)
         )
         assert seen_depths == ["0", "infinity"]
+
+
+async def test_caldav_client_add_member_loopback_with_base_path() -> None:
+    """CalDavClient.add_member creates a .ics member via POST and parses DAV:add-member."""
+    router = CalDavRouter(MemoryStore(), default_user="user", base_path="/dav")
+    root_app = web.Application()
+    root_app.add_subapp("/dav", router.create_app())
+    ics = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Test//Test//EN\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:post-client-1@example.com\r\n"
+        "DTSTAMP:20260701T100000Z\r\n"
+        "DTSTART:20260701T100000Z\r\n"
+        "DTEND:20260701T110000Z\r\n"
+        "SUMMARY:Posted Event\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+
+    async with (
+        TestServer(root_app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        coll_url = str(server.make_url("/dav/work/"))
+        assert await client.mkcalendar(coll_url) == 201
+
+        items = await client.propfind(
+            coll_url, depth=Depth.ZERO, props=[DavProp.ADD_MEMBER]
+        )
+        assert items[0].add_member == "/dav/work/"
+
+        created = await client.add_member(coll_url, ics)
+        assert created.location.startswith(coll_url)
+        assert created.location.endswith(".ics")
+        assert created.etag
+
+        fetched_ics, fetched_etag = await client.get_resource(created.location)
+        assert fetched_ics == ics
+        assert fetched_etag == created.etag
+
+        with pytest.raises(CalDavPreconditionError):
+            await client.add_member(coll_url, ics)

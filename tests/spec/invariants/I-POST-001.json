@@ -1,0 +1,644 @@
+{
+  "id": "I-POST-001",
+  "title": "POST Add-Member Profile: Discovery, Creation, Locking/ACL Enforcement, and Target Rejection",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.5",
+      "line_start": 2666,
+      "line_end": 2670,
+      "quote": "Since by definition the actual function performed by POST is\n   determined by the server and often depends on the particular\n   resource, the behavior of POST when applied to collections cannot be\n   meaningfully modified because it is largely undefined.  Thus, the\n   semantics of POST are unmodified when applied to a collection."
+    },
+    {
+      "rfc": 4918,
+      "section": "7",
+      "line_start": 1273,
+      "line_end": 1277,
+      "quote": "Of the methods defined in HTTP and WebDAV, PUT, POST, PROPPATCH,\n   LOCK, UNLOCK, MOVE, COPY (for the destination resource), DELETE, and\n   MKCOL are affected by write locks.  All other HTTP/WebDAV methods\n   defined so far -- GET in particular -- function independently of a\n   write lock."
+    },
+    {
+      "rfc": 3744,
+      "section": "3.9",
+      "line_start": 652,
+      "line_end": 654,
+      "quote": "The DAV:bind privilege allows a method to add a new member URL to the\n   specified collection (for example via PUT or MKCOL).  It is ignored\n   for resources that are not collections."
+    }
+  ],
+  "statement": "RFC 4918 §9.5 leaves POST semantics server-defined; for collections exposing this server's RFC 5995 add-member profile: (1) explicit PROPFIND returns a valid DAV:add-member URI matching the collection URI, allprop excludes DAV:add-member, Allow includes POST, and PROPPATCH returns 403 <DAV:cannot-modify-protected-property/>; (2) POST returns 201 Created with a Location URI identifying a direct non-dot member of the collection (path-absolute or same-origin absolute, without query or fragment), a strong quoted ETag matching GET, stored body bytes matching GET, and an updated sync-token when expects_sync_token is true; (3) write locks without the token reject POST with 423 <DAV:lock-token-submitted/> and missing DAV:bind rejects with 403 <DAV:need-privileges/> (401 if unauthenticated) without altering membership; (4) unsupported targets return 405 without POST in Allow, and unmapped collections/leaves return 404.",
+  "rationale": "RFC 5995 is not mirrored in docs/rfcs/, so normative citations are pinned to mirrored RFC 4918 (§9.5, §7) and RFC 3744 (§3.9) clauses while encoding the concrete add-member endpoint contract as a clean-room invariant.",
+  "check": "post_add_member_semantics",
+  "positive_examples": [
+    {
+      "name": "discover-add-member-collection",
+      "operation": {
+        "kind": "discover_add_member",
+        "collection_uri": "/cal/"
+      },
+      "response": {
+        "propfind_prop_href": "/cal/",
+        "in_allprop": false,
+        "allow_header": "OPTIONS, POST, DELETE, PROPFIND",
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "post-create-member-201-relative-location",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/a1b2c3.ics",
+        "etag": "\"abc123\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+        "get_etag": "\"abc123\"",
+        "sync_token_before": "http://example.com/sync/1",
+        "sync_token_after": "http://example.com/sync/2"
+      }
+    },
+    {
+      "name": "post-create-member-201-absolute-same-origin-location",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "https://example.com/ord/",
+        "expected_body": "plain text",
+        "expects_sync_token": false
+      },
+      "response": {
+        "status": 201,
+        "location": "https://example.com/ord/a1b2c3",
+        "etag": "\"def456\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "plain text",
+        "get_etag": "\"def456\""
+      }
+    },
+    {
+      "name": "post-locked-no-token-423",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "locked_no_token"
+      },
+      "response": {
+        "status": 423,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted><D:href>/cal/</D:href></D:lock-token-submitted></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-unauthorized-403",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "unauthorized"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:bind/></D:privilege></D:resource></D:need-privileges></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-unauthenticated-401",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "unauthenticated"
+      },
+      "response": {
+        "status": 401
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-unsupported-target-405",
+      "operation": {
+        "kind": "post_rejected_target",
+        "target_kind": "unsupported_target"
+      },
+      "response": {
+        "status": 405,
+        "allow_header": "OPTIONS, GET, HEAD, PUT, DELETE"
+      }
+    },
+    {
+      "name": "post-unmapped-collection-404",
+      "operation": {
+        "kind": "post_rejected_target",
+        "target_kind": "unmapped_collection"
+      },
+      "response": {
+        "status": 404
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "discover-href-mismatch",
+      "operation": {
+        "kind": "discover_add_member",
+        "collection_uri": "/cal/"
+      },
+      "response": {
+        "propfind_prop_href": "/other/",
+        "in_allprop": false,
+        "allow_header": "OPTIONS, POST",
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "discover-leaked-in-allprop",
+      "operation": {
+        "kind": "discover_add_member",
+        "collection_uri": "/cal/"
+      },
+      "response": {
+        "propfind_prop_href": "/cal/",
+        "in_allprop": true,
+        "allow_header": "OPTIONS, POST",
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "discover-allow-missing-post",
+      "operation": {
+        "kind": "discover_add_member",
+        "collection_uri": "/cal/"
+      },
+      "response": {
+        "propfind_prop_href": "/cal/",
+        "in_allprop": false,
+        "allow_header": "OPTIONS, GET, PUT",
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "discover-proppatch-allowed",
+      "operation": {
+        "kind": "discover_add_member",
+        "collection_uri": "/cal/"
+      },
+      "response": {
+        "propfind_prop_href": "/cal/",
+        "in_allprop": false,
+        "allow_header": "OPTIONS, POST",
+        "proppatch_status": 200,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "discover-proppatch-missing-error",
+      "operation": {
+        "kind": "discover_add_member",
+        "collection_uri": "/cal/"
+      },
+      "response": {
+        "propfind_prop_href": "/cal/",
+        "in_allprop": false,
+        "allow_header": "OPTIONS, POST",
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "post-create-wrong-status-200",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 200,
+        "location": "/cal/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-location-outside-collection",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/other/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-location-is-collection-self",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-location-nested-grandchild",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/sub/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-location-query-rejected",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1?x=1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-location-dot-segment",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/..",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-location-cross-origin",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "https://example.com/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": false
+      },
+      "response": {
+        "status": 201,
+        "location": "https://evil.example/cal/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\""
+      }
+    },
+    {
+      "name": "post-create-weak-etag",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1",
+        "etag": "W/\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "W/\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-etag-mismatch-with-get",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"other\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-get-status-404",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 404,
+        "get_body": "BODY",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-body-mismatch",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "CORRUPT",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s2"
+      }
+    },
+    {
+      "name": "post-create-sync-token-stale",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\"",
+        "sync_token_before": "s1",
+        "sync_token_after": "s1"
+      }
+    },
+    {
+      "name": "post-create-sync-token-missing",
+      "operation": {
+        "kind": "post_create_member",
+        "collection_uri": "/cal/",
+        "expected_body": "BODY",
+        "expects_sync_token": true
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1",
+        "etag": "\"abc\""
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY",
+        "get_etag": "\"abc\""
+      }
+    },
+    {
+      "name": "post-locked-allows-201",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "locked_no_token"
+      },
+      "response": {
+        "status": 201,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-locked-missing-error-tag",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "locked_no_token"
+      },
+      "response": {
+        "status": 423,
+        "body": "<D:error xmlns:D=\"DAV:\"/>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-locked-mutated-collection",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "locked_no_token"
+      },
+      "response": {
+        "status": 423,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 2
+      }
+    },
+    {
+      "name": "post-unauthorized-wrong-status-404",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "unauthorized"
+      },
+      "response": {
+        "status": 404,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-unauthorized-missing-error-tag",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "unauthorized"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"/>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-unauthorized-mutated-collection",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "unauthorized"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 2
+      }
+    },
+    {
+      "name": "post-unauthenticated-wrong-status-403",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "unauthenticated"
+      },
+      "response": {
+        "status": 403
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-unauthenticated-mutated-collection",
+      "operation": {
+        "kind": "post_locked_or_acl",
+        "scenario": "unauthenticated"
+      },
+      "response": {
+        "status": 401
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 2
+      }
+    },
+    {
+      "name": "post-unsupported-wrong-status-403",
+      "operation": {
+        "kind": "post_rejected_target",
+        "target_kind": "unsupported_target"
+      },
+      "response": {
+        "status": 403,
+        "allow_header": "OPTIONS, GET"
+      }
+    },
+    {
+      "name": "post-unsupported-advertises-post-in-allow",
+      "operation": {
+        "kind": "post_rejected_target",
+        "target_kind": "unsupported_target"
+      },
+      "response": {
+        "status": 405,
+        "allow_header": "OPTIONS, POST, GET"
+      }
+    },
+    {
+      "name": "post-unmapped-wrong-status-405",
+      "operation": {
+        "kind": "post_rejected_target",
+        "target_kind": "unmapped_collection"
+      },
+      "response": {
+        "status": 405
+      }
+    }
+  ]
+}

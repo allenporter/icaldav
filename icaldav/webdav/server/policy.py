@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -88,6 +89,15 @@ class WebDavPolicy:
         """
         del request, path, content_type, content_length, existing
         return stream
+
+    async def new_member_name(
+        self,
+        request: web.Request,
+        collection: CollectionPath,
+    ) -> str:
+        """Return a fresh single-segment member filename for `POST` add-member."""
+        del request, collection
+        return str(uuid.uuid4())
 
     async def check_mkcol(
         self,
