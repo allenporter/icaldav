@@ -128,7 +128,13 @@
           "{DAV:}inherited-acl-set": 200,
           "{DAV:}principal-collection-set": 200
         },
-        "prop_xml": {}
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"/>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"/>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"/>"
+        }
       }
     },
     {
@@ -226,6 +232,176 @@
           "{DAV:}resourcetype",
           "{DAV:}owner",
           "{DAV:}current-user-privilege-set"
+        ]
+      }
+    },
+    {
+      "name": "unexpected-child-in-ace",
+      "operation": {
+        "kind": "explicit_props"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"/>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl": "<D:acl xmlns:D=\"DAV:\"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant><D:bogus/></D:ace></D:acl>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"/>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "ace-grant-empty-privilege",
+      "operation": {
+        "kind": "explicit_props"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"/>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl": "<D:acl xmlns:D=\"DAV:\"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege/></D:grant></D:ace></D:acl>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"/>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "duplicate-acl-restriction-elements",
+      "operation": {
+        "kind": "explicit_props"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"/>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl": "<D:acl xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"><D:grant-only/><D:grant-only/></D:acl-restrictions>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "unexpected-child-in-acl",
+      "operation": {
+        "kind": "explicit_props"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"/>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl": "<D:acl xmlns:D=\"DAV:\"><D:bogus/></D:acl>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"/>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "owner-multiple-href-children",
+      "operation": {
+        "kind": "explicit_props"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"><D:href>/principals/a/</D:href><D:href>/principals/b/</D:href></D:owner>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl": "<D:acl xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"/>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "explicit-props-non-207",
+      "operation": {
+        "kind": "explicit_props"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "allprop-non-207",
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 200,
+        "returned_props": [
+          "{DAV:}resourcetype"
+        ]
+      }
+    },
+    {
+      "name": "options-non-200",
+      "operation": {
+        "kind": "options"
+      },
+      "response": {
+        "status": 204,
+        "dav_tokens": [
+          "1",
+          "calendar-access",
+          "access-control"
         ]
       }
     }

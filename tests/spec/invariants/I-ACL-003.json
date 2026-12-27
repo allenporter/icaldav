@@ -506,6 +506,75 @@
       "after": {
         "acl_aces": []
       }
+    },
+    {
+      "name": "replace-aces-returns-500",
+      "before": {
+        "acl_aces": []
+      },
+      "operation": {
+        "kind": "replace_aces",
+        "requested_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "status": 500
+      },
+      "after": {
+        "acl_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "precondition-failure-wrong-status-400",
+      "before": {
+        "acl_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
+        ]
+      },
+      "operation": {
+        "kind": "precondition_failure",
+        "expected_error": "{DAV:}not-supported-privilege"
+      },
+      "response": {
+        "status": 400,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:not-supported-privilege/></D:error>"
+      },
+      "after": {
+        "acl_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

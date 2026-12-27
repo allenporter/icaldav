@@ -523,6 +523,82 @@
           "{DAV:}group-membership"
         ]
       }
+    },
+    {
+      "name": "group-member-set-missing-direct-member",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": true,
+        "expected_alternate_uris": [],
+        "expected_direct_members": [
+          "/principals/alice/",
+          "/principals/bob/"
+        ],
+        "expected_direct_groups": [],
+        "member_principal_urls": {
+          "/principals/alice/": "/principals/alice/"
+        }
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"><D:href>/principals/alice/</D:href></D:group-member-set>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "explicit-principal-props-non-207",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "alternate-uri-set-mismatch",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": [
+          "ldap://dir.example.com/cn=alice"
+        ],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"><D:href>ldap://dir.example.com/cn=bob</D:href></D:alternate-URI-set>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "allprop-non-207",
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 200,
+        "returned_props": [
+          "{DAV:}resourcetype"
+        ]
+      }
     }
   ]
 }

@@ -351,6 +351,40 @@
       "response": {
         "status": 401
       }
+    },
+    {
+      "name": "move-returns-200-instead-of-201-or-204",
+      "before": {
+        "source_acl_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ]
+      },
+      "operation": {
+        "kind": "copy_move_acl",
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "dest_acl_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

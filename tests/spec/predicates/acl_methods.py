@@ -144,10 +144,10 @@ def dispatch_acl_kind(
     handlers: dict[str, Callable[[], list[str]]],
     kind: object,
 ) -> list[str]:
-    """Run the handler for `kind`, or return a violation when `kind` is unknown."""
+    """Run the handler for `kind`, or raise `ValueError` when `kind` is unknown."""
     handler = handlers.get(kind) if isinstance(kind, str) else None
     if handler is None:
-        return [f"Unknown {inv_id} operation kind: {kind!r}"]
+        raise ValueError(f"Unknown {inv_id} operation kind: {kind!r}")
     return handler()
 
 
@@ -357,8 +357,7 @@ def _check_acl_copy_move(
     method = op.get("method")
     dest_aces = after.get("dest_acl_aces")
     if not isinstance(dest_aces, list):
-        violations.append("Missing or non-list after.dest_acl_aces")
-        return violations
+        raise ValueError("Missing or non-list after.dest_acl_aces")
     if method == "MOVE":
         src_aces = before.get("source_acl_aces")
         if not isinstance(src_aces, list) or dest_aces != src_aces:
@@ -372,7 +371,7 @@ def _check_acl_copy_move(
                 f"RFC 3744 §7.4: COPY MUST reset destination ACL to newly-created default: expected {default_aces!r}, got {dest_aces!r}"
             )
     else:
-        violations.append(f"Unknown copy_move_acl method: {method!r}")
+        raise ValueError(f"Unknown copy_move_acl method: {method!r}")
     return violations
 
 
@@ -450,7 +449,7 @@ def _check_acl_group_membership_evaluation(
         return _check_acl_method_access(op, resp, policy)
     if kind == "group_cups":
         return _check_group_cups(op, resp)
-    return [f"Unknown I-ACL-007 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-ACL-007 operation kind: {kind!r}")
 
 
 ACL_METHOD_PREDICATES: dict[str, InvariantPredicate] = {

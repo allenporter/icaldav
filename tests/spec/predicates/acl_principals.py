@@ -36,7 +36,7 @@ def _check_principal_url_explicit(
     """Validate explicit PROPFIND for `DAV:principal-URL` (RFC 3744 §4.2)."""
     expected_href = op.get("expected_href")
     if not isinstance(expected_href, str) or not expected_href:
-        return ["operation.expected_href must be a non-empty str"]
+        raise ValueError("operation.expected_href must be a non-empty str")
     if resp.get("status") != 207 or resp.get("prop_status") != 200:
         return [
             f"RFC 3744 §4.2: DAV:principal-URL PROPFIND must return 207/200, "
@@ -78,7 +78,7 @@ def _check_principal_url_allprop(
         return [f"Expected 207 Multi-Status, got {resp.get('status')!r}"]
     returned = resp.get("returned_props")
     if not isinstance(returned, list) or not all(isinstance(p, str) for p in returned):
-        return ["response.returned_props must be list[str]"]
+        raise ValueError("response.returned_props must be list[str]")
     if (
         policy.principal_props_allprop_mode == PrincipalPropsAllpropMode.EXCLUDE
         and _DAV_PRINCIPAL_URL in returned
@@ -112,10 +112,9 @@ def _check_principal_url_proppatch(
             not isinstance(before_url, str)
             or not before_url
             or not isinstance(after_url, str)
-            or not after_url
         ):
-            violations.append(
-                "RFC 3744 §4.2: principal PROPPATCH check requires non-empty before.principal_url and after.principal_url"
+            raise ValueError(
+                "RFC 3744 §4.2: principal PROPPATCH check requires non-empty before.principal_url and str after.principal_url"
             )
         elif normalize_href_path(after_url) != normalize_href_path(before_url):
             violations.append(
@@ -146,7 +145,7 @@ def _check_acl_principal_url_property(
                 f"RFC 3744 §4.2: unmapped principal URL must return 404, got {resp.get('status')!r}"
             ]
         return []
-    return [f"Unknown I-ACL-005 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-ACL-005 operation kind: {kind!r}")
 
 
 _DAV_ALTERNATE_URI_SET = "{DAV:}alternate-URI-set"
@@ -250,7 +249,7 @@ def _check_group_member_set_prop(
     """Validate `DAV:group-member-set` on group and non-group principal resources (RFC 3744 §4.3)."""
     is_group = op.get("is_group")
     if not isinstance(is_group, bool):
-        return ["operation.is_group must be a bool"]
+        raise ValueError("operation.is_group must be a bool")
     statuses = resp.get("prop_statuses") or {}
     prop_xml = resp.get("prop_xml") or {}
     status = statuses.get(_DAV_GROUP_MEMBER_SET)
@@ -337,7 +336,7 @@ def _check_direct_bidirectionality(resp: dict[str, Any]) -> list[str]:
     """Verify `m in G.group-member-set <=> G in m.group-membership` across a principal graph."""
     principals = resp.get("principals")
     if not isinstance(principals, dict) or not principals:
-        return ["response.principals must be a non-empty mapping"]
+        raise ValueError("response.principals must be a non-empty mapping")
     members_map = {
         normalize_href_path(p): {
             normalize_href_path(m) for m in (info.get("direct_members") or [])
@@ -388,7 +387,7 @@ def _check_principal_group_proppatch(
     before_hrefs = before.get("hrefs")
     after_hrefs = after.get("hrefs")
     if not isinstance(before_hrefs, list) or not isinstance(after_hrefs, list):
-        return ["before.hrefs and after.hrefs must be lists"]
+        raise ValueError("before.hrefs and after.hrefs must be lists")
     if must_reject and not rejected:
         return [
             f"RFC 3744 §4.1/§4.4: protected {op.get('property')!r} PROPPATCH must be rejected "
@@ -422,7 +421,7 @@ def _check_principal_group_allprop(
         return [f"Expected 207 Multi-Status, got {resp.get('status')!r}"]
     returned = resp.get("returned_props")
     if not isinstance(returned, list) or not all(isinstance(p, str) for p in returned):
-        return ["response.returned_props must be list[str]"]
+        raise ValueError("response.returned_props must be list[str]")
     leaked = sorted(set(returned) & _PRINCIPAL_GROUP_PROPS)
     if (
         policy.principal_group_props_allprop_mode

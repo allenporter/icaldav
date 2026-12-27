@@ -274,7 +274,7 @@ def _check_acl_privilege_tree_and_current_user_set(
             )
         )
         return violations
-    return [f"Unknown I-ACL-001 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-ACL-001 operation kind: {kind!r}")
 
 
 def _check_acl_ace(ace_elem: ET.Element) -> list[str]:
@@ -341,9 +341,9 @@ def _check_acl_prop_xml(tag: str, xml_str: object) -> list[str]:
 
 def _check_acl_explicit_props(resp: dict[str, Any]) -> list[str]:
     """Validate explicit PROPFIND for all RFC 3744 Section 5 ACL properties."""
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
     statuses = resp.get("prop_statuses") or {}
     for req_tag in sorted(_ACL_SECTION5_PROPS):
         if statuses.get(req_tag) != 200:
@@ -366,29 +366,27 @@ def _check_acl_explicit_props(resp: dict[str, Any]) -> list[str]:
 
 def _check_acl_allprop(resp: dict[str, Any], policy: PolicyConfig) -> list[str]:
     """Validate PROPFIND DAV:allprop against policy.acl_allprop_mode (RFC 3744 §5)."""
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected 207 Multi-Status, got {resp.get('status')!r}"]
     returned = set(resp.get("returned_props") or [])
     leaked = returned & _ACL_SECTION5_PROPS
     if policy.acl_allprop_mode == AclAllpropMode.EXCLUDE and leaked:
-        violations.append(
+        return [
             f"RFC 3744 §5 (AclAllpropMode.EXCLUDE): allprop leaked ACL props {sorted(leaked)}"
-        )
-    return violations
+        ]
+    return []
 
 
 def _check_acl_options(resp: dict[str, Any]) -> list[str]:
     """Validate OPTIONS DAV header includes 'access-control' (RFC 3744 §7.2)."""
-    violations: list[str] = []
     if resp.get("status") != 200:
-        violations.append(f"Expected 200 OK for OPTIONS, got {resp.get('status')!r}")
+        return [f"Expected 200 OK for OPTIONS, got {resp.get('status')!r}"]
     tokens = {str(t).strip().lower() for t in (resp.get("dav_tokens") or [])}
     if "access-control" not in tokens:
-        violations.append(
+        return [
             f"RFC 3744 §7.2: OPTIONS DAV header missing 'access-control', got {sorted(tokens)}"
-        )
-    return violations
+        ]
+    return []
 
 
 def _check_acl_live_properties_and_discovery(
@@ -404,7 +402,7 @@ def _check_acl_live_properties_and_discovery(
         return _check_acl_allprop(resp, policy)
     if kind == "options":
         return _check_acl_options(resp)
-    return [f"Unknown I-ACL-002 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-ACL-002 operation kind: {kind!r}")
 
 
 ACL_PREDICATES: dict[str, InvariantPredicate] = {
