@@ -20,7 +20,6 @@ ALLOWED_LAYER_IMPORTS: dict[str, frozenset[str]] = {
     "xml": frozenset(
         {
             "protocol",
-            "store",
             "engine",
             "webdav.protocol",
             "webdav.store",
@@ -58,16 +57,9 @@ ALLOWED_LAYER_IMPORTS: dict[str, frozenset[str]] = {
         {
             "protocol",
             "store",
-            "engine",
-            "xml",
             "client",
             "server",
             "webdav.protocol",
-            "webdav.store",
-            "webdav.engine",
-            "webdav.xml",
-            "webdav.client",
-            "webdav.server",
         }
     ),
     "webdav.__init__": frozenset(),
@@ -87,7 +79,10 @@ ALLOWED_LAYER_IMPORTS: dict[str, frozenset[str]] = {
 FORBIDDEN_EXTERNAL_IMPORTS: dict[str, tuple[str, ...]] = {
     "protocol": ("aiohttp", "xml", "defusedxml", "ical", "aiosqlite", "sqlite3"),
     "store": ("aiohttp", "xml", "defusedxml"),
-    "engine": ("aiohttp", "xml", "defusedxml"),
+    "engine": ("aiohttp", "xml", "defusedxml", "aiosqlite", "sqlite3"),
+    "xml": ("aiohttp", "ical", "aiosqlite", "sqlite3"),
+    "client": ("xml", "defusedxml", "aiosqlite", "sqlite3"),
+    "server": ("ical", "aiosqlite", "sqlite3"),
     "webdav.__init__": ("aiohttp", "xml", "defusedxml", "ical", "aiosqlite", "sqlite3"),
     "webdav.protocol": (
         "aiohttp",
@@ -99,10 +94,10 @@ FORBIDDEN_EXTERNAL_IMPORTS: dict[str, tuple[str, ...]] = {
         "yarl",
     ),
     "webdav.store": ("aiohttp", "xml", "defusedxml", "ical"),
-    "webdav.engine": ("aiohttp", "xml", "defusedxml", "ical"),
+    "webdav.engine": ("aiohttp", "xml", "defusedxml", "ical", "aiosqlite", "sqlite3"),
     "webdav.xml": ("aiohttp", "ical", "aiosqlite", "sqlite3"),
-    "webdav.client": ("ical",),
-    "webdav.server": ("ical",),
+    "webdav.client": ("ical", "xml", "defusedxml", "aiosqlite", "sqlite3"),
+    "webdav.server": ("ical", "aiosqlite", "sqlite3"),
 }
 
 MAX_MODULE_LINES = 650
@@ -685,11 +680,36 @@ def check_no_monkeypatch(repo_root: Path) -> list[str]:
     return violations
 
 
+def check_store_backend_isolation(repo_root: Path) -> list[str]:
+    """Ensure `icaldav/store/filesystem*.py` and `icaldav/store/sqlite*.py` do not cross-import."""
+    violations: list[str] = []
+    pkg_root = repo_root / "icaldav"
+    store_dir = pkg_root / "store"
+    for py_file in sorted(store_dir.glob("*.py")):
+        stem = py_file.stem
+        if stem.startswith("filesystem"):
+            forbidden_prefix = "icaldav.store.sqlite"
+        elif stem.startswith("sqlite"):
+            forbidden_prefix = "icaldav.store.filesystem"
+        else:
+            continue
+        rel_path = py_file.relative_to(repo_root)
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for lineno, mod, _ in _iter_import_refs(tree, py_file, pkg_root):
+            if mod == forbidden_prefix or mod.startswith(f"{forbidden_prefix}_"):
+                violations.append(
+                    f"{rel_path}:{lineno}: Store backend {stem!r} must not import "
+                    f"sibling backend module '{mod}' (extract shared helpers to icaldav.store.common)."
+                )
+    return violations
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
     all_fatal = (
         check_layer_dag(repo_root)
+        + check_store_backend_isolation(repo_root)
         + check_cross_layer_private_imports(repo_root)
         + check_no_private_module_names(repo_root)
         + check_handler_xml_imports(repo_root)

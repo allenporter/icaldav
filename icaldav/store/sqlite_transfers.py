@@ -12,6 +12,10 @@ from datetime import timedelta
 
 import aiosqlite
 
+from icaldav.store.common import (
+    extract_calendar_uid_raw,
+    normalize_calendar_content_type,
+)
 from icaldav.store.sqlite_base import get_collection_kind_in_tx
 from icaldav.store.sqlite_sync import (
     advance_counter,
@@ -20,14 +24,9 @@ from icaldav.store.sqlite_sync import (
     record_removed_tombstones,
     upsert_resource,
 )
-from icaldav.store.sqlite_webdav import (
-    extract_calendar_uid_raw,
-    normalize_calendar_content_type,
-)
 from icaldav.store.types import CollectionKind
-from icaldav.webdav.protocol import Depth
 from icaldav.webdav.store.sqlite_sidecars import UPSERT_PROPERTY_SQL
-from icaldav.webdav.store.types import CollectionPath, ResourcePath
+from icaldav.webdav.store.types import ResourcePath
 
 
 async def delete_collection_in_tx(
@@ -173,30 +172,6 @@ async def _ensure_non_calendar_ancestors(
             raise PermissionError(
                 f"Destination ancestor is a calendar collection: {prefix}"
             )
-
-
-def validate_collection_pair(
-    source: CollectionPath | str,
-    destination: CollectionPath | str,
-    *,
-    depth: str,
-    is_move: bool,
-) -> tuple[str, str]:
-    """Validate and return canonical non-root `(src_str, dst_str)` collection paths."""
-    src_str = CollectionPath.parse(source).canonical
-    dst_str = CollectionPath.parse(destination).canonical
-    if src_str == "/" or dst_str == "/":
-        raise ValueError("Cannot copy or move root collection '/'")
-    if src_str != dst_str and (
-        dst_str.startswith(f"{src_str}/") or src_str.startswith(f"{dst_str}/")
-    ):
-        raise ValueError(
-            "Cannot copy or move collection across ancestor/descendant boundary: "
-            f"{src_str!r} -> {dst_str!r}"
-        )
-    if not is_move and depth not in (Depth.ZERO, Depth.INFINITY):
-        raise ValueError(f"Invalid collection COPY depth: {depth!r}")
-    return src_str, dst_str
 
 
 async def _validate_transfer_collections(

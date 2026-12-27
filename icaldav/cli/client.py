@@ -21,7 +21,7 @@ from icaldav.client.auth import (
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.protocol import ICalComponent
-from icaldav.webdav.xml.codec import format_etag
+from icaldav.webdav.protocol import format_etag
 
 
 def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:

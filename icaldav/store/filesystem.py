@@ -8,6 +8,11 @@ import os
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
 
+from icaldav.store.common import (
+    extract_calendar_uid_raw,
+    normalize_calendar_content_type,
+    validate_collection_pair,
+)
 from icaldav.store.filesystem_sidecar_ops import FilesystemSidecarOps
 from icaldav.store.filesystem_sidecars import compute_sync_delta
 from icaldav.store.filesystem_state import (
@@ -30,11 +35,6 @@ from icaldav.store.filesystem_transfers import (
     upsert_resource_state,
 )
 from icaldav.store.filesystem_tx import FsTx, stage_stream_to_temp
-from icaldav.store.sqlite_transfers import validate_collection_pair
-from icaldav.store.sqlite_webdav import (
-    extract_calendar_uid_raw,
-    normalize_calendar_content_type,
-)
 from icaldav.store.types import (
     CalDavCollectionMeta,
     CalendarResource,
