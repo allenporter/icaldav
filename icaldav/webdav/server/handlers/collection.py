@@ -39,10 +39,6 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
-from icaldav.webdav.server.observers import (
-    notify_collection_created,
-    notify_collection_deleted,
-)
 from icaldav.webdav.server.streams import (
     has_non_identity_content_encoding,
     has_request_body,
@@ -169,7 +165,7 @@ class CollectionHandler:
         has_body = has_non_identity_content_encoding(request) or await has_request_body(
             request
         )
-        async with self.ctx.locked_transaction(write=True):
+        async with self.ctx.locked_mutation() as mutations:
             await self._check_mkcol_state(request, coll, parent)
             if has_body:
                 return web.Response(
@@ -179,7 +175,7 @@ class CollectionHandler:
             created_meta = await self.ctx.store.create_collection(coll)
             if self.ctx.external_sync_store is not None:
                 await self.ctx.external_sync_store.init_collection(coll)
-        await notify_collection_created(self.ctx.observers, coll, created_meta)
+            mutations.collection_created(coll, created_meta)
         return web.Response(status=201)
 
     async def handle_proppatch(self, request: web.Request) -> web.Response:
@@ -206,7 +202,7 @@ class CollectionHandler:
         await reject_unexpected_body(
             request, self.ctx, [(parent_href, _UNBIND_PRIV)], HttpMethod.DELETE
         )
-        async with self.ctx.locked_transaction(write=True):
+        async with self.ctx.locked_mutation() as mutations:
             await check_privileges(request, self.ctx, [(parent_href, _UNBIND_PRIV)])
             parse_depth_header(
                 request, default=Depth.INFINITY, allowed=_DEPTH_INFINITY_ONLY
@@ -234,7 +230,7 @@ class CollectionHandler:
             if not await self.ctx.store.delete_collection(coll):
                 return web.Response(status=404, text="Collection Not Found")
             await cleanup_collection_sidecars(self.ctx, coll, delete_locks=True)
-        await notify_collection_deleted(self.ctx.observers, coll)
+            mutations.collection_deleted(coll)
         return web.Response(status=204)
 
     async def handle_copy(self, request: web.Request) -> web.Response:

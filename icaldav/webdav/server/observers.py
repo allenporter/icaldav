@@ -119,44 +119,38 @@ async def emit_mutations(
                 )
 
 
-async def notify_resource_put(
-    observers: Sequence[MutationObserver],
-    path: ResourcePath,
-    meta: ResourceMeta,
-    *,
-    created: bool,
-) -> None:
-    """Notify observers after a resource creation or replacement commits."""
-    if observers:
-        await emit_mutations(observers, (_ResourcePut(path, meta, created),))
+class MutationRecorder:
+    """Collects committed mutation events inside `locked_mutation` for post-lock delivery."""
 
+    def __init__(self) -> None:
+        self._events: list[MutationEvent] = []
 
-async def notify_resource_delete(
-    observers: Sequence[MutationObserver],
-    path: ResourcePath,
-) -> None:
-    """Notify observers after a resource deletion commits."""
-    if observers:
-        await emit_mutations(observers, (_ResourceDelete(path),))
+    @property
+    def events(self) -> tuple[MutationEvent, ...]:
+        """Return recorded mutation events as an immutable snapshot."""
+        return tuple(self._events)
 
+    def resource_put(
+        self, path: ResourcePath, meta: ResourceMeta, *, created: bool
+    ) -> None:
+        """Record a committed resource creation or replacement."""
+        self._events.append(_ResourcePut(path, meta, created))
 
-async def notify_collection_created(
-    observers: Sequence[MutationObserver],
-    path: CollectionPath,
-    meta: CollectionMeta,
-) -> None:
-    """Notify observers after a collection creation commits."""
-    if observers:
-        await emit_mutations(observers, (_CollectionCreated(path, meta),))
+    def resource_delete(self, path: ResourcePath) -> None:
+        """Record a committed resource deletion."""
+        self._events.append(_ResourceDelete(path))
 
+    def collection_created(self, path: CollectionPath, meta: CollectionMeta) -> None:
+        """Record a committed collection creation."""
+        self._events.append(_CollectionCreated(path, meta))
 
-async def notify_collection_deleted(
-    observers: Sequence[MutationObserver],
-    path: CollectionPath,
-) -> None:
-    """Notify observers after a collection deletion commits."""
-    if observers:
-        await emit_mutations(observers, (_CollectionDeleted(path),))
+    def collection_deleted(self, path: CollectionPath) -> None:
+        """Record a committed collection deletion."""
+        self._events.append(_CollectionDeleted(path))
+
+    def extend(self, events: Sequence[MutationEvent]) -> None:
+        """Append a pre-snapshotted batch of mutation events."""
+        self._events.extend(events)
 
 
 async def snapshot_resource_copymove_events(

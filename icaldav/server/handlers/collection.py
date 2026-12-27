@@ -34,7 +34,6 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
-from icaldav.webdav.server.observers import notify_collection_created
 from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -159,7 +158,7 @@ class CollectionHandler:
         parent = parent_collection(coll)
         await self._check_create_state(request, coll, parent)
         body_bytes = await read_xml_request_body(request)
-        async with self.webdav_ctx.locked_transaction(write=True):
+        async with self.webdav_ctx.locked_mutation() as mutations:
             await self._check_create_state(request, coll, parent)
             try:
                 set_props = parse_mkcalendar_request(body_bytes)
@@ -195,5 +194,5 @@ class CollectionHandler:
             )
             if set_props:
                 await self.ctx.store.set_properties(coll, set_props, [])
-        await notify_collection_created(self.webdav_ctx.observers, coll, created_meta)
+            mutations.collection_created(coll, created_meta)
         return web.Response(status=201)
