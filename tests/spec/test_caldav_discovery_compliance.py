@@ -342,7 +342,7 @@ async def test_i_discovery_002_current_user_principal_is_protected(
         body=_PROPPATCH_CURRENT_PRINCIPAL,
     )
     prop_status = (
-        _find_prop(resp.body, "/cal", _DAV_CURRENT_USER_PRINCIPAL)[0]
+        _find_prop(resp.body, "/cal/", _DAV_CURRENT_USER_PRINCIPAL)[0]
         if resp.status == 207
         else None
     )

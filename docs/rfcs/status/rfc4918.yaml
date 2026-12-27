@@ -143,7 +143,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-PROPPATCH-001", "I-PROPPATCH-002"]
-        details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove>, atomically updates dead custom properties, and rejects protected live properties with 403/424; Cache-Control: no-cache/no-store header is currently omitted on responses."
+        details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove>, atomically updates dead custom properties, rejects protected live properties with 403/424, emits trailing-slash <DAV:href> for collections (RFC 4918 §5.2), and sends Cache-Control: no-cache on all handled PROPPATCH responses (no-store on 401), verified by unit, interop, I-PROPPATCH-001/I-PROPPATCH-002 compliance tests, and litmus props (33/33). Remains prototype pending CalDAVTester CalDAV/proppatch.xml (7 ok, 1 failed: xml:lang attribute serialization check mismatch) per docs/rfcs/RUBRIC.md Criterion 5."
 
   - id: "9.3"
     covers: ["9.3.1"]

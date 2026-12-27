@@ -5,6 +5,7 @@ from __future__ import annotations
 from aiohttp import web
 
 from icaldav.webdav.protocol import DAV, DavError, HttpHeader
+from icaldav.webdav.server.access import collection_href
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, xml_response
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
@@ -17,7 +18,7 @@ _NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
 
 
 def _no_property_store_response(
-    target: CollectionPath | ResourcePath,
+    href: str,
     set_props: dict[PropertyTag, str],
     remove_props: list[PropertyTag],
     protected: frozenset[PropertyTag],
@@ -33,7 +34,7 @@ def _no_property_store_response(
             error_conditions[tag] = (DAV, DavError.CANNOT_MODIFY_PROTECTED_PROPERTY)
     return xml_response(
         build_proppatch_response_xml(
-            target.canonical, [], failed, error_conditions, base_path=base_path
+            href, [], failed, error_conditions, base_path=base_path
         ),
         headers=_NO_CACHE,
     )
@@ -64,10 +65,15 @@ async def apply_proppatch(
         ctx.property_specs,
         is_collection=is_collection,
     )
+    href = (
+        collection_href(target)
+        if isinstance(target, CollectionPath)
+        else target.canonical
+    )
     if ctx.property_store is None:
         protected = {tag for tag in failed_props if tag not in error_conditions}
         return _no_property_store_response(
-            target,
+            href,
             set_props,
             remove_props,
             frozenset(protected),
@@ -77,7 +83,7 @@ async def apply_proppatch(
     if failed_props:
         return xml_response(
             build_proppatch_response_xml(
-                target.canonical,
+                href,
                 ok_props,
                 failed_props,
                 error_conditions,
@@ -88,8 +94,6 @@ async def apply_proppatch(
 
     await ctx.property_store.set_properties(target, set_props, remove_props)
     return xml_response(
-        build_proppatch_response_xml(
-            target.canonical, ok_props, base_path=ctx.base_path
-        ),
+        build_proppatch_response_xml(href, ok_props, base_path=ctx.base_path),
         headers=_NO_CACHE,
     )

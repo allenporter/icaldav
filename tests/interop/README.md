@@ -44,15 +44,6 @@ Each `fixtures/*.json` file defines:
       `<DAV:propstat>` (RFC 6578 §3.2).
     - `xml_response_count`: Exact number of `<DAV:response>` elements expected.
 
-## Known Server Discrepancy
-
-- `apple_calendar.json`'s `proppatch_apple_calendar_metadata` step currently
-  expects `<DAV:href>/work</DAV:href>` on `PROPPATCH /work/` because
-  `icaldav/webdav/server/handlers/proppatch.py` emits `target.canonical` instead
-  of a trailing-slash collection href (RFC 4918 §5.2 `SHOULD`). A dedicated
-  strict `xfail` test (`test_collection_proppatch_emits_trailing_slash_href`)
-  pins the expected `"/work/"` form so fixing the server fails loudly on both.
-
 ## Running
 
 ```bash

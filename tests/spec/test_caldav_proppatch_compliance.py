@@ -6,9 +6,16 @@ via the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
 
 from __future__ import annotations
 
+import base64
+import gzip
 import xml.etree.ElementTree as ET
 
 import pytest
+
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
@@ -19,6 +26,7 @@ from .wire_helpers import (
     ICS_HEADERS,
     NS_X,
     XML_HEADERS,
+    user_headers,
 )
 from .wire_helpers import extract_prop_statuses as _extract_prop_statuses
 from .wire_helpers import get_dead_prop_statuses as _propfind_dead_prop_statuses
@@ -479,3 +487,207 @@ async def test_i_proppatch_002_member_etag_and_collection_sync_delta(
         )
         == []
     )
+
+
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
+@pytest.mark.parametrize(
+    ("target", "expected_href"),
+    [
+        ("/work/", "/work/"),
+        ("/work", "/work/"),
+        ("/work/ev.ics", "/work/ev.ics"),
+    ],
+    ids=["collection-slash", "collection-noslash", "member"],
+)
+async def test_i_proppatch_001_href_trailing_slash_and_no_cache(
+    bridge: CalDavWireBridge,
+    target: str,
+    expected_href: str,
+) -> None:
+    """RFC 4918 §5.2 & §9.2: collection PROPPATCH emits trailing-slash <D:href> and no-cache on 207."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-1", "One")
+        )
+    ).status == 201
+
+    ok_body = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
+        f"<D:set><D:prop><X:color>blue</X:color></D:prop></D:set>"
+        f"</D:propertyupdate>"
+    ).encode()
+    ok_resp = await bridge.request(
+        "PROPPATCH", target, headers=XML_HEADERS, body=ok_body
+    )
+    assert ok_resp.status == 207
+    assert ok_resp.header("Cache-Control") == "no-cache"
+    assert parse_multistatus_verbatim(ok_resp.body).entries[0].href == expected_href
+
+    fail_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:">'
+        b"<D:set><D:prop><D:getetag>fake</D:getetag></D:prop></D:set>"
+        b"</D:propertyupdate>"
+    )
+    fail_resp = await bridge.request(
+        "PROPPATCH", target, headers=XML_HEADERS, body=fail_body
+    )
+    assert fail_resp.status == 207
+    assert fail_resp.header("Cache-Control") == "no-cache"
+    assert parse_multistatus_verbatim(fail_resp.body).entries[0].href == expected_href
+
+
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
+@pytest.mark.parametrize(
+    ("target", "missing_target"),
+    [("/work/", "/missing/"), ("/work/ev.ics", "/work/missing.ics")],
+    ids=["collection", "member"],
+)
+async def test_i_proppatch_001_cache_control_error_statuses(
+    multi_user_bridge: CalDavWireBridge,
+    target: str,
+    missing_target: str,
+) -> None:
+    """RFC 4918 §9.2: PROPPATCH error responses (400, 403, 404, 412, 415, 423) send Cache-Control: no-cache."""
+    alice_hdrs = user_headers("alice", xml=True)
+    bob_hdrs = user_headers("bob", xml=True)
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/work/", headers=alice_hdrs)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/work/ev.ics",
+            headers={**user_headers("alice"), **ICS_HEADERS},
+            body=_make_ics("u-1", "One"),
+        )
+    ).status == 201
+
+    valid_body = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
+        f"<D:set><D:prop><X:note>v</X:note></D:prop></D:set>"
+        f"</D:propertyupdate>"
+    ).encode()
+    empty_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>' b'<D:propertyupdate xmlns:D="DAV:"/>'
+    )
+    cases = [
+        (target, alice_hdrs, b"<broken", 400),
+        (target, alice_hdrs, empty_body, 400),
+        (target, bob_hdrs, valid_body, 403),
+        (missing_target, alice_hdrs, valid_body, 404),
+        (target, {**alice_hdrs, "If-Match": '"stale"'}, valid_body, 412),
+        (
+            target,
+            {**alice_hdrs, "Content-Encoding": "gzip"},
+            gzip.compress(valid_body),
+            415,
+        ),
+    ]
+    for path, headers, body, expected_status in cases:
+        resp = await multi_user_bridge.request(
+            "PROPPATCH", path, headers=headers, body=body
+        )
+        assert resp.status == expected_status
+        assert resp.header("Cache-Control") == "no-cache"
+
+    lock_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:lockinfo xmlns:D="DAV:">'
+        b"<D:lockscope><D:exclusive/></D:lockscope>"
+        b"<D:locktype><D:write/></D:locktype>"
+        b"<D:owner><D:href>mailto:alice@example.com</D:href></D:owner>"
+        b"</D:lockinfo>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "LOCK", target, headers={**alice_hdrs, "Depth": "0"}, body=lock_body
+        )
+    ).status == 200
+    locked = await multi_user_bridge.request(
+        "PROPPATCH", target, headers=alice_hdrs, body=valid_body
+    )
+    assert locked.status == 423
+    assert locked.header("Cache-Control") == "no-cache"
+
+
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
+@pytest.mark.parametrize(
+    ("path", "expected_status"),
+    [
+        ("/work%20/", 400),
+        ("/", 405),
+        ("/principals/alice/", 405),
+        ("/.well-known/caldav", 405),
+    ],
+)
+async def test_i_proppatch_001_cache_control_rejected_paths(
+    multi_user_bridge: CalDavWireBridge,
+    path: str,
+    expected_status: int,
+) -> None:
+    """RFC 4918 §9.2: rejected PROPPATCH targets (400/405) send Cache-Control: no-cache."""
+    resp = await multi_user_bridge.request(
+        "PROPPATCH",
+        path,
+        headers=user_headers("alice", xml=True),
+        body=(
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:propertyupdate xmlns:D="DAV:"/>'
+        ),
+    )
+    assert resp.status == expected_status
+    assert resp.header("Cache-Control") == "no-cache"
+
+
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
+@pytest.mark.parametrize(
+    "target", ["/work/", "/work/ev.ics"], ids=["collection", "member"]
+)
+async def test_i_proppatch_001_cache_control_401_and_413(target: str) -> None:
+    """RFC 4918 §9.2: 401 PROPPATCH preserves Cache-Control: no-store and 413 sets no-cache."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    auth = HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"}))
+    token = base64.b64encode(b"alice:secret").decode("ascii")
+    alice_hdrs = {"Authorization": f"Basic {token}"}
+    app = create_app(
+        MemoryStore(),
+        principal_store=InMemoryPrincipalStore(principals=[alice]),
+        auth=auth,
+        owner_href=alice.principal_path,
+        client_max_size=64,
+    )
+    async with CalDavWireBridge(app=app) as wire:
+        assert (
+            await wire.request("MKCALENDAR", "/work/", headers=alice_hdrs)
+        ).status == 201
+        assert (
+            await wire.request(
+                "PUT",
+                "/work/ev.ics",
+                headers={**alice_hdrs, **ICS_HEADERS},
+                body=_make_ics("u-1", "One"),
+            )
+        ).status == 201
+
+        unauth = await wire.request("PROPPATCH", target, headers=XML_HEADERS, body=b"x")
+        assert unauth.status == 401
+        assert unauth.header("Cache-Control") == "no-store"
+
+        oversized = await wire.request(
+            "PROPPATCH",
+            target,
+            headers={**alice_hdrs, **XML_HEADERS},
+            body=b"x" * 128,
+        )
+        assert oversized.status == 413
+        assert oversized.header("Cache-Control") == "no-cache"

@@ -326,13 +326,6 @@ async def test_client_wire_transcript_interop(
                     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RFC 4918 §5.2 SHOULD: collection PROPPATCH currently emits "
-        "target.canonical ('/work') instead of '/work/' in <D:href>"
-    ),
-)
 async def test_collection_proppatch_emits_trailing_slash_href() -> None:
     """Collection PROPPATCH on '/work/' SHOULD emit trailing-slash '/work/' in <D:href>."""
     body = (
