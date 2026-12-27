@@ -18,6 +18,7 @@ from icaldav.webdav.xml.error import (
     DAV_SUPPORTED_REPORT,
     DAV_VALID_SYNC_TOKEN,
     DavErrorCondition,
+    MultiStatusErrorItem,
 )
 from icaldav.webdav.xml.namespaces import DAV
 
@@ -224,6 +225,35 @@ class WebDavError(Exception):
 
 class WebDavResponseTooLargeError(WebDavError):
     """Exception raised when an HTTP response body exceeds the configured size limit."""
+
+
+_MAX_MULTISTATUS_SUMMARY_ITEMS = 5
+
+
+class WebDavMultiStatusError(WebDavError):
+    """Exception raised when a method such as COPY or MOVE fails with 207 Multi-Status."""
+
+    def __init__(
+        self,
+        url: str,
+        status: int,
+        errors: Sequence[MultiStatusErrorItem],
+    ) -> None:
+        """Initialize with target URL, HTTP status code, and parsed per-href errors."""
+        self.url = url
+        self.status = status
+        self.errors = tuple(errors)
+        if self.errors:
+            shown = self.errors[:_MAX_MULTISTATUS_SUMMARY_ITEMS]
+            summary = ", ".join(f"{item.href} ({item.status})" for item in shown)
+            remaining = len(self.errors) - len(shown)
+            if remaining:
+                summary += f", ... (+{remaining} more)"
+        else:
+            summary = "no error details"
+        super().__init__(
+            f"WebDAV Multi-Status error for {url} (HTTP {status}): {summary}"
+        )
 
 
 def _format_conditions(conditions: Sequence[PropertyTag]) -> str:

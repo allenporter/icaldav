@@ -12,10 +12,12 @@ from icaldav.webdav.xml.codec import (
     append_href,
     format_http_status,
     parse_clark_tag,
+    parse_http_status,
     parse_xml_tolerant,
     qname_tag,
     serialize_xml,
 )
+from icaldav.webdav.xml.multistatus import parse_multistatus
 from icaldav.webdav.xml.namespaces import (
     DAV,
     DAV_ERROR,
@@ -174,23 +176,19 @@ def _extract_condition_hrefs(elem: ET.Element, tag: PropertyTag) -> tuple[str, .
     return tuple(text for el in candidates if (text := (el.text or "").strip()))
 
 
-def parse_dav_error(xml_bytes: bytes) -> tuple[DavErrorCondition, ...]:
-    """Parse direct child condition elements and associated `<DAV:href>` values from `<DAV:error>`.
+@dataclass(frozen=True)
+class MultiStatusErrorItem:
+    """Parsed `<DAV:response>` entry from a 207 Multi-Status error body (RFC 4918 §14.24)."""
 
-    Returns an empty tuple if the payload is empty, non-XML, malformed, unsafe,
-    or does not have a `{DAV:}error` root element. Unqualified child tags are skipped.
-    """
-    # Avoid expat parse errors and DEBUG tracebacks on routine plain-text error bodies.
-    stripped = xml_bytes.lstrip()
-    if not stripped or not stripped.startswith(
-        (b"<", b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
-    ):
-        return ()
-    root = parse_xml_tolerant(xml_bytes, expected_root=DAV_ERROR)
-    if root is None:
-        return ()
+    href: str
+    status: int
+    conditions: tuple[DavErrorCondition, ...] = ()
+
+
+def _parse_error_element(error_elem: ET.Element) -> tuple[DavErrorCondition, ...]:
+    """Parse direct Clark-notation child conditions from a `<DAV:error>` element."""
     conditions: list[DavErrorCondition] = []
-    for child in root:
+    for child in error_elem:
         try:
             tag = parse_clark_tag(child.tag)
         except ValueError:
@@ -199,6 +197,65 @@ def parse_dav_error(xml_bytes: bytes) -> tuple[DavErrorCondition, ...]:
             DavErrorCondition(tag=tag, hrefs=_extract_condition_hrefs(child, tag))
         )
     return tuple(conditions)
+
+
+def _looks_like_xml(xml_bytes: bytes) -> bool:
+    """Return True if `xml_bytes` begins with `<` or a UTF-8/UTF-16 BOM."""
+    stripped = xml_bytes.lstrip()
+    return bool(stripped) and stripped.startswith(
+        (b"<", b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
+    )
+
+
+def parse_dav_error(xml_bytes: bytes) -> tuple[DavErrorCondition, ...]:
+    """Parse direct child condition elements and associated `<DAV:href>` values from `<DAV:error>`.
+
+    Returns an empty tuple if the payload is empty, non-XML, malformed, unsafe,
+    or does not have a `{DAV:}error` root element. Unqualified child tags are skipped.
+    """
+    # Avoid expat parse errors and DEBUG tracebacks on routine plain-text error bodies.
+    if not _looks_like_xml(xml_bytes):
+        return ()
+    root = parse_xml_tolerant(xml_bytes, expected_root=DAV_ERROR)
+    if root is None:
+        return ()
+    return _parse_error_element(root)
+
+
+def parse_error_multistatus(xml_bytes: bytes) -> tuple[MultiStatusErrorItem, ...]:
+    """Parse per-href error entries from a 207 Multi-Status `<DAV:multistatus>` body.
+
+    Returns an empty tuple if the payload is empty, non-XML, malformed, unsafe, or
+    does not have a `{DAV:}multistatus` root element. Grouped RFC 4918 §14.24
+    responses carrying multiple `<DAV:href>` elements emit one entry per href,
+    keeping the direct `<DAV:status>` code (or `0` when absent, malformed, or
+    duplicated) and any conditions inside `<DAV:error>`.
+    """
+    if not _looks_like_xml(xml_bytes):
+        return ()
+    multistatus = parse_multistatus(xml_bytes)
+    items: list[MultiStatusErrorItem] = []
+    for resp in multistatus.responses:
+        status = (
+            parse_http_status(resp.status_texts[0], default=0)
+            if len(resp.status_texts) == 1
+            else 0
+        )
+        conditions = tuple(
+            condition
+            for err_elem in resp.errors
+            for condition in _parse_error_element(err_elem)
+        )
+        hrefs = resp.hrefs if resp.hrefs else (("",) if status or conditions else ())
+        for href in hrefs:
+            items.append(
+                MultiStatusErrorItem(
+                    href=href,
+                    status=status,
+                    conditions=conditions,
+                )
+            )
+    return tuple(items)
 
 
 def parse_dav_error_conditions(xml_bytes: bytes) -> tuple[PropertyTag, ...]:

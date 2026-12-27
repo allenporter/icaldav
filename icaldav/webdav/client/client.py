@@ -20,7 +20,7 @@ from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from icaldav.webdav.client.exceptions import WebDavError
+from icaldav.webdav.client.exceptions import WebDavError, WebDavMultiStatusError
 from icaldav.webdav.client.lock import (
     LockResult,
     lock_resource,
@@ -43,6 +43,7 @@ from icaldav.webdav.protocol import (
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import parse_clark_tag, unquote_etag
+from icaldav.webdav.xml.error import parse_error_multistatus
 from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.webdav.xml.principal_report import build_principal_property_search_xml
 from icaldav.webdav.xml.propfind import (
@@ -67,6 +68,8 @@ _DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
 _GET_OK_STATUSES = frozenset({200, 204})
 _GET_RANGE_STATUSES = frozenset({200, 206})
 _OPTIONS_OK_STATUSES = frozenset({200, 204})
+_COPYMOVE_STATUSES = frozenset({201, 204, 207})
+_COPY_COLLECTION_DEPTHS = frozenset({Depth.ZERO, Depth.INFINITY})
 
 
 @dataclass(frozen=True)
@@ -351,19 +354,32 @@ class WebDavClient(WebDavTransport):
         method: HttpMethod,
         url: str,
         destination: str,
-        overwrite: bool,
-        etag: str | None,
-        if_none_match: str | None,
-        if_header: str | None,
+        overwrite: Overwrite,
+        *,
+        depth: Depth | None = None,
+        etag: str | None = None,
+        if_none_match: str | None = None,
+        if_header: str | None = None,
     ) -> int:
         headers: dict[str, str] = {
             HttpHeader.DESTINATION: destination,
-            HttpHeader.OVERWRITE: Overwrite.TRUE if overwrite else Overwrite.FALSE,
+            HttpHeader.OVERWRITE: overwrite,
         }
+        if depth is not None:
+            headers[HttpHeader.DEPTH] = depth
         apply_precondition_headers(
             headers, etag=etag, if_none_match=if_none_match, if_header=if_header
         )
-        async with self.request(method, url, headers=headers) as resp:
+        async with self.request(
+            method, url, headers=headers, expected_status=_COPYMOVE_STATUSES
+        ) as resp:
+            if resp.status == 207:
+                body = await self.read_xml_body(resp)
+                raise WebDavMultiStatusError(
+                    url=str(resp.url),
+                    status=resp.status,
+                    errors=parse_error_multistatus(body),
+                )
             return resp.status
 
     async def copy_resource(
@@ -378,11 +394,19 @@ class WebDavClient(WebDavTransport):
     ) -> int:
         """Copy a resource to `destination` via COPY (RFC 4918 §9.8).
 
-        To authorize a locked destination, pass a tagged `if_header` targeting the
-        destination URI (`<destination> (<token>)`).
+        Returns HTTP 201 or 204. Raises `WebDavMultiStatusError` if a `207`
+        Multi-Status error is returned (for example when overwriting a locked
+        destination collection). To authorize a locked destination, pass a tagged
+        `if_header` targeting the destination URI (`<destination> (<token>)`).
         """
         return await self._copy_or_move(
-            HttpMethod.COPY, url, destination, overwrite, etag, if_none_match, if_header
+            HttpMethod.COPY,
+            url,
+            destination,
+            Overwrite.TRUE if overwrite else Overwrite.FALSE,
+            etag=etag,
+            if_none_match=if_none_match,
+            if_header=if_header,
         )
 
     async def move_resource(
@@ -397,11 +421,71 @@ class WebDavClient(WebDavTransport):
     ) -> int:
         """Move a resource to `destination` via MOVE (RFC 4918 §9.9).
 
-        To authorize a locked destination, pass a tagged `if_header` targeting the
-        destination URI (`<destination> (<token>)`).
+        Returns HTTP 201 or 204. Raises `WebDavMultiStatusError` if a `207`
+        Multi-Status error is returned (for example when overwriting a locked
+        destination collection). To authorize a locked destination, pass a tagged
+        `if_header` targeting the destination URI (`<destination> (<token>)`).
         """
         return await self._copy_or_move(
-            HttpMethod.MOVE, url, destination, overwrite, etag, if_none_match, if_header
+            HttpMethod.MOVE,
+            url,
+            destination,
+            Overwrite.TRUE if overwrite else Overwrite.FALSE,
+            etag=etag,
+            if_none_match=if_none_match,
+            if_header=if_header,
+        )
+
+    async def copy_collection(
+        self,
+        url: str,
+        destination: str,
+        *,
+        depth: Depth = Depth.INFINITY,
+        overwrite: Overwrite = Overwrite.TRUE,
+        if_header: str | None = None,
+    ) -> int:
+        """Copy a collection to `destination` via COPY (RFC 4918 §9.8.3).
+
+        Supports `Depth.ZERO` (collection and properties only) and
+        `Depth.INFINITY` (recursive copy). Returns HTTP 201 when creating a new
+        collection or 204 when replacing an existing destination, and raises
+        `WebDavMultiStatusError` on HTTP 207 descendant failures.
+        """
+        if depth not in _COPY_COLLECTION_DEPTHS:
+            raise ValueError(
+                f"COPY collection Depth must be '0' or 'infinity', got {depth!r}"
+            )
+        return await self._copy_or_move(
+            HttpMethod.COPY,
+            url,
+            destination,
+            overwrite,
+            depth=depth,
+            if_header=if_header,
+        )
+
+    async def move_collection(
+        self,
+        url: str,
+        destination: str,
+        *,
+        overwrite: Overwrite = Overwrite.TRUE,
+        if_header: str | None = None,
+    ) -> int:
+        """Move a collection to `destination` via MOVE with `Depth: infinity` (RFC 4918 §9.9.2).
+
+        Returns HTTP 201 when creating a new collection or 204 when replacing an
+        existing destination, and raises `WebDavMultiStatusError` on HTTP 207
+        descendant failures.
+        """
+        return await self._copy_or_move(
+            HttpMethod.MOVE,
+            url,
+            destination,
+            overwrite,
+            depth=Depth.INFINITY,
+            if_header=if_header,
         )
 
     async def lock(

@@ -43,7 +43,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.client.transport import RetryPolicy
-from icaldav.webdav.protocol import LockScope, LockType
+from icaldav.webdav.protocol import Depth, LockScope, LockType, Overwrite
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.lock import LockEntry
@@ -1318,6 +1318,73 @@ async def test_copy_and_move_send_expected_headers(
         "destination": dst,
         "overwrite": expected_overwrite,
         "if_match": '"e1"',
+    }
+
+
+@pytest.mark.parametrize(
+    ("method", "call", "expected_depth", "expected_overwrite"),
+    [
+        (
+            "COPY",
+            lambda c, s, d: c.copy_collection(
+                s,
+                d,
+                depth=Depth.ZERO,
+                overwrite=Overwrite.FALSE,
+                if_header="(<urn:uuid:1>)",
+            ),
+            "0",
+            "F",
+        ),
+        (
+            "MOVE",
+            lambda c, s, d: c.move_collection(
+                s,
+                d,
+                overwrite=Overwrite.TRUE,
+                if_header="(<urn:uuid:1>)",
+            ),
+            "infinity",
+            "T",
+        ),
+    ],
+)
+async def test_copy_and_move_collection_send_expected_headers(
+    method: str,
+    call: Callable[[CalDavClient, str, str], Awaitable[int]],
+    expected_depth: str,
+    expected_overwrite: str,
+) -> None:
+    """CalDavClient collection COPY/MOVE delegate Depth, Overwrite, Destination, and If headers."""
+    recorded: dict[str, str | None] = {}
+
+    async def handle(request: web.Request) -> web.Response:
+        recorded["method"] = request.method
+        recorded["destination"] = request.headers.get("Destination")
+        recorded["depth"] = request.headers.get("Depth")
+        recorded["overwrite"] = request.headers.get("Overwrite")
+        recorded["if"] = request.headers.get("If")
+        return web.Response(status=201)
+
+    app = web.Application()
+    app.router.add_route(method, "/src/", handle)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        src = str(server.make_url("/src/"))
+        dst = str(server.make_url("/dst/"))
+        status = await call(client, src, dst)
+
+    assert status == 201
+    assert recorded == {
+        "method": method,
+        "destination": dst,
+        "depth": expected_depth,
+        "overwrite": expected_overwrite,
+        "if": "(<urn:uuid:1>)",
     }
 
 

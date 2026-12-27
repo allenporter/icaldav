@@ -11,6 +11,7 @@ from icaldav.webdav.xml.codec import (
     parse_xml_tolerant,
 )
 from icaldav.webdav.xml.namespaces import (
+    DAV_ERROR,
     DAV_HREF,
     DAV_MULTISTATUS,
     DAV_PROP,
@@ -46,6 +47,7 @@ class RawMultiStatusResponse:
     propstats: tuple[RawPropstat, ...]
     status_texts: tuple[str | None, ...]
     xml_lang: str | None = None
+    errors: tuple[ET.Element, ...] = ()
 
     @property
     def href(self) -> str:
@@ -88,6 +90,7 @@ def _parse_raw_response(
     hrefs: list[str] = []
     propstats: list[RawPropstat] = []
     status_texts: list[str | None] = []
+    errors: list[ET.Element] = []
     for child in resp_elem:
         if child.tag == DAV_HREF:
             if len(child) == 0 and child.text and (href := child.text.strip()):
@@ -96,11 +99,14 @@ def _parse_raw_response(
             propstats.append(_parse_raw_propstat(child, resp_lang))
         elif child.tag == DAV_STATUS:
             status_texts.append(child.text if len(child) == 0 else None)
+        elif child.tag == DAV_ERROR:
+            errors.append(child)
     return RawMultiStatusResponse(
         hrefs=tuple(hrefs),
         propstats=tuple(propstats),
         status_texts=tuple(status_texts),
         xml_lang=resp_lang,
+        errors=tuple(errors),
     )
 
 

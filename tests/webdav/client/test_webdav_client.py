@@ -6,7 +6,7 @@ import asyncio
 import math
 import ssl
 import subprocess
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -25,6 +25,7 @@ from icaldav.client.exceptions import (
     CalDavAuthError,
     CalDavError,
     CalDavLockError,
+    CalDavMultiStatusError,
     CalDavNeedPrivilegesError,
     CalDavPreconditionError,
     CalDavPropfindDepthError,
@@ -41,6 +42,7 @@ from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavError,
     WebDavLockError,
+    WebDavMultiStatusError,
     WebDavNeedPrivilegesError,
     WebDavPreconditionError,
     WebDavPropfindDepthError,
@@ -51,10 +53,13 @@ from icaldav.webdav.client.exceptions import (
 )
 from icaldav.webdav.client.lock import LockResult, validate_lock_timeout
 from icaldav.webdav.client.transport import DEFAULT_HTTP_TIMEOUT, parse_retry_after
-from icaldav.webdav.protocol import LockScope, LockType
+from icaldav.webdav.protocol import Depth, LockScope, LockType, Overwrite
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import (
+    MultiStatusErrorEntry,
+    MultiStatusErrorItem,
     build_dav_error_xml,
+    build_error_multistatus_xml,
     build_need_privileges_xml,
 )
 from icaldav.webdav.xml.lock import (
@@ -100,6 +105,7 @@ def test_caldav_exception_aliases_match_webdav() -> None:
     assert CalDavError is WebDavError
     assert CalDavAuthError is WebDavAuthError
     assert CalDavLockError is WebDavLockError
+    assert CalDavMultiStatusError is WebDavMultiStatusError
     assert CalDavNeedPrivilegesError is WebDavNeedPrivilegesError
     assert CalDavPreconditionError is WebDavPreconditionError
     assert CalDavPropfindDepthError is WebDavPropfindDepthError
@@ -380,6 +386,182 @@ async def test_mkcol_and_namespace_methods_pass_preconditions() -> None:
     assert seen[2][0:2] == ("MOVE", "</c/> (<urn:uuid:3>)")
     assert seen[3][0:2] == ("DELETE", "(<urn:uuid:4>)")
     assert seen[4][0:2] == ("PROPPATCH", "(<urn:uuid:5>)")
+
+
+@pytest.mark.parametrize(
+    ("method", "invoke", "expected_depth", "expected_overwrite", "expected_status"),
+    [
+        (
+            "COPY",
+            lambda c, u: c.copy_collection(
+                u,
+                "/dst/",
+                depth=Depth.INFINITY,
+                overwrite=Overwrite.TRUE,
+                if_header="</dst/> (<urn:uuid:9>)",
+            ),
+            "infinity",
+            "T",
+            201,
+        ),
+        (
+            "COPY",
+            lambda c, u: c.copy_collection(
+                u,
+                "/dst/",
+                depth=Depth.ZERO,
+                overwrite=Overwrite.FALSE,
+                if_header="</dst/> (<urn:uuid:9>)",
+            ),
+            "0",
+            "F",
+            204,
+        ),
+        (
+            "MOVE",
+            lambda c, u: c.move_collection(
+                u,
+                "/dst/",
+                overwrite=Overwrite.FALSE,
+                if_header="</dst/> (<urn:uuid:9>)",
+            ),
+            "infinity",
+            "F",
+            204,
+        ),
+    ],
+)
+async def test_collection_copymove_sends_depth_overwrite_and_if_headers(
+    method: str,
+    invoke: Callable[[WebDavClient, str], Awaitable[int]],
+    expected_depth: str,
+    expected_overwrite: str,
+    expected_status: int,
+) -> None:
+    """copy_collection and move_collection send Destination, Depth, Overwrite, and If headers."""
+    seen: dict[str, str | None] = {}
+
+    async def handle(request: web.Request) -> web.Response:
+        seen["method"] = request.method
+        seen["destination"] = request.headers.get("Destination")
+        seen["depth"] = request.headers.get("Depth")
+        seen["overwrite"] = request.headers.get("Overwrite")
+        seen["if"] = request.headers.get("If")
+        return web.Response(status=expected_status)
+
+    async with _webdav_client(handle, method=method, path="/src/") as (
+        client,
+        url,
+        _,
+    ):
+        status = await invoke(client, url)
+
+    assert status == expected_status
+    assert seen == {
+        "method": method,
+        "destination": "/dst/",
+        "depth": expected_depth,
+        "overwrite": expected_overwrite,
+        "if": "</dst/> (<urn:uuid:9>)",
+    }
+
+
+async def test_copy_collection_rejects_depth_one() -> None:
+    """copy_collection rejects Depth.ONE before sending a request."""
+    async with WebDavClient() as client:
+        with pytest.raises(ValueError, match="Depth"):
+            await client.copy_collection(
+                "http://example.com/src/", "http://example.com/dst/", depth=Depth.ONE
+            )
+
+
+@pytest.mark.parametrize(
+    ("method", "invoke"),
+    [
+        ("COPY", lambda c, u: c.copy_collection(u, "/dst/")),
+        ("MOVE", lambda c, u: c.move_collection(u, "/dst/")),
+        ("COPY", lambda c, u: c.copy_resource(u, "/dst/")),
+        ("MOVE", lambda c, u: c.move_resource(u, "/dst/")),
+    ],
+)
+async def test_copymove_raises_multistatus_error_on_207(
+    method: str, invoke: Callable[[WebDavClient, str], Awaitable[int]]
+) -> None:
+    """COPY and MOVE raise WebDavMultiStatusError with parsed per-href errors on HTTP 207."""
+    body = build_error_multistatus_xml(
+        [
+            MultiStatusErrorEntry(
+                href="/dst/item.ics",
+                status_code=423,
+                lock_token_hrefs=("/dst/item.ics",),
+            )
+        ]
+    )
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async with _webdav_client(handle, method=method, path="/src/") as (
+        client,
+        url,
+        _,
+    ):
+        with pytest.raises(WebDavMultiStatusError) as exc_info:
+            await invoke(client, url)
+
+    err = exc_info.value
+    assert err.status == 207
+    assert err.url == url
+    assert len(err.errors) == 1
+    assert isinstance(err.errors[0], MultiStatusErrorItem)
+    assert err.errors[0].href == "/dst/item.ics"
+    assert err.errors[0].status == 423
+    assert err.errors[0].conditions[0].tag == PropertyTag(DAV, "lock-token-submitted")
+    assert err.errors[0].conditions[0].hrefs == ("/dst/item.ics",)
+    assert "/dst/item.ics (423)" in str(err)
+
+
+async def test_copy_collection_raises_on_malformed_207_body() -> None:
+    """copy_collection still raises WebDavMultiStatusError when the 207 body is non-XML."""
+
+    async def handle_207(_request: web.Request) -> web.Response:
+        return web.Response(status=207, body=b"not xml")
+
+    async with _webdav_client(handle_207, method="COPY", path="/src/") as (
+        client,
+        url,
+        _,
+    ):
+        with pytest.raises(WebDavMultiStatusError, match="no error details") as exc_207:
+            await client.copy_collection(url, "/dst/")
+    assert exc_207.value.errors == ()
+
+
+async def test_copy_collection_rejects_unexpected_200_status() -> None:
+    """copy_collection rejects non-RFC 4918 HTTP 200 responses."""
+
+    async def handle_200(_request: web.Request) -> web.Response:
+        return web.Response(status=200)
+
+    async with _webdav_client(handle_200, method="COPY", path="/src/") as (
+        client,
+        url,
+        _,
+    ):
+        with pytest.raises(aiohttp.ClientResponseError) as exc_200:
+            await client.copy_collection(url, "/dst/")
+    assert exc_200.value.status == 200
+
+
+def test_multistatus_error_truncates_large_summary() -> None:
+    """WebDavMultiStatusError caps its message summary while keeping every item on errors."""
+    items = [MultiStatusErrorItem(href=f"/d/{i}", status=423) for i in range(7)]
+    err = WebDavMultiStatusError("http://example.com/src/", 207, items)
+    assert len(err.errors) == 7
+    assert "/d/0 (423)" in str(err)
+    assert "/d/4 (423)" in str(err)
+    assert "/d/5 (423)" not in str(err)
+    assert "(+2 more)" in str(err)
 
 
 async def test_lock_refresh_unlock_loopback_against_server() -> None:
