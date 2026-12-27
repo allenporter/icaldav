@@ -1,0 +1,52 @@
+"""Clean-room RFC 4918 PROPFIND and Depth policy modes."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class PropnameRestrictedPropMode(StrEnum):
+    """RFC 4918 §9.1 (MAY): handling restricted properties in `DAV:propname`.
+
+    RFC 4918 §9.1 states that in `allprop` and `propname` requests, if a principal
+    does not have the right to know whether a property exists, it MAY be silently
+    excluded from the response.
+    - `OMIT_RESTRICTED`: Restricted properties MUST be omitted from all propstats.
+    - `MAY_RETURN_403`: Restricted properties MUST NOT appear in `200`, and may be
+      omitted or returned in a `403` propstat with an empty element.
+    """
+
+    OMIT_RESTRICTED = "OMIT_RESTRICTED"
+    MAY_RETURN_403 = "MAY_RETURN_403"
+
+
+class PropfindInfinityMode(StrEnum):
+    """RFC 4918 §9.1/§9.1.1 (SHOULD/MAY): `PROPFIND` `Depth: infinity` on collections.
+
+    RFC 4918 §9.1 states servers SHOULD support `Depth: infinity` (returning every
+    member URL to any depth) and MAY disable it due to performance/security concerns.
+    §9.1.1 states a server MAY reject `Depth: infinity` on collections with `403`,
+    in which case it SHOULD include `<DAV:propfind-finite-depth/>`. Silent clamping
+    to `Depth: 1` is not permitted.
+    - `REJECT_403_FINITE_DEPTH`: Must return `403` with `<DAV:propfind-finite-depth/>`.
+    - `ALLOW_INFINITY`: Must return `207` with all descendant member URLs.
+    - `MAY_REJECT_403`: Permits either full recursive `207` or `403` (optional precondition tag).
+    """
+
+    REJECT_403_FINITE_DEPTH = "REJECT_403_FINITE_DEPTH"
+    ALLOW_INFINITY = "ALLOW_INFINITY"
+    MAY_REJECT_403 = "MAY_REJECT_403"
+
+
+class PropfindOmittedDepthMode(StrEnum):
+    """RFC 4918 §9.1 (SHOULD): handling `PROPFIND` on collections without a `Depth` header.
+
+    RFC 4918 §9.1 states servers SHOULD treat a `PROPFIND` request without a `Depth`
+    header as if `Depth: infinity` were included (coupled with `PropfindInfinityMode`).
+    - `TREAT_AS_INFINITY`: Must match the server's `PropfindInfinityMode` outcome.
+    - `MAY_DEFAULT_FINITE`: Permits finite default depth (`0` or `1` in `207`), full
+      recursive `207`, or behavior matching `PropfindInfinityMode`.
+    """
+
+    TREAT_AS_INFINITY = "TREAT_AS_INFINITY"
+    MAY_DEFAULT_FINITE = "MAY_DEFAULT_FINITE"

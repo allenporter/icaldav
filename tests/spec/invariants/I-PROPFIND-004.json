@@ -1,0 +1,298 @@
+{
+  "id": "I-PROPFIND-004",
+  "title": "PROPFIND Depth: infinity, Omitted Depth, and Leaf Depth Ignore",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.1",
+      "line_start": 1950,
+      "line_end": 1957,
+      "quote": "A client MUST submit a Depth header with a value of \"0\", \"1\", or \"infinity\" with a PROPFIND request.  Servers MUST support \"0\" and \"1\" depth requests on WebDAV-compliant resources and SHOULD support \"infinity\" requests.  In practice, support for infinite-depth requests MAY be disabled, due to the performance and security concerns associated with this behavior.  Servers SHOULD treat a request without a Depth header as if a \"Depth: infinity\" header was included."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.1",
+      "line_start": 2007,
+      "line_end": 2009,
+      "quote": "Consequently, the 'multistatus' XML element for a collection resource MUST include a 'response' XML element for each member URL of the collection, to whatever depth was requested."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.1.1",
+      "line_start": 2043,
+      "line_end": 2046,
+      "quote": "403 Forbidden - A server MAY reject PROPFIND requests on collections with depth header of \"Infinity\", in which case it SHOULD use this error with the precondition code 'propfind-finite-depth' inside the error body."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.2",
+      "line_start": 3955,
+      "line_end": 3957,
+      "quote": "The Depth header only specifies the behavior of the method with regards to internal members.  If a resource does not have internal members, then the Depth header MUST be ignored."
+    }
+  ],
+  "statement": "PROPFIND with Depth: infinity on a collection (or unmapped collection URL, avoiding an existence oracle) MUST obey PropfindInfinityMode (rejecting with 403 <DAV:propfind-finite-depth/>, returning all recursive descendants, or allowing any 403/full 207 — never silently clamping to Depth: 1). Omitted Depth MUST obey PropfindOmittedDepthMode coupled with PropfindInfinityMode. PROPFIND on a leaf resource without internal members MUST ignore Depth and return 207 for the leaf only.",
+  "rationale": "Silently clamping PROPFIND Depth: infinity to Depth: 1 hides deeper descendants in violation of RFC 4918 §9.1, while rejecting Depth on leaf resources violates §10.2.",
+  "check": "propfind_depth_infinity_and_omitted",
+  "positive_examples": [
+    {
+      "name": "collection-infinity-rejected-403-with-precondition",
+      "policy_modes": {
+        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:propfind-finite-depth/></D:error>"
+      }
+    },
+    {
+      "name": "collection-infinity-allowed-returns-all-descendants",
+      "policy_modes": {
+        "propfind_infinity_mode": "ALLOW_INFINITY"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      }
+    },
+    {
+      "name": "collection-infinity-may-reject-plain-403",
+      "policy_modes": {
+        "propfind_infinity_mode": "MAY_REJECT_403"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      }
+    },
+    {
+      "name": "collection-infinity-may-reject-allows-full-207",
+      "policy_modes": {
+        "propfind_infinity_mode": "MAY_REJECT_403"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      }
+    },
+    {
+      "name": "collection-omitted-defaults-finite-depth-1",
+      "policy_modes": {
+        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH",
+        "propfind_omitted_depth_mode": "MAY_DEFAULT_FINITE"
+      },
+      "operation": {
+        "kind": "collection_omitted",
+        "depth0_hrefs": ["/ord/"],
+        "depth1_hrefs": ["/ord/", "/ord/cal/"],
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/ord/", "/ord/cal/"]
+      }
+    },
+    {
+      "name": "collection-omitted-treated-as-rejected-infinity",
+      "policy_modes": {
+        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH",
+        "propfind_omitted_depth_mode": "TREAT_AS_INFINITY"
+      },
+      "operation": {
+        "kind": "collection_omitted",
+        "depth0_hrefs": ["/ord/"],
+        "depth1_hrefs": ["/ord/", "/ord/cal/"],
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:propfind-finite-depth/></D:error>"
+      }
+    },
+    {
+      "name": "leaf-ignores-propfind-depth",
+      "operation": {
+        "kind": "leaf_ignores_depth",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/cal/ev.ics"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "collection-infinity-clamps-to-207-under-reject-mode",
+      "policy_modes": {
+        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/ord/", "/ord/cal/"]
+      }
+    },
+    {
+      "name": "collection-infinity-403-missing-precondition-tag",
+      "policy_modes": {
+        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "collection-infinity-allow-mode-returns-403",
+      "policy_modes": {
+        "propfind_infinity_mode": "ALLOW_INFINITY"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:propfind-finite-depth/></D:error>"
+      }
+    },
+    {
+      "name": "collection-infinity-allow-mode-clamps-depth-1",
+      "policy_modes": {
+        "propfind_infinity_mode": "ALLOW_INFINITY"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/ord/", "/ord/cal/"]
+      }
+    },
+    {
+      "name": "collection-infinity-may-reject-clamps-depth-1",
+      "policy_modes": {
+        "propfind_infinity_mode": "MAY_REJECT_403"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/ord/", "/ord/cal/"]
+      }
+    },
+    {
+      "name": "collection-infinity-may-reject-returns-400",
+      "policy_modes": {
+        "propfind_infinity_mode": "MAY_REJECT_403"
+      },
+      "operation": {
+        "kind": "collection_infinity",
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 400,
+        "body": ""
+      }
+    },
+    {
+      "name": "collection-omitted-finite-rejected-under-treat-as-infinity",
+      "policy_modes": {
+        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH",
+        "propfind_omitted_depth_mode": "TREAT_AS_INFINITY"
+      },
+      "operation": {
+        "kind": "collection_omitted",
+        "depth0_hrefs": ["/ord/"],
+        "depth1_hrefs": ["/ord/", "/ord/cal/"],
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/ord/", "/ord/cal/"]
+      }
+    },
+    {
+      "name": "collection-omitted-wrong-status-under-may-default-finite",
+      "policy_modes": {
+        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH",
+        "propfind_omitted_depth_mode": "MAY_DEFAULT_FINITE"
+      },
+      "operation": {
+        "kind": "collection_omitted",
+        "depth0_hrefs": ["/ord/"],
+        "depth1_hrefs": ["/ord/", "/ord/cal/"],
+        "expected_all_hrefs": ["/ord/", "/ord/cal/", "/ord/cal/ev.ics"]
+      },
+      "response": {
+        "status": 400,
+        "body": ""
+      }
+    },
+    {
+      "name": "collection-omitted-missing-baseline-hrefs-keys",
+      "policy_modes": {
+        "propfind_infinity_mode": "REJECT_403_FINITE_DEPTH",
+        "propfind_omitted_depth_mode": "MAY_DEFAULT_FINITE"
+      },
+      "operation": {
+        "kind": "collection_omitted"
+      },
+      "response": {
+        "status": 207,
+        "hrefs": []
+      }
+    },
+    {
+      "name": "leaf-rejects-depth-with-400",
+      "operation": {
+        "kind": "leaf_ignores_depth",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 400,
+        "hrefs": []
+      }
+    },
+    {
+      "name": "leaf-returns-extra-href",
+      "operation": {
+        "kind": "leaf_ignores_depth",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/cal/ev.ics", "/cal/other.ics"]
+      }
+    }
+  ]
+}

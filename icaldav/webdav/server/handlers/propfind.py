@@ -88,16 +88,10 @@ class PropfindHandler:
                 return web.Response(status=400, text=str(err))
         if default_depth is None:
             # RFC 4918 §10.2: ignore Depth on resources without internal members.
+            depth_str: Depth | None = None
             depth = 0
         else:
             depth_str = parse_depth_header(request, default=default_depth)
-            if (
-                depth_str == Depth.INFINITY
-                and not self.ctx.policy.allow_propfind_infinity
-            ):
-                raise DavHttpError.from_dav_error(
-                    DAV, DavError.PROPFIND_FINITE_DEPTH, status=403
-                )
             depth = 0 if depth_str == Depth.ZERO else 1
         required_privs = required_privileges_for_propfind(
             propfind_req, self.ctx.property_specs
@@ -116,6 +110,14 @@ class PropfindHandler:
             await check_privileges(
                 request, self.ctx, [(href, priv) for priv in required_privs]
             )
+            # Enforce Depth: infinity rejection after ACL checks to avoid a policy oracle.
+            if (
+                depth_str == Depth.INFINITY
+                and not self.ctx.policy.allow_propfind_infinity
+            ):
+                raise DavHttpError.from_dav_error(
+                    DAV, DavError.PROPFIND_FINITE_DEPTH, status=403
+                )
             await evaluate_if_header(
                 request,
                 self.ctx,
