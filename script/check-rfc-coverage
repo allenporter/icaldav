@@ -108,6 +108,7 @@ class _AuditContext:
     invariants: dict[str, _InvariantInfo]
     scan: _ComplianceScan
     linked_invariants: set[str]
+    prod_req_checks: dict[str, set[str]]
     seen_req_ids: dict[str, str]
     unbacked: list[_UnbackedReq]
     no_diff_pbt: list[_UnbackedReq]
@@ -675,12 +676,14 @@ def _check_single_invariant(
             f"Error in {yaml_name} {req_id}: invariant '{inv_id}' cites RFC {cited}, "
             f"not RFC {rfc_num} (add rationale in cross_rfc_invariants if intentional)"
         )
-    if maturity == "production_grade" and info.check in ctx.scan.xfail_checks:
-        locs = ", ".join(ctx.scan.xfail_checks[info.check])
-        ctx.errors.append(
-            f"Error in {yaml_name} {req_id}: production_grade requirement links "
-            f"'{inv_id}' ({info.check}) whose live compliance test carries xfail: {locs}"
-        )
+    if maturity == "production_grade":
+        ctx.prod_req_checks.setdefault(info.check, set()).add(req_id)
+        if info.check in ctx.scan.xfail_checks:
+            locs = ", ".join(ctx.scan.xfail_checks[info.check])
+            ctx.errors.append(
+                f"Error in {yaml_name} {req_id}: production_grade requirement links "
+                f"'{inv_id}' ({info.check}) whose live compliance test carries xfail: {locs}"
+            )
     return True
 
 
@@ -1307,7 +1310,116 @@ def _print_no_diff_pbt_details(no_diff_pbt: list[_UnbackedReq]) -> None:
         )
 
 
+def _load_predicate_ratchets(repo_root: Path) -> dict[str, tuple[int, int]]:
+    """Read `_UNCOVERED_RATCHET` and `_MASKED_RATCHET` from `script/check-predicate-quality` via AST."""
+    script_path = repo_root / "script" / "check-predicate-quality"
+    if not script_path.exists():
+        return {}
+    tree = ast.parse(script_path.read_text(encoding="utf-8"), filename=str(script_path))
+    uncovered: dict[str, int] = {}
+    masked: dict[str, int] = {}
+    targets = {"_UNCOVERED_RATCHET": uncovered, "_MASKED_RATCHET": masked}
+    for stmt in tree.body:
+        for name, value in _target_names(stmt):
+            dest = targets.get(name)
+            if dest is None:
+                continue
+            parsed = ast.literal_eval(value)
+            if not isinstance(parsed, dict):
+                raise ValueError(f"{name} in {script_path} must be a dict literal")
+            dest.update(parsed)
+    return {
+        module: (uncovered.get(module, 0), masked.get(module, 0))
+        for module in set(uncovered) | set(masked)
+    }
+
+
+def _extract_predicate_module_info(path: Path) -> tuple[list[str], set[str]]:
+    """Return exported `*_PREDICATES` keys and 1-hop sibling imports in `path`."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    keys: list[str] = []
+    siblings: set[str] = set()
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.ImportFrom)
+            and stmt.level == 1
+            and stmt.module is not None
+            and stmt.module != "common"
+            and not stmt.module.startswith("_")
+        ):
+            siblings.add(f"{stmt.module}.py")
+        for name, value in _target_names(stmt):
+            if (
+                not name.startswith("_")
+                and name.endswith("_PREDICATES")
+                and isinstance(value, ast.Dict)
+            ):
+                keys.extend(
+                    k.value
+                    for k in value.keys
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                )
+    return keys, siblings
+
+
+def _load_predicate_owners(predicates_dir: Path) -> dict[str, set[str]]:
+    """Map `*_PREDICATES` check names to owning and 1-hop imported predicate modules."""
+    if not predicates_dir.is_dir():
+        return {}
+    module_files = {
+        p.name
+        for p in predicates_dir.glob("*.py")
+        if p.name not in ("__init__.py", "common.py") and not p.name.startswith("_")
+    }
+    owners: dict[str, set[str]] = {}
+    for name in sorted(module_files):
+        keys, siblings = _extract_predicate_module_info(predicates_dir / name)
+        deps = {name, *(siblings & module_files)}
+        for check_name in keys:
+            owners.setdefault(check_name, set()).update(deps)
+    return owners
+
+
+def _collect_prod_quality_warnings(
+    ctx: _AuditContext, repo_root: Path
+) -> list[tuple[str, int, int, list[str]]]:
+    """Return `(module, uncovered, masked, req_ids)` for `production_grade` REQs on non-clean modules."""
+    ratchets = _load_predicate_ratchets(repo_root)
+    if not ratchets:
+        return []
+    owners = _load_predicate_owners(repo_root / "tests" / "spec" / "predicates")
+    by_module: dict[str, set[str]] = {}
+    for check_name, req_ids in ctx.prod_req_checks.items():
+        for module in owners.get(check_name, ()):
+            uncov, masked = ratchets.get(module, (0, 0))
+            if uncov > 0 or masked > 0:
+                by_module.setdefault(module, set()).update(req_ids)
+    return [
+        (module, *ratchets[module], sorted(req_ids))
+        for module, req_ids in sorted(by_module.items())
+    ]
+
+
+def _print_prod_quality_warnings(
+    warnings: list[tuple[str, int, int, list[str]]],
+) -> None:
+    if not warnings:
+        return
+    print(
+        f"\nWARNING: {len(warnings)} predicate module(s) with uncovered/masked checks "
+        "back production_grade requirement(s):"
+    )
+    for module, uncov, masked, req_ids in warnings:
+        print(f"  {module} (uncovered={uncov}, masked={masked}): {', '.join(req_ids)}")
+
+
 def _check_invariant_coverage(ctx: _AuditContext) -> None:
+    for item in ctx.unbacked:
+        if item.status == "implemented":
+            ctx.errors.append(
+                f"Error: {item.req_id} (RFC {item.rfc}, {item.status}/{item.maturity}) "
+                "has no linked spec invariant (100% Spec % required)"
+            )
     unlinked = sorted(set(ctx.invariants) - ctx.linked_invariants)
     if unlinked:
         ctx.errors.append(
@@ -1361,6 +1473,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         invariants=invariants,
         scan=scan,
         linked_invariants=set(),
+        prod_req_checks={},
         seen_req_ids={},
         unbacked=[],
         no_diff_pbt=[],
@@ -1395,6 +1508,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
     if args.details:
         _print_unbacked_details(ctx.unbacked)
         _print_no_diff_pbt_details(ctx.no_diff_pbt)
+    _print_prod_quality_warnings(_collect_prod_quality_warnings(ctx, resolved_root))
     _check_invariant_coverage(ctx)
 
     if ctx.errors:

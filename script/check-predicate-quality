@@ -46,6 +46,7 @@ SPEC_DIR = REPO_ROOT / "tests" / "spec"
 
 # Per-module upper bound on uncovered violation sites; new modules default to 0.
 # Tighten entries downward whenever uncovered sites are burned down.
+# Also parsed via AST by `script/check-rfc-coverage` to warn on production_grade REQs.
 _UNCOVERED_RATCHET: dict[str, int] = {
     "acl.py": 14,
     "acl_methods.py": 8,
@@ -67,6 +68,21 @@ _UNCOVERED_RATCHET: dict[str, int] = {
     "query.py": 53,
     "sync.py": 0,
     "uri.py": 2,
+}
+
+# Per-module upper bound on masked violation sites; new modules default to 0.
+# Tighten entries downward whenever masked sites are burned down.
+# Also parsed via AST by `script/check-rfc-coverage` to warn on production_grade REQs.
+_MASKED_RATCHET: dict[str, int] = {
+    "acl.py": 1,
+    "acl_methods.py": 1,
+    "acl_principals.py": 1,
+    "acl_search.py": 1,
+    "freebusy.py": 2,
+    "precond.py": 2,
+    "propfind.py": 1,
+    "proppatch.py": 2,
+    "query.py": 14,
 }
 
 # Per-file upper bound on literal dict keys passed to `evaluate_raw` that the
@@ -548,22 +564,28 @@ def _print_table(results: list[ModuleAuditResult], details: bool) -> tuple[int, 
     return total_uncovered, overall_rate
 
 
-def _check_uncovered_ratchet(results: list[ModuleAuditResult]) -> bool:
-    """Enforce per-module uncovered violation caps; return True if any failed."""
+def _check_site_ratchet(
+    results: list[ModuleAuditResult],
+    ratchet: dict[str, int],
+    attr: str,
+    label: str,
+    ratchet_name: str,
+) -> bool:
+    """Enforce per-module violation-site caps; return True if any failed."""
     failed = False
     for res in results:
-        cap = _UNCOVERED_RATCHET.get(res.module, 0)
-        actual = len(res.uncovered_sites)
+        cap = ratchet.get(res.module, 0)
+        actual = len(getattr(res, attr))
         if actual > cap:
             print(
-                f"FAIL (ratchet): {res.module} has {actual} uncovered sites (cap: {cap})",
+                f"FAIL (ratchet): {res.module} has {actual} {label} sites (cap: {cap})",
                 file=sys.stderr,
             )
             failed = True
         elif actual < cap:
             print(
-                f"TIP: {res.module} uncovered dropped from {cap} to {actual} — "
-                "tighten _UNCOVERED_RATCHET in script/check-predicate-quality"
+                f"TIP: {res.module} {label} dropped from {cap} to {actual} — "
+                f"tighten {ratchet_name} in script/check-predicate-quality"
             )
     return failed
 
@@ -596,8 +618,18 @@ def _check_ratchets(
     unused_live: list[UnusedLiveKey],
     check_live_keys: bool,
 ) -> bool:
-    """Evaluate uncovered-site and unused-key ratchets; return True if any failed."""
-    failed = _check_uncovered_ratchet(results)
+    """Evaluate uncovered/masked-site and unused-key ratchets; return True if any failed."""
+    failed = _check_site_ratchet(
+        results,
+        _UNCOVERED_RATCHET,
+        "uncovered_sites",
+        "uncovered",
+        "_UNCOVERED_RATCHET",
+    )
+    if _check_site_ratchet(
+        results, _MASKED_RATCHET, "masked_sites", "masked", "_MASKED_RATCHET"
+    ):
+        failed = True
     if check_live_keys and _check_unused_key_ratchet(unused_live):
         failed = True
     return failed
@@ -631,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--ratchet",
         action="store_true",
-        help="Enforce per-module uncovered caps (0 for new modules) and live unused-key caps.",
+        help="Enforce per-module uncovered/masked caps (0 for new modules) and live unused-key caps.",
     )
     args = parser.parse_args(argv)
 
