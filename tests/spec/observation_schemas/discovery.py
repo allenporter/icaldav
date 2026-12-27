@@ -137,6 +137,17 @@ class _Discovery006Resp(TypedDict, total=False):
     succeeded: bool
 
 
+@with_config(STRICT_CONFIG)
+class _Discovery007Op(TypedDict, total=False):
+    kind: Literal["options_calendar_access"]
+
+
+@with_config(STRICT_CONFIG)
+class _Discovery007Resp(TypedDict, total=False):
+    dav_tokens: list[str]
+    status: int
+
+
 SCHEMAS: dict[str, CheckObservationSchema] = {
     "well_known_caldav_redirect": schema(
         operation=_Discovery001Op, response=_Discovery001Resp
@@ -159,5 +170,8 @@ SCHEMAS: dict[str, CheckObservationSchema] = {
     ),
     "client_discovery_redirect_semantics": schema(
         operation=_Discovery006Op, response=_Discovery006Resp
+    ),
+    "options_calendar_access_advertisement": schema(
+        operation=_Discovery007Op, response=_Discovery007Resp
     ),
 }

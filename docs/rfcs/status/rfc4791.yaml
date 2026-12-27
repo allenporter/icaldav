@@ -60,9 +60,11 @@ sections:
     requirements:
       - id: "REQ-4791-5.1-1"
         summary: "Must advertise 'calendar-access' feature tag in OPTIONS DAV response header."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "CalDavRouter responds with 'DAV: 1, 2, calendar-access, access-control' in OPTIONS; RFC 4791 §5.1 requires 'calendar-access' to be advertised only once all MUST-level RFC 4791 requirements are satisfied, awaiting REQ-4791-6.1-1 (RFC 3744 / #437)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-DISCOVERY-007"]
+        diff_pbt_not_applicable: "Static OPTIONS DAV header advertisement; deterministic compliance matrix suffices."
+        details: "CalDavRouter enforces AclStore upfront and responds with 'DAV: 1, 2, access-control, calendar-access' across root, '*' (raw aiohttp and ASGI), calendar collections, calendar object resources, ordinary collections, dedicated CALDAV:calendar-home-set collections, principals, unmapped URLs, and base_path mounts (note: /.well-known/caldav returns its RFC 6764 301 redirect to <base_path>/ where calendar-access applies). Verified by I-DISCOVERY-007 compliance tests; pre-existing cross-RFC/§7/§9 caveats remain tracked in rfc4918.yaml and their defining sections."
 
   - id: "5.2.1"
     title: "CALDAV:calendar-description Property"
@@ -169,9 +171,13 @@ sections:
     requirements:
       - id: "REQ-4791-6.1-1"
         summary: "Must support and adhere to WebDAV ACL (RFC 3744) requirements and the calendaring privilege."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "CALDAV:read-free-busy is implemented (§6.1.1); remaining MUST-level WebDAV ACL requirements remain tracked in docs/rfcs/status/rfc3744.yaml (#437)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-004", "I-ACL-019", "I-ACL-021", "I-ACL-025"]
+        cross_rfc_invariants:
+          I-ACL-004: "RFC 4791 §6.1 mandates full WebDAV ACL (RFC 3744) adherence, so ACE evaluation, method privilege enforcement, <DAV:need-privileges>, and COPY/MOVE ACL rules defined in RFC 3744 apply directly to CalDAV resources."
+          I-ACL-021: "RFC 4791 §6.1 mandates RFC 3744 adherence, including §3.1/Appendix B DAV:read enforcement on OPTIONS for CalDAV resources."
+        details: "RFC 3744 is 20/20 production_grade, CalDavRouter requires AclStore upfront (eliminating split-brain ACL bypass), CALDAV:read-free-busy is accepted on calendar collections, ordinary collections, and calendar object resources without implying DAV:read on GET/HEAD/OPTIONS/PROPFIND/calendar-query/calendar-multiget/sync-collection, and MKCALENDAR and CalDAV REPORTs enforce DAV:bind/DAV:read (including delegated bind on dedicated CALDAV:calendar-home-set collections). Verified by I-ACL-004, I-ACL-019, I-ACL-021, and I-ACL-025."
 
   - id: "6.1.1"
     title: "CALDAV:read-free-busy Privilege"
@@ -180,8 +186,8 @@ sections:
         summary: "Must support CALDAV:read-free-busy privilege aggregated under DAV:read and enforced on free-busy-query."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-ACL-001", "I-ACL-019"]
-        details: "CALDAV:read-free-busy is included in DEFAULT_SUPPORTED_PRIVILEGES under DAV:read and evaluated on free-busy-query without implying DAV:read."
+        invariants: ["I-ACL-001", "I-ACL-019", "I-ACL-025"]
+        details: "CALDAV:read-free-busy is included in DEFAULT_SUPPORTED_PRIVILEGES under DAV:read, accepted on calendar collections, ordinary collections, and calendar object resources, and evaluated on free-busy-query without implying DAV:read on GET/HEAD/OPTIONS/PROPFIND/REPORTs."
 
   - id: "6.2.1"
     title: "CALDAV:calendar-home-set Property"

@@ -243,10 +243,73 @@ def _check_acl_xml_ignore_extensions(
     )
 
 
+def _check_read_free_busy_non_implication(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    if op.get("method") == "HEAD":
+        violations: list[str] = []
+        status = resp.get("status")
+        expected = (
+            401
+            if policy.unauthenticated_denied_mode
+            == UnauthenticatedDeniedMode.CHALLENGE_401
+            and op.get("authenticated") is False
+            else 403
+        )
+        allowed_404 = (
+            policy.acl_denied_existence_mode == AclDeniedExistenceMode.MAY_RETURN_404
+        )
+        if status != expected and not (allowed_404 and status == 404):
+            violations.append(
+                f"RFC 4791 §6.1.1: expected denied HEAD status {expected}"
+                f"{' or 404' if allowed_404 else ''}, got {status!r}"
+            )
+        if resp.get("body"):
+            violations.append(
+                "RFC 9110 §9.3.2: HEAD response MUST NOT contain a message body"
+            )
+        return violations
+    return _check_acl_method_access({**op, "expected_allowed": False}, resp, policy)
+
+
+def _check_read_free_busy_supported_target(resp: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") not in (200, 204):
+        violations.append(
+            f"RFC 4791 §6.1.1: ACL granting CALDAV:read-free-busy returned {resp.get('status')!r}"
+        )
+    if resp.get("grant_persisted") is not True:
+        violations.append(
+            "RFC 4791 §6.1.1: CALDAV:read-free-busy grant was not persisted on target"
+        )
+    return violations
+
+
+def _check_caldav_acl_method_adherence(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-025: RFC 4791 §6.1/§6.1.1 read-free-busy targets and DAV:read non-implication."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    return dispatch_acl_kind(
+        "I-ACL-025",
+        {
+            "read_free_busy_non_implication": lambda: (
+                _check_read_free_busy_non_implication(op, resp, policy)
+            ),
+            "read_free_busy_supported_target": lambda: (
+                _check_read_free_busy_supported_target(resp)
+            ),
+        },
+        op.get("kind"),
+    )
+
+
 ACL_CORE_PREDICATES: dict[str, InvariantPredicate] = {
     "acl_principal_core_properties": _check_acl_principal_core_properties,
     "acl_options_read_enforcement": _check_acl_options_read_enforcement,
     "acl_null_resource_exclusion": _check_acl_null_resource_exclusion,
     "acl_protected_ace_conflict": _check_acl_protected_ace_conflict,
     "acl_xml_ignore_extensions": _check_acl_xml_ignore_extensions,
+    "caldav_acl_method_adherence": _check_caldav_acl_method_adherence,
 }

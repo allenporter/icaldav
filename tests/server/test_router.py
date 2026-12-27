@@ -1268,3 +1268,83 @@ async def test_caldav_router_mkcalendar_rolls_back_without_firing_observer() -> 
         assert resp.status == 500
 
     assert events == []
+
+
+def test_router_rejects_store_without_acl_store() -> None:
+    """CalDavRouter rejects WebDavStore implementations missing AclStore methods."""
+    backing = MemoryStore()
+
+    class _NoAclStoreProxy:
+        def __getattr__(self, name: str) -> Any:
+            if name in ("get_acls_batch", "delete_acl"):
+                raise AttributeError(name)
+            return getattr(backing, name)
+
+    bad_store: Any = _NoAclStoreProxy()
+    with pytest.raises(TypeError, match="AclStore"):
+        CalDavRouter(bad_store, default_user="alice")
+
+
+async def _raw_options_star(
+    auth_line: bytes,
+) -> tuple[str, set[str], str]:
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+    )
+    app = CalDavRouter(
+        MemoryStore(),
+        principal_store=InMemoryPrincipalStore([alice]),
+        auth=HttpAuthConfig(
+            bearer_verifier=dict_bearer_verifier({"tok-alice": "alice"}),
+            allow_anonymous=True,
+        ),
+        owner_href=alice.principal_path,
+    ).create_app()
+    async with TestServer(app) as server:
+        reader, writer = await asyncio.open_connection(server.host, server.port)
+        try:
+            writer.write(
+                b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\n"
+                + auth_line
+                + b"Connection: close\r\n\r\n"
+            )
+            await writer.drain()
+            raw = (await reader.read()).decode("utf-8", errors="replace")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+    head, body = raw.split("\r\n\r\n", 1)
+    lines = head.split("\r\n")
+    dav_tokens = {
+        tok.strip()
+        for line in lines[1:]
+        if line.lower().startswith("dav:")
+        for tok in line.split(":", 1)[1].split(",")
+        if tok.strip()
+    }
+    return lines[0], dav_tokens, body
+
+
+async def test_router_raw_options_star_authorized_advertises_capabilities() -> None:
+    """Authorized raw HTTP OPTIONS * returns 200 with full DAV compliance tokens."""
+    status_line, dav_tokens, _ = await _raw_options_star(
+        b"Authorization: Bearer tok-alice\r\n"
+    )
+    assert status_line.startswith("HTTP/1.1 200 OK")
+    assert {"1", "2", "access-control", "calendar-access"}.issubset(dav_tokens)
+
+
+async def test_router_raw_options_star_unauthorized_enforces_dav_read() -> None:
+    """Unauthorized raw HTTP OPTIONS * returns 403 <DAV:need-privileges> for '/'."""
+    status_line, dav_tokens, body = await _raw_options_star(b"")
+    assert status_line.startswith("HTTP/1.1 403 Forbidden")
+    assert dav_tokens == set()
+    root = ET.fromstring(body)
+    assert root.tag == qname(DAV, "error")
+    assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
+    href = root.find(f".//{qname(DAV, 'href')}")
+    assert href is not None and href.text == "/"
+    assert root.find(f".//{qname(DAV, 'read')}") is not None

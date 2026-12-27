@@ -1,12 +1,13 @@
-"""Live wire compliance suite for `I-DISCOVERY-001`..`I-DISCOVERY-006` (RFC 6764, 5397, 4791)."""
+"""Live wire compliance suite for `I-DISCOVERY-001`..`I-DISCOVERY-007` (RFC 6764, 5397, 4791)."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import ssl
 import subprocess
 import xml.etree.ElementTree as ET
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,12 +19,13 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.client.auth import BasicAuth, BearerAuth
 from icaldav.client.client import CalDavClient, CalendarInfo
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.server.asgi import AsgiMessage
 from icaldav.server.auth import (
     HttpAuthConfig,
     dict_basic_verifier,
     dict_bearer_verifier,
 )
-from icaldav.server.router import create_app
+from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
@@ -1622,3 +1624,278 @@ async def test_i_discovery_006_no_fallback_after_redirect_and_live_server_intero
     finally:
         await principal_store.close()
         await store.close()
+
+
+def _split_dav_tokens(headers: Sequence[str]) -> list[str]:
+    return [tok.strip() for hdr in headers for tok in hdr.split(",") if tok.strip()]
+
+
+@pytest.mark.spec_invariant("I-DISCOVERY-007")
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/",
+        "/cal/",
+        "/cal",
+        "/cal/a.ics",
+        "/ord/",
+        "/calendars/alice/",
+        "/principals/",
+        "/principals/alice/",
+        "/principals/alice",
+        "/missing/",
+        "/missing",
+        "/cal/missing.ics",
+    ],
+)
+async def test_i_discovery_007_options_advertises_calendar_access(
+    multi_user_bridge: CalDavWireBridge,
+    target: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-DISCOVERY-007: OPTIONS advertises calendar-access and access-control across resource kinds."""
+    alice = user_headers("alice")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/cal/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/cal/a.ics",
+            headers={**alice, **ICS_HEADERS},
+            body=_SAMPLE_EVENT_ICS,
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request("MKCOL", "/ord/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request("MKCOL", "/calendars/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request("MKCOL", "/calendars/alice/", headers=alice)
+    ).status == 201
+
+    resp = await multi_user_bridge.request("OPTIONS", target, headers=alice)
+    assert (
+        evaluate_raw(
+            "options_calendar_access_advertisement",
+            policy=spec_policy,
+            operation={"kind": "options_calendar_access"},
+            response={
+                "status": resp.status,
+                "dav_tokens": _split_dav_tokens(resp.headers_all("DAV")),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-DISCOVERY-007")
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/dav",
+        "/dav/",
+        "/dav/cal/",
+        "/dav/cal/a.ics",
+        "/dav/ord/",
+        "/dav/calendars/alice/",
+        "/dav/principals/alice/",
+        "/dav/missing/",
+    ],
+)
+async def test_i_discovery_007_options_calendar_access_subapp_base_path(
+    backend: StoreBackend,
+    target: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-DISCOVERY-007: OPTIONS advertises calendar-access under a base_path='/dav' subapp mount."""
+    store: CalendarStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    principal_store = InMemoryPrincipalStore(principals=[alice])
+    subapp = CalDavRouter(
+        store,
+        principal_store=principal_store,
+        default_user="alice",
+        owner_href=alice.principal_path,
+        base_path="/dav",
+    ).create_app()
+    parent = web.Application()
+    parent.add_subapp("/dav", subapp)
+    try:
+        async with CalDavWireBridge(app=parent) as sub_bridge:
+            assert (await sub_bridge.request("MKCALENDAR", "/dav/cal/")).status == 201
+            assert (
+                await sub_bridge.request(
+                    "PUT",
+                    "/dav/cal/a.ics",
+                    headers=ICS_HEADERS,
+                    body=_SAMPLE_EVENT_ICS,
+                )
+            ).status == 201
+            assert (await sub_bridge.request("MKCOL", "/dav/ord/")).status == 201
+            assert (await sub_bridge.request("MKCOL", "/dav/calendars/")).status == 201
+            assert (
+                await sub_bridge.request("MKCOL", "/dav/calendars/alice/")
+            ).status == 201
+            resp = await sub_bridge.request("OPTIONS", target)
+            assert (
+                evaluate_raw(
+                    "options_calendar_access_advertisement",
+                    policy=spec_policy,
+                    operation={"kind": "options_calendar_access"},
+                    response={
+                        "status": resp.status,
+                        "dav_tokens": _split_dav_tokens(resp.headers_all("DAV")),
+                    },
+                )
+                == []
+            )
+    finally:
+        await principal_store.close()
+        await store.close()
+
+
+def _alice_router(*, auth: HttpAuthConfig | None = None) -> CalDavRouter:
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    return CalDavRouter(
+        MemoryStore(),
+        principal_store=InMemoryPrincipalStore(principals=[alice]),
+        auth=auth,
+        default_user=None if auth is not None else "alice",
+        owner_href=alice.principal_path,
+    )
+
+
+@pytest.mark.spec_invariant("I-DISCOVERY-007")
+async def test_i_discovery_007_options_star_raw_http(
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-DISCOVERY-007: raw TCP OPTIONS * HTTP/1.1 advertises calendar-access and access-control."""
+    app = _alice_router().create_app()
+    async with TestServer(app) as server:
+        reader, writer = await asyncio.open_connection(server.host, server.port)
+        try:
+            writer.write(
+                b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            await writer.drain()
+            raw = (await reader.read()).decode("utf-8", errors="replace")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+    head, *_ = raw.split("\r\n\r\n", 1)
+    lines = head.split("\r\n")
+    status = int(lines[0].split(" ", 2)[1])
+    dav_headers = [
+        line.split(":", 1)[1].strip()
+        for line in lines[1:]
+        if line.lower().startswith("dav:")
+    ]
+    assert (
+        evaluate_raw(
+            "options_calendar_access_advertisement",
+            policy=spec_policy,
+            operation={"kind": "options_calendar_access"},
+            response={
+                "status": status,
+                "dav_tokens": _split_dav_tokens(dav_headers),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-DISCOVERY-007")
+async def test_i_discovery_007_options_star_invalid_auth_returns_401() -> None:
+    """I-DISCOVERY-007: raw TCP OPTIONS * with invalid Authorization returns 401 before dispatch."""
+    auth = HttpAuthConfig(
+        bearer_verifier=dict_bearer_verifier({"tok-alice": "alice"}),
+        allow_anonymous=True,
+    )
+    app = _alice_router(auth=auth).create_app()
+    async with TestServer(app) as server:
+        reader, writer = await asyncio.open_connection(server.host, server.port)
+        try:
+            writer.write(
+                b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\n"
+                b"Authorization: Bearer wrong\r\nConnection: close\r\n\r\n"
+            )
+            await writer.drain()
+            raw = (await reader.read()).decode("utf-8", errors="replace")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+    assert raw.startswith("HTTP/1.1 401 Unauthorized")
+
+
+@pytest.mark.spec_invariant("I-DISCOVERY-007")
+async def test_i_discovery_007_options_star_asgi(
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-DISCOVERY-007: ASGI OPTIONS * advertises calendar-access and access-control."""
+    asgi_app = _alice_router().create_asgi_app()
+    status = 0
+    headers: list[tuple[bytes, bytes]] = []
+
+    async def receive() -> AsgiMessage:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(msg: AsgiMessage) -> None:
+        nonlocal status, headers
+        if msg["type"] == "http.response.start":
+            status = int(str(msg["status"]))
+            raw_headers = msg.get("headers")
+            assert isinstance(raw_headers, list)
+            headers = raw_headers
+
+    try:
+        await asgi_app(
+            {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "OPTIONS",
+                "scheme": "http",
+                "path": "*",
+                "raw_path": b"*",
+                "query_string": b"",
+                "root_path": "",
+                "headers": [(b"host", b"localhost")],
+            },
+            receive,
+            send,
+        )
+    finally:
+        await asgi_app.cleanup()
+    dav_headers = [
+        val.decode("latin-1") for name, val in headers if name.lower() == b"dav"
+    ]
+    assert (
+        evaluate_raw(
+            "options_calendar_access_advertisement",
+            policy=spec_policy,
+            operation={"kind": "options_calendar_access"},
+            response={
+                "status": status,
+                "dav_tokens": _split_dav_tokens(dav_headers),
+            },
+        )
+        == []
+    )

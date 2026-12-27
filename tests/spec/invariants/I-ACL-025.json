@@ -1,0 +1,207 @@
+{
+  "id": "I-ACL-025",
+  "title": "CALDAV:read-free-busy Target Support and Non-Implication of DAV:read (RFC 4791 §6.1, §6.1.1)",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "6.1",
+      "line_start": 1603,
+      "line_end": 1607,
+      "quote": "CalDAV servers MUST support and adhere to the requirements of WebDAV ACL [RFC3744]. WebDAV ACL provides a framework for an extensible set of privileges that can be applied to WebDAV collections and ordinary resources. CalDAV servers MUST also support the calendaring privilege defined in this section."
+    },
+    {
+      "rfc": 4791,
+      "section": "6.1.1",
+      "line_start": 1631,
+      "line_end": 1632,
+      "quote": "Servers MUST support this privilege on all calendar collections, regular collections, and calendar object resources."
+    },
+    {
+      "rfc": 4791,
+      "section": "6.1.1",
+      "line_start": 1641,
+      "line_end": 1644,
+      "quote": "Clients should note that when only the CALDAV:read-free-busy privilege has been granted on a resource, access to GET, HEAD, OPTIONS, and PROPFIND on the resource is not implied (those operations are governed by the DAV:read privilege)."
+    }
+  ],
+  "statement": "CalDAV servers MUST support granting CALDAV:read-free-busy via ACL on calendar collections, ordinary collections, and calendar object resources, and holding only CALDAV:read-free-busy MUST NOT grant GET, HEAD, OPTIONS, PROPFIND, or DAV:read-gated CalDAV REPORTs (which require DAV:read and MUST fail with 403 <DAV:error><DAV:need-privileges> naming the target href and <DAV:read/>, bodyless 403 for HEAD per RFC 9110 §9.3.2, or policy-defined 401/404).",
+  "rationale": "Allowing free-busy visibility without leaking event contents or resource capabilities requires consistent support across all resource kinds and strict separation from DAV:read.",
+  "check": "caldav_acl_method_adherence",
+  "positive_examples": [
+    {
+      "name": "read-free-busy-only-denied-options",
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "OPTIONS",
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "read-free-busy-only-denied-get",
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "GET",
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/a.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/a.ics</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "read-free-busy-only-denied-head-bodyless",
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "HEAD",
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/a.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "read-free-busy-only-head-401-under-challenge-policy",
+      "policy_modes": {
+        "unauthenticated_denied_mode": "CHALLENGE_401"
+      },
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "HEAD",
+        "authenticated": false,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/a.ics"
+      },
+      "response": {
+        "status": 401,
+        "body": ""
+      }
+    },
+    {
+      "name": "read-free-busy-only-head-404-under-may-return-404",
+      "policy_modes": {
+        "acl_denied_existence_mode": "MAY_RETURN_404"
+      },
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "HEAD",
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/a.ics"
+      },
+      "response": {
+        "status": 404,
+        "body": ""
+      }
+    },
+    {
+      "name": "read-free-busy-supported-200",
+      "operation": {
+        "kind": "read_free_busy_supported_target"
+      },
+      "response": {
+        "status": 200,
+        "grant_persisted": true
+      }
+    },
+    {
+      "name": "read-free-busy-supported-204",
+      "operation": {
+        "kind": "read_free_busy_supported_target"
+      },
+      "response": {
+        "status": 204,
+        "grant_persisted": true
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "read-free-busy-only-allowed-options-200",
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "OPTIONS",
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "read-free-busy-only-missing-need-privileges",
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "GET",
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/a.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      }
+    },
+    {
+      "name": "read-free-busy-only-head-wrong-status",
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "HEAD",
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/a.ics"
+      },
+      "response": {
+        "status": 200,
+        "body": ""
+      }
+    },
+    {
+      "name": "read-free-busy-only-head-non-empty-body",
+      "operation": {
+        "kind": "read_free_busy_non_implication",
+        "method": "HEAD",
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/a.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      }
+    },
+    {
+      "name": "read-free-busy-target-rejected-403",
+      "operation": {
+        "kind": "read_free_busy_supported_target"
+      },
+      "response": {
+        "status": 403,
+        "grant_persisted": true
+      }
+    },
+    {
+      "name": "read-free-busy-target-not-persisted",
+      "operation": {
+        "kind": "read_free_busy_supported_target"
+      },
+      "response": {
+        "status": 200,
+        "grant_persisted": false
+      }
+    }
+  ]
+}

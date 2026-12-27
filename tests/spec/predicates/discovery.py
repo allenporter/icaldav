@@ -520,6 +520,35 @@ def _check_client_discovery_redirect_semantics(
     return [f"Unknown I-DISCOVERY-006 operation kind: {kind!r}"]
 
 
+def _check_options_calendar_access_advertisement(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-DISCOVERY-007: RFC 4791 §5.1 OPTIONS DAV 'calendar-access' advertisement."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    if op.get("kind") != "options_calendar_access":
+        raise ValueError(f"Unknown I-DISCOVERY-007 operation kind: {op.get('kind')!r}")
+    if resp.get("status") != 200:
+        return [
+            f"RFC 4791 §5.1: expected 200 OK for OPTIONS, got {resp.get('status')!r}"
+        ]
+    tokens = {
+        str(tok).strip().lower()
+        for tok in (resp.get("dav_tokens") or [])
+        if str(tok).strip()
+    }
+    violations: list[str] = []
+    if "calendar-access" not in tokens:
+        violations.append(
+            f"RFC 4791 §5.1: OPTIONS DAV header missing 'calendar-access', got {sorted(tokens)}"
+        )
+    if "access-control" not in tokens:
+        violations.append(
+            f"RFC 4791 §5.1/§6.1: OPTIONS DAV header missing 'access-control', got {sorted(tokens)}"
+        )
+    return violations
+
+
 DISCOVERY_PREDICATES: dict[str, InvariantPredicate] = {
     "well_known_caldav_redirect": _check_well_known_caldav_redirect,
     "current_user_principal_semantics": _check_current_user_principal_semantics,
@@ -527,4 +556,5 @@ DISCOVERY_PREDICATES: dict[str, InvariantPredicate] = {
     "calendar_collection_semantics": _check_calendar_collection_semantics,
     "current_user_principal_auth_enforcement": _check_current_user_principal_auth_enforcement,
     "client_discovery_redirect_semantics": _check_client_discovery_redirect_semantics,
+    "options_calendar_access_advertisement": _check_options_calendar_access_advertisement,
 }

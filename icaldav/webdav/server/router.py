@@ -445,7 +445,10 @@ class WebDavRouter:
         elif self.ctx.default_user is not None:
             middlewares.append(create_default_user_middleware(self.ctx.default_user))
         middlewares.append(
-            create_path_validation_middleware(base_path=self.ctx.base_path)
+            create_path_validation_middleware(
+                base_path=self.ctx.base_path,
+                options_handler=self._handle_options,
+            )
         )
         app = web.Application(
             client_max_size=self.client_max_size, middlewares=middlewares
