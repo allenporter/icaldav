@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 
 echo "==> Running tests..."
 
-xdist_args=(-n auto)
+xdist_args=(-n auto --dist=worksteal)
 for arg in "$@"; do
   case "$arg" in
     -n|-n*|--numprocesses|--numprocesses=*|--pdb|--trace|--collect-only|--co)

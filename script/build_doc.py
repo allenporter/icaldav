@@ -385,7 +385,7 @@ def _build_nav_metadata() -> (
     return nav_guide_sections, page_titles, edit_urls
 
 
-def configure_pdoc() -> None:
+def configure_pdoc(*, show_source: bool = True) -> None:
     """Configure pdoc templates, globals, and sidebar navigation metadata."""
     pdoc.render.configure(
         docformat="restructuredtext",
@@ -395,7 +395,7 @@ def configure_pdoc() -> None:
         footer_text="icaldav — Python CalDAV & WebDAV Library",
         mermaid=True,
         search=True,
-        show_source=True,
+        show_source=show_source,
         template_directory=TEMPLATE_DIR,
     )
 
@@ -439,9 +439,9 @@ def load_all_modules() -> dict[str, pdoc.doc.Module]:
     return all_modules
 
 
-def build_site(output_dir: Path) -> None:
+def build_site(output_dir: Path, *, show_source: bool = True) -> None:
     """Render the complete documentation site to `output_dir`."""
-    configure_pdoc()
+    configure_pdoc(show_source=show_source)
     all_modules = load_all_modules()
 
     output_dir.mkdir(parents=True, exist_ok=True)

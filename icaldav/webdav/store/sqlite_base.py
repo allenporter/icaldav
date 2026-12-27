@@ -10,12 +10,19 @@ import sys
 import time
 import weakref
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Generator,
+    Mapping,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import aiosqlite
 import aiosqlite.core
@@ -244,6 +251,39 @@ class _ActiveTx:
     savepoint_seq: int = 0
 
 
+class _InlineMemoryConnection(aiosqlite.Connection):
+    """In-thread `aiosqlite.Connection` for `:memory:` SQLite without a worker thread."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._running = True
+        self._connection: sqlite3.Connection | None = conn
+        self._iter_chunk_size = 64
+
+    async def _execute(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if not self._running or self._connection is None:
+            raise ValueError("Connection closed")
+        return fn(*args, **kwargs)
+
+    async def _connect(self) -> Self:
+        return self
+
+    def __await__(self) -> Generator[Any, None, Self]:
+        return self._connect().__await__()
+
+    def stop(self) -> asyncio.Future[Any] | None:
+        self._running = False
+        conn = self._connection
+        if conn is not None:
+            try:
+                conn.close()
+            finally:
+                self._connection = None
+        return None
+
+    async def close(self) -> None:
+        self.stop()
+
+
 class SQLiteBase:
     """Shared aiosqlite connection lifecycle, schema initialization, and transactions."""
 
@@ -324,11 +364,18 @@ class SQLiteBase:
         return active is not None and not active.closed and not active.write
 
     async def _open_connection(self) -> aiosqlite.Connection:
-        conn = aiosqlite.connect(self._db_path, autocommit=True)
-        # Unclosed stores held in reference cycles must not hang process exit.
-        if (thread := getattr(conn, "_thread", None)) is not None:
-            thread.daemon = True
-        await conn
+        if self._is_memory:
+            # Access is serialized by self._mem_lock; check_same_thread=False allows
+            # cross-thread GC finalization to close unclosed :memory: connections cleanly.
+            conn: aiosqlite.Connection = _InlineMemoryConnection(
+                sqlite3.connect(":memory:", autocommit=True, check_same_thread=False)
+            )
+        else:
+            conn = aiosqlite.connect(self._db_path, autocommit=True)
+            # Unclosed stores held in reference cycles must not hang process exit.
+            if (thread := getattr(conn, "_thread", None)) is not None:
+                thread.daemon = True
+            await conn
         try:
             conn.row_factory = sqlite3.Row
             await conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS};")

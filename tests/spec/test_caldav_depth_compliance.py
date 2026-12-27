@@ -23,11 +23,14 @@ Notes:
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
 from .caldav_bridge import CalDavWireBridge, WireResponse, parse_multistatus_verbatim
+from .conftest import bridge_params, open_wire_bridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import PolicyConfig
 from .wire_helpers import ICS_HEADERS, XML_HEADERS, user_headers
@@ -208,6 +211,17 @@ async def _seed_hierarchy(bridge: CalDavWireBridge) -> None:
     ).status == 201
 
 
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=bridge_params())
+async def seeded_bridge(
+    request: pytest.FixtureRequest,
+) -> AsyncGenerator[CalDavWireBridge]:
+    """Module-scoped pre-seeded bridge shared by read-only Depth compliance tests."""
+    async with open_wire_bridge(request.param) as wire_bridge:
+        await _seed_hierarchy(wire_bridge)
+        yield wire_bridge
+
+
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.spec_invariant("I-PROPFIND-004")
 @pytest.mark.parametrize(
     "target_path",
@@ -215,14 +229,13 @@ async def _seed_hierarchy(bridge: CalDavWireBridge) -> None:
 )
 @pytest.mark.parametrize("depth_key", ["infinity", "INFINITY"])
 async def test_i_propfind_004_collection_infinity_rejected(
-    bridge: CalDavWireBridge,
+    seeded_bridge: CalDavWireBridge,
     spec_policy: PolicyConfig,
     target_path: str,
     depth_key: str,
 ) -> None:
     """I-PROPFIND-004: PROPFIND Depth: infinity on collections/unmapped returns 403 propfind-finite-depth."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
+    resp = await seeded_bridge.request(
         "PROPFIND", target_path, headers=_xml_headers(depth_key), body=_PROPFIND_RT
     )
     assert (
@@ -239,6 +252,7 @@ async def test_i_propfind_004_collection_infinity_rejected(
     )
 
 
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.spec_invariant("I-PROPFIND-004")
 @pytest.mark.parametrize(
     ("target_path", "depth0", "depth1"),
@@ -251,15 +265,14 @@ async def test_i_propfind_004_collection_infinity_rejected(
     ],
 )
 async def test_i_propfind_004_collection_omitted_depth(
-    bridge: CalDavWireBridge,
+    seeded_bridge: CalDavWireBridge,
     spec_policy: PolicyConfig,
     target_path: str,
     depth0: list[str],
     depth1: list[str],
 ) -> None:
     """I-PROPFIND-004: omitted Depth on PROPFIND complies with PropfindOmittedDepthMode."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
+    resp = await seeded_bridge.request(
         "PROPFIND", target_path, headers=_xml_headers("omitted"), body=_PROPFIND_RT
     )
     assert (
@@ -318,19 +331,19 @@ async def test_i_propfind_004_infinity_checks_acl_before_finite_depth(
     )
 
 
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.spec_invariant("I-DEPTH-001")
 @pytest.mark.parametrize(
     "depth_key",
     ["omitted", "0", "1", "infinity", "INFINITY", "2", "bogus", "duplicate"],
 )
 async def test_i_depth_001_leaf_propfind_ignores_depth(
-    bridge: CalDavWireBridge,
+    seeded_bridge: CalDavWireBridge,
     spec_policy: PolicyConfig,
     depth_key: str,
 ) -> None:
     """I-DEPTH-001 / RFC 4918 §10.2: leaf PROPFIND ignores all Depth values."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
+    resp = await seeded_bridge.request(
         "PROPFIND", "/cal/ev.ics", headers=_xml_headers(depth_key), body=_PROPFIND_RT
     )
     assert (
@@ -388,6 +401,7 @@ async def test_i_depth_001_leaf_delete_copy_move_ignore_depth(
     )
 
 
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.spec_invariant("I-DEPTH-001")
 @pytest.mark.parametrize(
     ("report_name", "baseline_status", "baseline_hrefs"),
@@ -400,7 +414,7 @@ async def test_i_depth_001_leaf_delete_copy_move_ignore_depth(
 )
 @pytest.mark.parametrize("depth_key", ["omitted", "0", "1", "infinity", "bogus"])
 async def test_i_depth_001_leaf_reports_ignore_depth(
-    bridge: CalDavWireBridge,
+    seeded_bridge: CalDavWireBridge,
     report_name: str,
     baseline_status: int,
     baseline_hrefs: list[str] | None,
@@ -408,8 +422,7 @@ async def test_i_depth_001_leaf_reports_ignore_depth(
     spec_policy: PolicyConfig,
 ) -> None:
     """I-DEPTH-001 / RFC 4918 §10.2: leaf calendar-query, multiget, free-busy, and expand-property ignore Depth."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
+    resp = await seeded_bridge.request(
         "REPORT",
         "/cal/ev.ics",
         headers=_xml_headers(depth_key),
@@ -749,13 +762,14 @@ def _caldav_report_cases() -> list[_CalDavCase]:
     return cases
 
 
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.spec_invariant("I-DEPTH-003")
 @pytest.mark.parametrize(
     ("report_name", "target_kind", "depth_key", "op", "error_tag", "expected_hrefs"),
     _caldav_report_cases(),
 )
 async def test_i_depth_003_caldav_report_depth_matrix(
-    bridge: CalDavWireBridge,
+    seeded_bridge: CalDavWireBridge,
     report_name: str,
     target_kind: str,
     depth_key: str,
@@ -765,8 +779,7 @@ async def test_i_depth_003_caldav_report_depth_matrix(
     spec_policy: PolicyConfig,
 ) -> None:
     """I-DEPTH-003: CalDAV calendar-query, calendar-multiget, and free-busy-query Depth matrix."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
+    resp = await seeded_bridge.request(
         "REPORT",
         _TARGET_PATHS[target_kind],
         headers=_xml_headers(depth_key),
@@ -785,6 +798,7 @@ async def test_i_depth_003_caldav_report_depth_matrix(
     )
 
 
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.spec_invariant("I-DEPTH-003")
 @pytest.mark.parametrize("target_path", ["/", "/ord/"])
 @pytest.mark.parametrize(
@@ -792,14 +806,13 @@ async def test_i_depth_003_caldav_report_depth_matrix(
     [("omitted", False), ("0", False), ("1", False), ("infinity", True)],
 )
 async def test_i_depth_003_free_busy_depth_semantics(
-    bridge: CalDavWireBridge,
+    seeded_bridge: CalDavWireBridge,
     target_path: str,
     depth_key: str,
     expect_busy: bool,
 ) -> None:
     """free-busy-query returns busy periods only when Depth reaches descendant calendars."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
+    resp = await seeded_bridge.request(
         "REPORT", target_path, headers=_xml_headers(depth_key), body=_FREE_BUSY_QUERY
     )
     assert resp.status == 200
@@ -879,13 +892,14 @@ def _depth_zero_report_cases() -> list[_DepthZeroCase]:
     ]
 
 
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.spec_invariant("I-DEPTH-004")
 @pytest.mark.parametrize(
     ("report_name", "target_kind", "depth_key", "op", "error_tag"),
     _depth_zero_report_cases(),
 )
 async def test_i_depth_004_depth_zero_only_reports_matrix(
-    bridge: CalDavWireBridge,
+    seeded_bridge: CalDavWireBridge,
     report_name: str,
     target_kind: str,
     depth_key: str,
@@ -894,8 +908,7 @@ async def test_i_depth_004_depth_zero_only_reports_matrix(
     spec_policy: PolicyConfig,
 ) -> None:
     """I-DEPTH-004: sync-collection and RFC 3744 principal REPORTs enforce Depth: 0."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
+    resp = await seeded_bridge.request(
         "REPORT",
         _TARGET_PATHS[target_kind],
         headers=_xml_headers(depth_key),
@@ -912,6 +925,7 @@ async def test_i_depth_004_depth_zero_only_reports_matrix(
     )
 
 
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize(
     "target_kind", ["root", "principals", "principal", "ordinary", "calendar"]
 )
@@ -920,14 +934,13 @@ async def test_i_depth_004_depth_zero_only_reports_matrix(
     [("omitted", 207), ("0", 207), ("1", 207), ("infinity", 207), ("bogus", 400)],
 )
 async def test_expand_property_collection_depth_matrix(
-    bridge: CalDavWireBridge,
+    seeded_bridge: CalDavWireBridge,
     target_kind: str,
     depth_key: str,
     expected_status: int,
 ) -> None:
     """RFC 3253 §3.8 expand-property accepts Depth 0/1/infinity and rejects invalid Depth on collections."""
-    await _seed_hierarchy(bridge)
-    resp = await bridge.request(
+    resp = await seeded_bridge.request(
         "REPORT",
         _TARGET_PATHS[target_kind],
         headers=_xml_headers(depth_key),

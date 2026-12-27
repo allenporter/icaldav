@@ -9,11 +9,13 @@ Per `tests/spec/AGENTS.md`:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 import aiohttp
 from aiohttp import web
@@ -405,3 +407,57 @@ class CalDavWireBridge:
             headers=tuple(resp.headers.items()),
             body=raw_body,
         )
+
+
+class ReusableBridgePool:
+    """Module-scoped in-process bridges reused across synchronous Hypothesis examples."""
+
+    def __init__(self) -> None:
+        self._runner: asyncio.Runner | None = None
+        self._stack: contextlib.AsyncExitStack | None = None
+        self._bridges: dict[StoreBackend, CalDavWireBridge] = {}
+        self._seq = 0
+
+    def next_collection(self, prefix: str) -> str:
+        """Return a unique collection path for isolating examples on a reused bridge."""
+        self._seq += 1
+        return f"/{prefix.strip('/')}-{self._seq}/"
+
+    def run[T](
+        self,
+        backend: StoreBackend,
+        coro_fn: Callable[[CalDavWireBridge], Coroutine[Any, Any, T]],
+    ) -> T:
+        """Run `coro_fn(bridge)` against a lazily opened in-process bridge for `backend`."""
+        if self._runner is None:
+            runner = asyncio.Runner()
+            stack = contextlib.AsyncExitStack()
+            try:
+                runner.run(stack.__aenter__())
+            except BaseException:
+                runner.close()
+                raise
+            self._runner = runner
+            self._stack = stack
+        assert self._stack is not None
+        bridge = self._bridges.get(backend)
+        if bridge is None:
+            bridge = self._runner.run(
+                self._stack.enter_async_context(CalDavWireBridge(backend=backend))
+            )
+            self._bridges[backend] = bridge
+        return self._runner.run(coro_fn(bridge))
+
+    def close(self) -> None:
+        """Close all open bridges and shut down the shared event-loop runner."""
+        runner = self._runner
+        stack = self._stack
+        self._runner = None
+        self._stack = None
+        self._bridges.clear()
+        if runner is not None:
+            try:
+                if stack is not None:
+                    runner.run(stack.aclose())
+            finally:
+                runner.close()

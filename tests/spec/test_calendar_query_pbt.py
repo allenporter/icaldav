@@ -7,7 +7,7 @@ clean-room brute-force reference evaluator in `calendar_query_oracle.py`.
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Generator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from typing import Literal
@@ -24,6 +24,7 @@ from icaldav.engine.time_range import TimeRange
 
 from .caldav_bridge import (
     CalDavWireBridge,
+    ReusableBridgePool,
     StoreBackend,
     parse_http_status_code,
     parse_multistatus_verbatim,
@@ -1014,7 +1015,16 @@ def _verify_multistatus_hrefs(
     ), f"actual={sorted(raw_hrefs)} expected={sorted(expected)}"
 
 
-async def _seed_and_query(
+_LIVE_BRIDGES = ReusableBridgePool()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _close_live_bridges() -> Generator[None]:
+    yield
+    _LIVE_BRIDGES.close()
+
+
+def _seed_and_query(
     backend: StoreBackend,
     collection: str,
     resources: dict[str, bytes],
@@ -1042,24 +1052,30 @@ async def _seed_and_query(
             '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
             f"<D:set><D:prop>{''.join(mkcal_props)}</D:prop></D:set></C:mkcalendar>"
         ).encode()
-    async with CalDavWireBridge(backend=backend) as bridge:
+
+    async def _run(bridge: CalDavWireBridge) -> None:
         mk_resp = await bridge.request(
             "MKCALENDAR", collection, headers=mkcal_headers, body=mkcal_body
         )
         assert mk_resp.status == 201
-        for href, payload in resources.items():
-            put_resp = await bridge.request(
-                "PUT", href, headers=ICS_HEADERS, body=payload
-            )
-            assert put_resp.status == 201
-        for depth, report_body, expected in reports:
-            resp = await bridge.request(
-                "REPORT",
-                collection,
-                headers={"Depth": depth, **XML_HEADERS},
-                body=report_body,
-            )
-            _verify_multistatus_hrefs(resp.status, resp.body, expected)
+        try:
+            for href, payload in resources.items():
+                put_resp = await bridge.request(
+                    "PUT", href, headers=ICS_HEADERS, body=payload
+                )
+                assert put_resp.status == 201
+            for depth, report_body, expected in reports:
+                resp = await bridge.request(
+                    "REPORT",
+                    collection,
+                    headers={"Depth": depth, **XML_HEADERS},
+                    body=report_body,
+                )
+                _verify_multistatus_hrefs(resp.status, resp.body, expected)
+        finally:
+            await bridge.request("DELETE", collection)
+
+    _LIVE_BRIDGES.run(backend, _run)
 
 
 @pytest.mark.spec_invariant("I-QUERY-007")
@@ -1113,9 +1129,7 @@ def test_live_calendar_query_timezone_override_differential(
         reports.append(("1", report_body, expected))
     # Depth:0 must return an empty 207 Multi-Status even with <CALDAV:timezone>.
     reports.append(("0", reports[0][1], set()))
-    asyncio.run(
-        _seed_and_query(backend, "/cal/", resources, reports, coll_tzid=coll_tzid)
-    )
+    _seed_and_query(backend, "/cal/", resources, reports, coll_tzid=coll_tzid)
 
 
 @pytest.mark.spec_invariant("I-QUERY-004")
@@ -1167,14 +1181,12 @@ def test_live_calendar_query_time_range_differential(
         ("1", _tr_xml("VEVENT", evt_tr), evt_expected),
         ("1", _tr_xml("VFREEBUSY", fb_tr), fb_expected),
     ]
-    asyncio.run(
-        _seed_and_query(
-            backend,
-            "/tr/",
-            resources,
-            reports,
-            supported_components=("VEVENT", "VFREEBUSY"),
-        )
+    _seed_and_query(
+        backend,
+        "/tr/",
+        resources,
+        reports,
+        supported_components=("VEVENT", "VFREEBUSY"),
     )
 
 
@@ -1347,9 +1359,7 @@ def test_live_prop_text_match_differential(
             "</C:prop-filter></C:comp-filter></C:comp-filter>"
         )
     )
-    asyncio.run(
-        _seed_and_query(backend, "/tm/", resources, [("1", report_body, expected)])
-    )
+    _seed_and_query(backend, "/tm/", resources, [("1", report_body, expected)])
 
 
 @pytest.mark.spec_invariant("I-QUERY-006")
@@ -1401,9 +1411,7 @@ def test_live_param_text_match_differential(
             "</C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter>"
         )
     )
-    asyncio.run(
-        _seed_and_query(backend, "/tmm/", resources, [("1", report_body, expected)])
-    )
+    _seed_and_query(backend, "/tmm/", resources, [("1", report_body, expected)])
 
 
 @pytest.mark.spec_invariant("I-QUERY-006")
@@ -1467,9 +1475,7 @@ def test_live_member_param_text_match_differential(
             "</C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter>"
         )
     )
-    asyncio.run(
-        _seed_and_query(backend, "/tmb/", resources, [("1", report_body, expected)])
-    )
+    _seed_and_query(backend, "/tmb/", resources, [("1", report_body, expected)])
 
 
 def test_oracle_self_checks() -> None:

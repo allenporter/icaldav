@@ -765,19 +765,40 @@ async def test_sqlite_store_delete_collection_persists_across_reconnect(
 
 
 async def test_sqlite_store_memory_gc_closes_without_resource_warning() -> None:
-    """Unclosed :memory: SQLiteStore stops its worker on GC without ResourceWarning."""
+    """Unclosed :memory: SQLiteStore closes its sqlite3 connection on GC without ResourceWarning."""
     store = SQLiteStore(":memory:")
     await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     assert store._mem_conn is not None
-    worker = store._mem_conn._thread
+    raw_conn = store._mem_conn._connection
+    assert raw_conn is not None
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ResourceWarning)
         del store
         gc.collect()
-    worker.join(timeout=2.0)
-    assert not worker.is_alive()
+    with pytest.raises(sqlite3.ProgrammingError):
+        raw_conn.execute("SELECT 1")
     resource_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
     assert resource_warnings == []
+
+
+async def test_inline_memory_connection_contract_and_cross_thread_stop() -> None:
+    """In-thread :memory: connection honors await, cursor, close, and cross-thread stop()."""
+    store = SQLiteStore(":memory:")
+    try:
+        async with store.acquire_connection(write=False) as conn:
+            awaited = await conn
+            assert awaited is conn
+            async with conn.execute("SELECT 1") as cur:
+                row = await cur.fetchone()
+            assert row is not None and row[0] == 1
+        mem_conn = store._mem_conn
+        assert mem_conn is not None
+        await asyncio.to_thread(mem_conn.stop)
+        with pytest.raises(ValueError, match="no active connection"):
+            await mem_conn.execute("SELECT 1")
+    finally:
+        store._mem_conn = None
+        await store.close()
 
 
 async def test_sqlite_store_transaction_guards() -> None:
