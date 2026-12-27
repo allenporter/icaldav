@@ -142,12 +142,7 @@ def _inv(
 
 def test_current_repo_passes_with_spec_column_and_details() -> None:
     """The repository passes all checks and `--details` prints the unbacked section."""
-    res = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), "--details"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    res = _run(SCRIPT_PATH, "--details")
     assert res.returncode == 0, res.stderr
     assert "Spec " in res.stdout
     assert "Spec %" in res.stdout

@@ -322,7 +322,7 @@ def test_build_site_renders_html_and_search(tmp_path: Path) -> None:
     """Building the site emits index, root, API pages, and search index."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UserWarning)
-        build_site(tmp_path)
+        build_site(tmp_path, show_source=False)
     pdoc_warnings = [
         f"{w.filename}:{w.lineno}: {w.message}"
         for w in caught

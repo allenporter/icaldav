@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import uuid
 from collections.abc import AsyncGenerator, Generator
@@ -62,7 +63,7 @@ async def user_header_middleware(
     return await handler(request)
 
 
-def _bridge_params() -> list[str]:
+def bridge_params() -> list[str]:
     live_url = os.environ.get("ICALDAV_SPEC_LIVE_URL", "").strip()
     if os.environ.get("ICALDAV_SPEC_LIVE_ONLY", "").strip().lower() in (
         "1",
@@ -80,10 +81,9 @@ def _bridge_params() -> list[str]:
     return params
 
 
-@pytest.fixture(params=_bridge_params())
-async def bridge(request: pytest.FixtureRequest) -> AsyncGenerator[CalDavWireBridge]:
-    """Yield a zero-fixup `CalDavWireBridge` for in-process backends or a live URL."""
-    param: str = request.param
+@contextlib.asynccontextmanager
+async def open_wire_bridge(param: str) -> AsyncGenerator[CalDavWireBridge]:
+    """Open a zero-fixup `CalDavWireBridge` for an in-process backend or live URL."""
     if param == "memory":
         async with CalDavWireBridge(backend="memory") as wire_bridge:
             yield wire_bridge
@@ -107,6 +107,13 @@ async def bridge(request: pytest.FixtureRequest) -> AsyncGenerator[CalDavWireBri
             yield wire_bridge
         return
     raise ValueError(f"Unsupported bridge param: {param!r}")
+
+
+@pytest.fixture(params=bridge_params())
+async def bridge(request: pytest.FixtureRequest) -> AsyncGenerator[CalDavWireBridge]:
+    """Yield a zero-fixup `CalDavWireBridge` for in-process backends or a live URL."""
+    async with open_wire_bridge(request.param) as wire_bridge:
+        yield wire_bridge
 
 
 @pytest.fixture(params=BACKENDS)
@@ -155,7 +162,10 @@ def pytest_configure() -> None:
 
 def _spec_policy_for_node(node: object) -> PolicyConfig:
     callspec = getattr(node, "callspec", None)
-    if callspec is not None and callspec.params.get("bridge") == "live":
+    if callspec is not None and (
+        callspec.params.get("bridge") == "live"
+        or callspec.params.get("seeded_bridge") == "live"
+    ):
         return _resolve_live_spec_policy()
     return ICALDAV_SERVER_POLICY
 

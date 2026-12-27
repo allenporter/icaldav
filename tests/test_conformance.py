@@ -72,7 +72,7 @@ class _PytestAsyncioMarkVisitor(ast.NodeVisitor):
 
 
 def _find_pytest_asyncio_marks(source: str, path: str) -> list[str]:
-    if "asyncio" not in source:
+    if "asyncio" not in source or "mark" not in source:
         return []
     tree = ast.parse(source, filename=path)
     visitor = _PytestAsyncioMarkVisitor(

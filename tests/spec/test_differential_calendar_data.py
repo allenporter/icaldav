@@ -9,7 +9,7 @@ HTTP/XML `REPORT` round-trips (`calendar-query` and `calendar-multiget`).
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Generator
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
@@ -27,6 +27,7 @@ from icaldav.engine.time_range import TimeRange
 
 from .caldav_bridge import (
     CalDavWireBridge,
+    ReusableBridgePool,
     parse_http_status_code,
     parse_multistatus_verbatim,
 )
@@ -207,6 +208,15 @@ def _extract_single_report_data(
     return cal_props[0].text
 
 
+_LIVE_BRIDGE = ReusableBridgePool()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _close_live_bridge() -> Generator[None]:
+    yield
+    _LIVE_BRIDGE.close()
+
+
 def _live_report_roundtrip(
     ics: str,
     cal_xml: str,
@@ -217,28 +227,29 @@ def _live_report_roundtrip(
     allow_freebusy: bool = False,
 ) -> tuple[str, str]:
     """PUT `ics`, execute `REPORT` (`query`/`multiget`), and return `(stored_ics, response_ics)`."""
-    href = f"{collection}item.ics"
+    unique_collection = _LIVE_BRIDGE.next_collection(collection)
+    href = f"{unique_collection}item.ics"
 
-    async def _run() -> tuple[str, str]:
-        async with CalDavWireBridge(backend="memory") as bridge:
-            mkcal_body = (
-                (
-                    b'<?xml version="1.0" encoding="utf-8"?>'
-                    b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-                    b"<D:set><D:prop><C:supported-calendar-component-set>"
-                    b'<C:comp name="VEVENT"/><C:comp name="VFREEBUSY"/>'
-                    b"</C:supported-calendar-component-set></D:prop></D:set>"
-                    b"</C:mkcalendar>"
-                )
-                if allow_freebusy
-                else None
+    async def _run(bridge: CalDavWireBridge) -> tuple[str, str]:
+        mkcal_body = (
+            (
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:set><D:prop><C:supported-calendar-component-set>"
+                b'<C:comp name="VEVENT"/><C:comp name="VFREEBUSY"/>'
+                b"</C:supported-calendar-component-set></D:prop></D:set>"
+                b"</C:mkcalendar>"
             )
-            mk_hdrs = XML_HEADERS if allow_freebusy else None
-            assert (
-                await bridge.request(
-                    "MKCALENDAR", collection, headers=mk_hdrs, body=mkcal_body
-                )
-            ).status == 201
+            if allow_freebusy
+            else None
+        )
+        mk_hdrs = XML_HEADERS if allow_freebusy else None
+        assert (
+            await bridge.request(
+                "MKCALENDAR", unique_collection, headers=mk_hdrs, body=mkcal_body
+            )
+        ).status == 201
+        try:
             if default_tz == _NY:
                 tz_body = (
                     '<?xml version="1.0" encoding="utf-8"?>'
@@ -249,7 +260,10 @@ def _live_report_roundtrip(
                 ).encode()
                 assert (
                     await bridge.request(
-                        "PROPPATCH", collection, headers=XML_HEADERS, body=tz_body
+                        "PROPPATCH",
+                        unique_collection,
+                        headers=XML_HEADERS,
+                        body=tz_body,
                     )
                 ).status == 207
             assert (
@@ -262,7 +276,7 @@ def _live_report_roundtrip(
             assert etag is not None
             rep = await bridge.request(
                 "REPORT",
-                collection,
+                unique_collection,
                 headers={"Depth": "1", **XML_HEADERS},
                 body=_build_report_xml(mode, href, cal_xml),
             )
@@ -270,8 +284,10 @@ def _live_report_roundtrip(
             return get_res.body.decode("utf-8"), _extract_single_report_data(
                 rep.body, href, etag
             )
+        finally:
+            await bridge.request("DELETE", unique_collection)
 
-    return asyncio.run(_run())
+    return _LIVE_BRIDGE.run("memory", _run)
 
 
 def _comp_rule_strategy(
