@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
+from typing import Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.typedefs import Middleware
 
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.store.types import PrincipalStore
 from icaldav.webdav.server.auth import dict_basic_verifier
 
 ANON_AUTH = HttpAuthConfig(
@@ -42,18 +45,24 @@ async def make_client(store: MemoryStore) -> AsyncGenerator[ClientFactory]:
 
         async def _factory(
             *,
+            principal_store: PrincipalStore | None = None,
             auth: HttpAuthConfig | None = None,
             default_user: str | None = "user",
             max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
             client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+            middlewares: Sequence[Middleware] = (),
+            **kwargs: Any,
         ) -> ServerTestClient:
             app = create_app(
                 store,
+                principal_store=principal_store,
                 auth=auth,
                 default_user=default_user,
                 max_resource_size=max_resource_size,
                 client_max_size=client_max_size,
+                **kwargs,
             )
+            app.middlewares.extend(middlewares)
             return await stack.enter_async_context(TestClient(TestServer(app)))
 
         yield _factory
