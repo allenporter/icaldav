@@ -14,21 +14,16 @@ from icaldav.webdav.xml.codec import (
     qname_tag,
     serialize_xml,
 )
-from icaldav.webdav.xml.namespaces import DAV, DAV_PROP, DavTag, qname
-from icaldav.webdav.xml.proppatch import (
-    parse_property_update,
-)
+from icaldav.webdav.xml.dom import Ns, el
+from icaldav.webdav.xml.namespaces import DAV, DAV_PROP, DavTag
+from icaldav.webdav.xml.proppatch import parse_property_update
 from icaldav.xml.codec import (
     parse_supported_calendar_component_set as parse_supported_calendar_component_set,
 )
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 
-_CALDAV_MKCALENDAR = qname(CALDAV, CalDavTag.MKCALENDAR)
-_CALDAV_COMP = qname(CALDAV, CalDavDataTag.COMP)
-_CALDAV_SUPPORTED_COMPONENT_SET = qname(
-    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
-)
-_DAV_SET = qname(DAV, DavTag.SET)
+_C = Ns(CALDAV)
+_D = Ns(DAV)
 
 
 def build_mkcalendar_xml(set_props: Mapping[PropertyTag, str]) -> bytes:
@@ -41,9 +36,7 @@ def build_mkcalendar_xml(set_props: Mapping[PropertyTag, str]) -> bytes:
     """
     if not set_props:
         raise ValueError("CALDAV:mkcalendar requires at least one property in DAV:set")
-    root = ET.Element(_CALDAV_MKCALENDAR)
-    set_elem = ET.SubElement(root, _DAV_SET)
-    prop_elem = ET.SubElement(set_elem, DAV_PROP)
+    children: list[ET.Element] = []
     for tag, val in set_props.items():
         if not tag.namespace:
             raise ValueError(
@@ -56,17 +49,19 @@ def build_mkcalendar_xml(set_props: Mapping[PropertyTag, str]) -> bytes:
                 raise ValueError(
                     f"Infoset root tag {decoded.tag!r} does not match {expected_tag!r}"
                 )
-            prop_elem.append(decoded)
+            children.append(decoded)
         else:
-            ET.SubElement(prop_elem, expected_tag).text = val
-    return serialize_xml(root)
+            children.append(el(expected_tag, text=val))
+    return serialize_xml(
+        el(_C(CalDavTag.MKCALENDAR), el(_D(DavTag.SET), el(DAV_PROP, *children)))
+    )
 
 
 def parse_mkcalendar_request(xml_bytes: bytes) -> dict[PropertyTag, str]:
     """Parse an optional RFC 4791 §5.3.1 <CALDAV:mkcalendar> XML request body."""
     set_props, _ = parse_property_update(
         xml_bytes,
-        expected_root=_CALDAV_MKCALENDAR,
+        expected_root=_C(CalDavTag.MKCALENDAR),
         allow_remove=False,
         allow_null_namespace=False,
         reserved_namespaces=(DAV, CALDAV),
@@ -78,10 +73,10 @@ def build_supported_calendar_component_set_element(
     components: Sequence[str],
 ) -> ET.Element:
     """Build a `<CALDAV:supported-calendar-component-set>` XML element."""
-    sccs = ET.Element(_CALDAV_SUPPORTED_COMPONENT_SET)
-    for comp in components:
-        ET.SubElement(sccs, _CALDAV_COMP, attrib={CalDavAttr.NAME: comp})
-    return sccs
+    return el(
+        _C(CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET),
+        *(el(_C(CalDavDataTag.COMP), attrib={CalDavAttr.NAME: c}) for c in components),
+    )
 
 
 def encode_supported_calendar_component_set(components: Sequence[str]) -> str:

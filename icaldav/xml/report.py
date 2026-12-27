@@ -4,7 +4,6 @@ RFC Reference:
     - RFC 4791 Section 7.8: CALDAV:calendar-query REPORT.
     - RFC 4791 Section 7.9: CALDAV:calendar-multiget REPORT.
     - RFC 4791 Section 7.10: CALDAV:free-busy-query REPORT.
-    - RFC 3744 Section 9.4: DAV:principal-property-search REPORT.
     - RFC 6578 Section 3: DAV:sync-collection REPORT.
 """
 
@@ -13,19 +12,17 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 from icaldav.engine.calendar_data import CalendarDataSpec
-from icaldav.engine.filter import (
-    Collation,
-    CompFilter,
-    TimeRange,
-)
+from icaldav.engine.filter import Collation, TimeRange
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
     ReportMultiStatus,
     ReportResource,
+    SyncCollectionQuery,
 )
 from icaldav.protocol import CalDavAttr, ICalComponent, ICalProp
 from icaldav.webdav.engine.models import PropfindMode
@@ -33,46 +30,30 @@ from icaldav.webdav.protocol import DavError
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     XML_WHITESPACE,
-    append_href,
     append_prop_elements,
     append_propstat,
-    assert_allowed_children,
     assert_empty_reserved_element,
     format_etag,
-    format_http_status,
-    optional_single_child,
     parse_xml,
-    require_single_child,
     serialize_xml,
+    unquote_etag,
 )
-from icaldav.webdav.xml.multistatus import parse_multistatus
-from icaldav.webdav.xml.namespaces import (
-    DAV,
-    DAV_ERROR,
-    DAV_HREF,
-    DAV_MULTISTATUS,
-    DAV_PROP,
-    DAV_RESPONSE,
-    DAV_STATUS,
-    DAV_SYNC_TOKEN,
-    DavProp,
-    DavTag,
-    qname,
+from icaldav.webdav.xml.dom import Ns, XmlReader, el
+from icaldav.webdav.xml.multistatus import (
+    RawMultiStatusResponse,
+    build_multistatus_xml,
+    build_response_element,
+    parse_multistatus,
 )
-from icaldav.webdav.xml.principal_report import (
-    MAX_EXPAND_PROPERTY_DEPTH as MAX_EXPAND_PROPERTY_DEPTH,
+from icaldav.webdav.xml.namespaces import DAV, DAV_HREF, DAV_PROP, DavProp, DavTag
+from icaldav.webdav.xml.sync import (
+    build_sync_collection_xml as build_sync_collection_xml,
 )
-from icaldav.webdav.xml.principal_report import (
-    MAX_EXPAND_PROPERTY_NODES as MAX_EXPAND_PROPERTY_NODES,
+from icaldav.webdav.xml.sync import (
+    parse_sync_collection_elements,
 )
-from icaldav.webdav.xml.principal_report import (
-    build_principal_property_search_xml as build_principal_property_search_xml,
-)
-from icaldav.webdav.xml.principal_report import (
-    parse_expand_property as parse_expand_property,
-)
-from icaldav.webdav.xml.principal_report import (
-    parse_principal_property_search as parse_principal_property_search,
+from icaldav.webdav.xml.sync import (
+    parse_sync_collection_page as _parse_webdav_sync_collection_page,
 )
 from icaldav.xml.calendar_data import (
     MAX_CALENDAR_DATA_NODES as MAX_CALENDAR_DATA_NODES,
@@ -80,9 +61,7 @@ from icaldav.xml.calendar_data import (
 from icaldav.xml.calendar_data import (
     MAX_COMP_FILTER_DEPTH as MAX_COMP_FILTER_DEPTH,
 )
-from icaldav.xml.calendar_data import (
-    parse_report_props,
-)
+from icaldav.xml.calendar_data import parse_report_props
 from icaldav.xml.filter import parse_calendar_filter
 from icaldav.xml.namespaces import (
     CALDAV,
@@ -92,106 +71,92 @@ from icaldav.xml.namespaces import (
     CalDavFilterTag,
     CalDavProp,
 )
-from icaldav.xml.sync import (
-    SyncCollectionPage as SyncCollectionPage,
-)
-from icaldav.xml.sync import (
-    build_sync_collection_xml as build_sync_collection_xml,
-)
-from icaldav.xml.sync import (
-    parse_report_resource,
-)
-from icaldav.xml.sync import (
-    parse_sync_collection as parse_sync_collection,
-)
-from icaldav.xml.sync import (
-    parse_sync_collection_page as parse_sync_collection_page,
-)
 
 DEFAULT_MAX_MULTIGET_HREFS = 1000
 """Default maximum number of direct href elements (any namespace) allowed in a calendar-multiget REPORT."""
 
 _INVALID_XML_UID_CHAR_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 
-_CALDAV_FILTER = qname(CALDAV, CalDavFilterTag.FILTER)
-_CALDAV_TIME_RANGE = qname(CALDAV, CalDavFilterTag.TIME_RANGE)
-_CALDAV_TEXT_MATCH = qname(CALDAV, CalDavFilterTag.TEXT_MATCH)
-_CALDAV_PROP_FILTER = qname(CALDAV, CalDavFilterTag.PROP_FILTER)
-_CALDAV_COMP_FILTER = qname(CALDAV, CalDavFilterTag.COMP_FILTER)
-_CALDAV_TIMEZONE = qname(CALDAV, CalDavFilterTag.TIMEZONE)
-_CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
+_C = Ns(CALDAV)
+_D = Ns(DAV)
 
-_DAV_ALLPROP = qname(DAV, DavTag.ALLPROP)
-_DAV_PROPNAME = qname(DAV, DavTag.PROPNAME)
-_DAV_PROPERTY = qname(DAV, DavTag.PROPERTY)
-_DAV_GETETAG = qname(DAV, DavProp.GETETAG)
+_CALDAV_FILTER = _C(CalDavFilterTag.FILTER)
+_CALDAV_TIME_RANGE = _C(CalDavFilterTag.TIME_RANGE)
+_CALDAV_TEXT_MATCH = _C(CalDavFilterTag.TEXT_MATCH)
+_CALDAV_PROP_FILTER = _C(CalDavFilterTag.PROP_FILTER)
+_CALDAV_COMP_FILTER = _C(CalDavFilterTag.COMP_FILTER)
+_CALDAV_TIMEZONE = _C(CalDavFilterTag.TIMEZONE)
+_CALDAV_CALENDAR_DATA = _C(CalDavProp.CALENDAR_DATA)
 
-_ALLOWED_CALENDAR_QUERY_CHILDREN = frozenset(
+_DAV_ALLPROP = _D(DavTag.ALLPROP)
+_DAV_PROPNAME = _D(DavTag.PROPNAME)
+_DAV_GETETAG = _D(DavProp.GETETAG)
+
+_ALLOWED_QUERY_CHILDREN = frozenset(
     {_DAV_ALLPROP, _DAV_PROPNAME, DAV_PROP, _CALDAV_FILTER, _CALDAV_TIMEZONE}
 )
-_ALLOWED_CALENDAR_MULTIGET_CHILDREN = frozenset(
+_ALLOWED_MULTIGET_CHILDREN = frozenset(
     {_DAV_ALLPROP, _DAV_PROPNAME, DAV_PROP, DAV_HREF}
 )
-_ALLOWED_FREE_BUSY_CHILDREN = frozenset({_CALDAV_TIME_RANGE})
-_ALLOWED_EXPAND_PROPERTY_CHILDREN = frozenset({_DAV_PROPERTY})
 
-_DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
+_CALDAV_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 _DEFAULT_REPORT_PROPS: tuple[PropertyTag, ...] = (
-    _DAV_GETETAG_TAG,
-    PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA),
+    PropertyTag(DAV, DavProp.GETETAG),
+    _CALDAV_CALENDAR_DATA_TAG,
 )
+
+
+@dataclass(frozen=True)
+class SyncCollectionPage:
+    """Parsed page of an RFC 6578 sync-collection 207 Multi-Status response."""
+
+    resources: list[ReportResource]
+    sync_token: str | None
+    has_more: bool
+    deleted_hrefs: list[str] = field(default_factory=list)
 
 
 def _parse_report_prop_selector(
-    root: ET.Element,
+    reader: XmlReader,
 ) -> tuple[PropfindMode, list[PropertyTag], CalendarDataSpec | None]:
     """Parse optional `(DAV:allprop | DAV:propname | DAV:prop)` on query/multiget reports."""
-    allprop_elem = optional_single_child(root, _DAV_ALLPROP, "DAV:allprop")
-    propname_elem = optional_single_child(root, _DAV_PROPNAME, "DAV:propname")
-    prop_elem = optional_single_child(root, DAV_PROP, "DAV:prop")
-    present = sum(e is not None for e in (allprop_elem, propname_elem, prop_elem))
-    if present > 1:
-        raise ValueError(
-            "REPORT allows at most one of DAV:allprop, DAV:propname, or DAV:prop"
-        )
-    if allprop_elem is not None:
-        assert_empty_reserved_element(allprop_elem, "DAV:allprop", (DAV,))
+    choice = reader.opt_one_of(
+        _DAV_ALLPROP,
+        _DAV_PROPNAME,
+        DAV_PROP,
+        label="of DAV:allprop, DAV:propname, or DAV:prop",
+    )
+    if choice is None:
+        return PropfindMode.PROP, [], None
+    tag, elem = choice
+    if tag == _DAV_ALLPROP:
+        assert_empty_reserved_element(elem, "DAV:allprop", (DAV,))
         return PropfindMode.ALLPROP, [], None
-    if propname_elem is not None:
-        assert_empty_reserved_element(propname_elem, "DAV:propname", (DAV,))
+    if tag == _DAV_PROPNAME:
+        assert_empty_reserved_element(elem, "DAV:propname", (DAV,))
         return PropfindMode.PROPNAME, [], None
-    if prop_elem is not None:
-        props, cal_data_spec = parse_report_props(prop_elem)
-        return PropfindMode.PROP, props, cal_data_spec
-    return PropfindMode.PROP, [], None
+    props, cal_data_spec = parse_report_props(elem)
+    return PropfindMode.PROP, props, cal_data_spec
 
 
 def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
     """Parse a <C:calendar-query> REPORT request XML body into a CalendarQuery IR object."""
     root = parse_xml(xml_bytes, expected_root=CALDAV_CALENDAR_QUERY)
     # Keep only DAV: reserved here so foreign/wrong-context CALDAV: elements (e.g. C:prop) stay ignored per RFC 4918 §17.
-    assert_allowed_children(
-        root, "CALDAV:calendar-query", (DAV,), _ALLOWED_CALENDAR_QUERY_CHILDREN
+    r = XmlReader(
+        root,
+        "CALDAV:calendar-query",
+        allowed=_ALLOWED_QUERY_CHILDREN,
+        reserved=(DAV,),
     )
-    prop_mode, props, cal_data_spec = _parse_report_prop_selector(root)
-
-    comp_filter: CompFilter | None = None
-    filter_elem = optional_single_child(root, _CALDAV_FILTER, "CALDAV:filter")
-    if filter_elem is not None:
-        comp_filter = parse_calendar_filter(filter_elem)
-
-    tz_elem = optional_single_child(root, _CALDAV_TIMEZONE, "CALDAV:timezone")
-    timezone: str | None = None
-    if tz_elem is not None:
-        if len(tz_elem) != 0:
-            raise ValueError("CALDAV:timezone must contain only PCDATA")
-        timezone = tz_elem.text or ""
-
-    if comp_filter is None:
+    prop_mode, props, cal_data_spec = _parse_report_prop_selector(r)
+    filter_elem = r.opt(_CALDAV_FILTER, "CALDAV:filter")
+    if filter_elem is None:
         raise ValueError(
             "calendar-query REPORT missing required <C:filter>/<C:comp-filter>"
         )
-
+    comp_filter = parse_calendar_filter(filter_elem)
+    timezone = r.opt_text(_CALDAV_TIMEZONE, strip=False, label="CALDAV:timezone")
     return CalendarQuery(
         props=props,
         prop_mode=prop_mode,
@@ -202,11 +167,8 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
 
 
 def _parse_calendar_multiget_elements(
-    xml_bytes: bytes,
-    *,
-    max_hrefs: int | None,
+    xml_bytes: bytes, *, max_hrefs: int | None
 ) -> tuple[PropfindMode, list[PropertyTag], CalendarDataSpec | None, list[str], int]:
-    """Parse a `<C:calendar-multiget>` body returning `(mode, props, spec, non_empty_hrefs, raw_href_count)`."""
     if max_hrefs is not None and (
         not isinstance(max_hrefs, int) or isinstance(max_hrefs, bool) or max_hrefs <= 0
     ):
@@ -221,38 +183,27 @@ def _parse_calendar_multiget_elements(
         expected_root=CALDAV_CALENDAR_MULTIGET,
         direct_child_limits=direct_child_limits,
     )
-    assert_allowed_children(
-        root, "CALDAV:calendar-multiget", (DAV,), _ALLOWED_CALENDAR_MULTIGET_CHILDREN
+    r = XmlReader(
+        root,
+        "CALDAV:calendar-multiget",
+        allowed=_ALLOWED_MULTIGET_CHILDREN,
+        reserved=(DAV,),
     )
-    prop_mode, props, cal_data_spec = _parse_report_prop_selector(root)
-
+    prop_mode, props, cal_data_spec = _parse_report_prop_selector(r)
+    href_elems = r.many(DAV_HREF)
     hrefs: list[str] = []
-    href_count = 0
-    for child in root:
-        if child.tag == DAV_HREF:
-            if len(child) != 0:
-                raise ValueError("DAV:href must contain only character data")
-            href_count += 1
-            if child.text:
-                stripped = child.text.strip(XML_WHITESPACE)
-                if stripped:
-                    hrefs.append(stripped)
-
-    return prop_mode, props, cal_data_spec, hrefs, href_count
+    for child in href_elems:
+        if len(child) != 0:
+            raise ValueError("DAV:href must contain only character data")
+        if child.text and (stripped := child.text.strip(XML_WHITESPACE)):
+            hrefs.append(stripped)
+    return prop_mode, props, cal_data_spec, hrefs, len(href_elems)
 
 
 def parse_calendar_multiget(
-    xml_bytes: bytes,
-    *,
-    max_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+    xml_bytes: bytes, *, max_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS
 ) -> CalendarMultigetQuery:
-    """Parse a <C:calendar-multiget> REPORT request XML body into a CalendarMultigetQuery IR object.
-
-    Raises:
-        ValueError: If `max_hrefs` is not a positive integer or None, if the XML is
-            malformed/unsafe, if direct `href` child elements exceed `max_hrefs`, or
-            if no non-empty `<DAV:href>` element is provided (RFC 4791 §9.10).
-    """
+    """Parse a <C:calendar-multiget> REPORT request XML body into a CalendarMultigetQuery IR object."""
     prop_mode, props, cal_data_spec, hrefs, href_count = (
         _parse_calendar_multiget_elements(xml_bytes, max_hrefs=max_hrefs)
     )
@@ -269,16 +220,9 @@ def parse_calendar_multiget(
 
 
 def parse_leaf_calendar_multiget(
-    xml_bytes: bytes,
-    *,
-    max_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+    xml_bytes: bytes, *, max_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS
 ) -> CalendarMultigetQuery:
-    """Parse a `<C:calendar-multiget>` body targeting a non-collection resource (RFC 4791 §7.9).
-
-    Raises:
-        ValueError: If the XML is malformed/unsafe, exceeds `max_hrefs`, or does not
-            contain exactly one non-empty `<DAV:href>` element.
-    """
+    """Parse a `<C:calendar-multiget>` body targeting a non-collection resource (RFC 4791 §7.9)."""
     prop_mode, props, cal_data_spec, hrefs, href_count = (
         _parse_calendar_multiget_elements(xml_bytes, max_hrefs=max_hrefs)
     )
@@ -297,32 +241,43 @@ def parse_leaf_calendar_multiget(
 def parse_free_busy_query(xml_bytes: bytes) -> FreeBusyQuery:
     """Parse a <C:free-busy-query> REPORT request XML body into a FreeBusyQuery IR object (RFC 4791 §7.10)."""
     root = parse_xml(xml_bytes, expected_root=CALDAV_FREE_BUSY_QUERY)
-    assert_allowed_children(
-        root, "CALDAV:free-busy-query", (DAV, CALDAV), _ALLOWED_FREE_BUSY_CHILDREN
-    )
-    tr_elem = require_single_child(
+    r = XmlReader(
         root,
-        _CALDAV_TIME_RANGE,
-        "CALDAV:time-range",
-        parent_label="CALDAV:free-busy-query",
+        "CALDAV:free-busy-query",
+        allowed=(_CALDAV_TIME_RANGE,),
+        reserved=(DAV, CALDAV),
     )
-    assert_empty_reserved_element(tr_elem, "CALDAV:time-range", (DAV, CALDAV))
+    tr = r.one(_CALDAV_TIME_RANGE, "CALDAV:time-range")
+    assert_empty_reserved_element(tr, "CALDAV:time-range", (DAV, CALDAV))
     return FreeBusyQuery(
-        time_range=TimeRange(
-            start=tr_elem.get(CalDavAttr.START), end=tr_elem.get(CalDavAttr.END)
-        )
+        time_range=TimeRange(start=tr.get(CalDavAttr.START), end=tr.get(CalDavAttr.END))
+    )
+
+
+def parse_sync_collection(xml_bytes: bytes) -> SyncCollectionQuery:
+    """Parse a <DAV:sync-collection> REPORT request XML body into a SyncCollectionQuery IR object."""
+    sync_token, sync_level, limit, prop_elem = parse_sync_collection_elements(xml_bytes)
+    props, cal_data_spec = parse_report_props(prop_elem)
+    return SyncCollectionQuery(
+        sync_token=sync_token,
+        sync_level=sync_level,
+        limit=limit,
+        props=props,
+        calendar_data_spec=cal_data_spec,
     )
 
 
 def build_free_busy_query_xml(time_start: str, time_end: str) -> bytes:
     """Build a <C:free-busy-query> REPORT request XML body (RFC 4791 §7.10)."""
-    root = ET.Element(CALDAV_FREE_BUSY_QUERY)
-    ET.SubElement(
-        root,
-        _CALDAV_TIME_RANGE,
-        attrib={CalDavAttr.START: time_start, CalDavAttr.END: time_end},
+    return serialize_xml(
+        el(
+            CALDAV_FREE_BUSY_QUERY,
+            el(
+                _CALDAV_TIME_RANGE,
+                attrib={CalDavAttr.START: time_start, CalDavAttr.END: time_end},
+            ),
+        )
     )
-    return serialize_xml(root)
 
 
 def build_calendar_query_xml(
@@ -332,25 +287,8 @@ def build_calendar_query_xml(
     props: Sequence[PropertyTag] | None = None,
     uid: str | None = None,
 ) -> bytes:
-    """Build a <C:calendar-query> REPORT request XML body.
-
-    When `uid` is provided, emits an RFC 4791 §7.8.6 `i;octet` `prop-filter` on
-    `UID`. Note that `text-match` performs substring matching per RFC 4791 §9.7.5,
-    so callers requiring exact equality must verify the returned UIDs locally.
-    """
-    root = ET.Element(CALDAV_CALENDAR_QUERY)
-    append_prop_elements(root, _DEFAULT_REPORT_PROPS if props is None else props)
-
-    filter_elem = ET.SubElement(root, _CALDAV_FILTER)
-    vcal_filter = ET.SubElement(
-        filter_elem,
-        _CALDAV_COMP_FILTER,
-        attrib={CalDavAttr.NAME: ICalComponent.VCALENDAR},
-    )
-    comp_elem = ET.SubElement(
-        vcal_filter, _CALDAV_COMP_FILTER, attrib={CalDavAttr.NAME: component}
-    )
-
+    """Build a <C:calendar-query> REPORT request XML body."""
+    uid_el: ET.Element | None = None
     if uid is not None:
         if not uid or uid != uid.strip():
             raise ValueError(
@@ -358,24 +296,36 @@ def build_calendar_query_xml(
             )
         if _INVALID_XML_UID_CHAR_RE.search(uid):
             raise ValueError(f"uid contains disallowed characters: {uid!r}")
-        prop_filter = ET.SubElement(
-            comp_elem, _CALDAV_PROP_FILTER, attrib={CalDavAttr.NAME: ICalProp.UID}
+        uid_el = el(
+            _CALDAV_PROP_FILTER,
+            el(
+                _CALDAV_TEXT_MATCH,
+                text=uid,
+                attrib={CalDavAttr.COLLATION: Collation.OCTET},
+            ),
+            attrib={CalDavAttr.NAME: ICalProp.UID},
         )
-        tm = ET.SubElement(
-            prop_filter,
-            _CALDAV_TEXT_MATCH,
-            attrib={CalDavAttr.COLLATION: Collation.OCTET},
+    tr_attrib: dict[str, str] = {
+        k: v
+        for k, v in ((CalDavAttr.START, time_start), (CalDavAttr.END, time_end))
+        if v
+    }
+    tr_el = el(_CALDAV_TIME_RANGE, attrib=tr_attrib) if tr_attrib else None
+    comp_el = el(
+        _CALDAV_COMP_FILTER, uid_el, tr_el, attrib={CalDavAttr.NAME: component}
+    )
+    root = el(CALDAV_CALENDAR_QUERY)
+    append_prop_elements(root, _DEFAULT_REPORT_PROPS if props is None else props)
+    root.append(
+        el(
+            _CALDAV_FILTER,
+            el(
+                _CALDAV_COMP_FILTER,
+                comp_el,
+                attrib={CalDavAttr.NAME: ICalComponent.VCALENDAR},
+            ),
         )
-        tm.text = uid
-
-    if time_start or time_end:
-        tr_attrib: dict[str, str] = {}
-        if time_start:
-            tr_attrib[CalDavAttr.START] = time_start
-        if time_end:
-            tr_attrib[CalDavAttr.END] = time_end
-        ET.SubElement(comp_elem, _CALDAV_TIME_RANGE, attrib=tr_attrib)
-
+    )
     return serialize_xml(root)
 
 
@@ -384,10 +334,9 @@ def build_calendar_multiget_xml(
     props: Sequence[PropertyTag] | None = None,
 ) -> bytes:
     """Build a <C:calendar-multiget> REPORT request XML body."""
-    root = ET.Element(CALDAV_CALENDAR_MULTIGET)
+    root = el(CALDAV_CALENDAR_MULTIGET)
     append_prop_elements(root, _DEFAULT_REPORT_PROPS if props is None else props)
-    for href in hrefs:
-        ET.SubElement(root, DAV_HREF).text = href
+    root.extend(el(DAV_HREF, text=href) for href in hrefs)
     return serialize_xml(root)
 
 
@@ -395,45 +344,79 @@ def build_report_response(
     multistatus: ReportMultiStatus, *, base_path: str = ""
 ) -> bytes:
     """Build a 207 Multi-Status XML response body for a REPORT result."""
-    root = ET.Element(DAV_MULTISTATUS)
+    responses: list[ET.Element] = []
     for resource in multistatus.responses:
-        resp = ET.SubElement(root, DAV_RESPONSE)
-        append_href(resp, resource.href, base_path=base_path)
-
+        resp = build_response_element(resource.href, base_path=base_path)
         prop_elems: list[ET.Element] = []
         if multistatus.include_etag:
-            etag_elem = ET.Element(_DAV_GETETAG)
-            etag_elem.text = format_etag(resource.etag)
-            prop_elems.append(etag_elem)
+            prop_elems.append(el(_DAV_GETETAG, text=format_etag(resource.etag)))
         if resource.ics_data is not None:
-            cal_data = ET.Element(_CALDAV_CALENDAR_DATA)
-            cal_data.text = resource.ics_data
-            prop_elems.append(cal_data)
+            prop_elems.append(el(_CALDAV_CALENDAR_DATA, text=resource.ics_data))
         append_propstat(resp, prop_elems, 200)
+        responses.append(resp)
 
     for href in (*multistatus.missing_hrefs, *multistatus.deleted_hrefs):
-        resp = ET.SubElement(root, DAV_RESPONSE)
-        append_href(resp, href, base_path=base_path)
-        ET.SubElement(resp, DAV_STATUS).text = format_http_status(404)
+        responses.append(
+            build_response_element(href, status_code=404, base_path=base_path)
+        )
 
     if multistatus.has_more and multistatus.collection_href:
-        trunc_resp = ET.SubElement(root, DAV_RESPONSE)
-        append_href(trunc_resp, multistatus.collection_href, base_path=base_path)
-        ET.SubElement(trunc_resp, DAV_STATUS).text = format_http_status(507)
-        trunc_err = ET.SubElement(trunc_resp, DAV_ERROR)
-        ET.SubElement(trunc_err, qname(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS))
+        responses.append(
+            build_response_element(
+                multistatus.collection_href,
+                status_code=507,
+                error_child=el(_D(DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS)),
+                base_path=base_path,
+            )
+        )
 
-    if multistatus.sync_token is not None:
-        ET.SubElement(root, DAV_SYNC_TOKEN).text = multistatus.sync_token
+    return build_multistatus_xml(responses, sync_token=multistatus.sync_token)
 
-    return serialize_xml(root)
+
+def _parse_report_resource(resp: RawMultiStatusResponse) -> ReportResource | None:
+    if not resp.href:
+        return None
+    etag = ""
+    ics_data: str | None = None
+    is_ok = False
+    for ps in resp.propstats:
+        if ps.status_code(default=0) == 200:
+            is_ok = True
+            for prop_elem in ps.props:
+                for child in prop_elem:
+                    if child.tag == _DAV_GETETAG and child.text:
+                        etag = unquote_etag(child.text)
+                    elif child.tag == _CALDAV_CALENDAR_DATA:
+                        ics_data = child.text or ""
+    return (
+        ReportResource(href=resp.href, etag=etag, ics_data=ics_data) if is_ok else None
+    )
 
 
 def parse_report_response(xml_bytes: bytes) -> list[ReportResource]:
     """Parse a 207 Multi-Status XML response from a REPORT request."""
-    multistatus = parse_multistatus(xml_bytes)
     return [
         resource
-        for resp in multistatus.responses
-        if (resource := parse_report_resource(resp)) is not None
+        for resp in parse_multistatus(xml_bytes).responses
+        if (resource := _parse_report_resource(resp)) is not None
     ]
+
+
+def parse_sync_collection_page(
+    xml_bytes: bytes, *, collection_url: str | None = None
+) -> SyncCollectionPage:
+    """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT."""
+    page = _parse_webdav_sync_collection_page(xml_bytes, collection_url=collection_url)
+    return SyncCollectionPage(
+        resources=[
+            ReportResource(
+                href=item.href,
+                etag=item.etag,
+                ics_data=item.properties.get(_CALDAV_CALENDAR_DATA_TAG),
+            )
+            for item in page.resources
+        ],
+        sync_token=page.sync_token,
+        has_more=page.has_more,
+        deleted_hrefs=page.deleted_hrefs,
+    )

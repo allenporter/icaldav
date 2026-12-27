@@ -12,8 +12,8 @@ from icaldav.webdav.xml.codec import (
     is_infoset_value,
 )
 from icaldav.webdav.xml.namespaces import DAV, XML_NS, qname
+from icaldav.webdav.xml.propfind import build_resolved_property_element
 from icaldav.webdav.xml.proppatch import build_proppatch_xml, parse_proppatch_request
-from icaldav.xml.propfind import _build_resolved_property_element
 from icaldav.xml.proppatch import (
     build_mkcalendar_xml,
     encode_supported_calendar_component_set,
@@ -101,7 +101,7 @@ def test_parse_proppatch_infoset_xml_lang_and_literal_angle_brackets() -> None:
     assert set_props[tag_literal] == "<b>not-xml</b>"
 
     # Literal angle brackets round-trip as escaped text, NOT child XML elements
-    rendered = _build_resolved_property_element(tag_literal, set_props[tag_literal])
+    rendered = build_resolved_property_element(tag_literal, set_props[tag_literal])
     assert rendered is not None
     assert list(rendered) == []
     assert rendered.text == "<b>not-xml</b>"

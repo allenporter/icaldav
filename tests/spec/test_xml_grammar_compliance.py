@@ -20,6 +20,7 @@ from icaldav.webdav.xml.lock import parse_lock_request, parse_lock_response_xml
 from icaldav.webdav.xml.namespaces import DAV
 from icaldav.webdav.xml.principal_report import (
     parse_acl_principal_prop_set,
+    parse_expand_property,
     parse_principal_match,
     parse_principal_property_search,
     parse_principal_search_property_set,
@@ -32,11 +33,10 @@ from icaldav.xml.proppatch import parse_mkcalendar_request
 from icaldav.xml.report import (
     parse_calendar_multiget,
     parse_calendar_query,
-    parse_expand_property,
     parse_free_busy_query,
     parse_leaf_calendar_multiget,
+    parse_sync_collection,
 )
-from icaldav.xml.sync import parse_sync_collection
 
 _EXT_NS = "urn:example:ext"
 _EXT_TAGS = ("hint", "prop", "set", "remove", "href", "exclusive", "write", "match")

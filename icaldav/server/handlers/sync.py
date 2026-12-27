@@ -52,7 +52,7 @@ from icaldav.webdav.store.types import (
     SyncLimitError,
 )
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
-from icaldav.xml.sync import parse_sync_collection
+from icaldav.xml.report import parse_sync_collection
 
 _DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)

@@ -11,6 +11,7 @@ from icaldav.webdav.engine.acl import (
     SupportedPrivilege,
     flatten_non_abstract_privileges,
 )
+from icaldav.webdav.engine.expand import extract_property_hrefs
 from icaldav.webdav.engine.models import (
     ExpandedPropertyValue,
     PropstatBlock,
@@ -30,7 +31,6 @@ from icaldav.xml.namespaces import (
 )
 from icaldav.xml.propfind import (
     build_propfind_response_xml,
-    extract_property_hrefs,
     parse_multistatus_xml,
 )
 
