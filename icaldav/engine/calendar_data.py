@@ -10,10 +10,10 @@ from ical.parsing.component import ParsedComponent, encode_content, parse_conten
 from ical.parsing.property import ParsedProperty
 from ical.types.duration import DurationEncoder
 
-from icaldav.engine.calendar_expand import (
+from icaldav.engine.calendar_expand import apply_expand
+from icaldav.engine.duration import (
     MAX_EXPAND_INSTANCES,
     ExpansionBudget,
-    apply_expand,
 )
 from icaldav.engine.recurrence_limit import apply_limit_recurrence_set
 from icaldav.engine.time_range import (

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from icaldav.engine import calendar_expand
+from icaldav.engine import duration
 
 from .caldav_bridge import (
     CalDavWireBridge,
@@ -5746,7 +5746,7 @@ async def test_i_query_013_instance_count_limit_returns_postcondition(
     """I-QUERY-013: expanding > MAX_EXPAND_INSTANCES fails with 403/409/507 + postcondition."""
     # Lower the in-process limit so local runs don't expand 50k instances; heavy_ics
     # still carries COUNT=50005 so live external servers hit their real cap.
-    with patch.object(calendar_expand, "MAX_EXPAND_INSTANCES", 50):
+    with patch.object(duration, "MAX_EXPAND_INSTANCES", 50):
         assert (await bridge.request("MKCALENDAR", "/lim/")).status == 201
         heavy_ics = (
             b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//Heavy//EN\r\n"

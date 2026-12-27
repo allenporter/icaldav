@@ -23,7 +23,7 @@ from __future__ import annotations
 import string
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, tzinfo
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
@@ -53,14 +53,13 @@ from icaldav.engine.time_range import (
     ExpansionLimitError,
     InvalidFilterError,
     TimeRange,
-    date_day_bounds_utc,
     matches_comp_time_range,
-    matches_single_comp_time_range,
     parse_ical_temporal,
     parse_strict_utc_timestamp,
     parse_time_range,
     resolve_prop_tz,
     resolve_vtimezones,
+    temporal_overlaps,
     to_utc,
 )
 from icaldav.protocol import ICalComponent, ICalProp
@@ -193,15 +192,7 @@ def _prop_time_range_matches(
         return False
     tz = resolve_prop_tz(prop, ctx.vtimezones(), ctx.default_tz)
     start_dt, end_dt = ctx.prop_ranges[tr]
-    if isinstance(parsed, datetime):
-        prop_utc = (
-            parsed.replace(tzinfo=tz).astimezone(UTC)
-            if parsed.tzinfo is None
-            else parsed.astimezone(UTC)
-        )
-        return start_dt <= prop_utc < end_dt
-    d_start, d_end = date_day_bounds_utc(parsed, tz)
-    return start_dt < d_end and end_dt > d_start
+    return temporal_overlaps(parsed, start_dt, end_dt, tz)
 
 
 def _calendar_component_at(
@@ -255,28 +246,6 @@ def _extract_prop_time_value(
     return None
 
 
-def _value_overlaps_time_range(
-    val: date | datetime, tr: TimeRange, ctx: _EvalContext
-) -> bool:
-    """Evaluate a CALDAV:time-range against a parsed date or date-time value."""
-    start_dt, end_dt = ctx.prop_ranges[tr]
-    if isinstance(val, datetime):
-        try:
-            prop_utc = to_utc(val, ctx.default_tz)
-        except OverflowError:
-            return False
-        return start_dt <= prop_utc < end_dt
-    try:
-        d_start = to_utc(val, ctx.default_tz)
-    except OverflowError:
-        return False
-    try:
-        d_end = to_utc(val + timedelta(days=1), ctx.default_tz)
-    except OverflowError:
-        return end_dt > d_start
-    return start_dt < d_end and end_dt > d_start
-
-
 def _matches_single_prop(
     prop: ParsedProperty,
     pf: PropFilter,
@@ -288,7 +257,7 @@ def _matches_single_prop(
         return False
     if pf.time_range is not None:
         matched_tr = (
-            _value_overlaps_time_range(time_val, pf.time_range, ctx)
+            temporal_overlaps(time_val, *ctx.prop_ranges[pf.time_range], ctx.default_tz)
             if time_val is not None
             else _prop_time_range_matches(prop, pf.time_range, ctx)
         )
@@ -326,8 +295,8 @@ def _matches_prop_filter(
             if model is None:
                 return False
             eff_val = _effective_end_time(model, target, ctx.default_tz)
-            return eff_val is not None and _value_overlaps_time_range(
-                eff_val, pf.time_range, ctx
+            return eff_val is not None and temporal_overlaps(
+                eff_val, *ctx.prop_ranges[pf.time_range], ctx.default_tz
             )
         return False
     time_val = (
@@ -374,18 +343,15 @@ def _matches_child_time_range(
     calendar = ctx.calendar()
     if calendar is None:
         return False
-    if single_match or candidate_idx is None:
-        return matches_comp_time_range(
-            calendar, target, start_dt, end_dt, ctx.default_tz
-        )
-    return matches_single_comp_time_range(
+    return matches_comp_time_range(
         calendar,
         target,
-        candidate_idx,
-        expected_count,
         start_dt,
         end_dt,
         ctx.default_tz,
+        candidate=None
+        if single_match or candidate_idx is None
+        else (candidate_idx, expected_count),
     )
 
 

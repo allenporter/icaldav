@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import TypeVar
 
@@ -12,6 +13,19 @@ from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.duration import add_duration as ical_add_duration
 from ical.types.recur import Frequency, Range, Recur, RecurrenceId
+
+from icaldav.protocol import ICalComponent
+
+type RecurringItem = Event | Todo | Journal
+
+COMP_LIST_ATTRS: dict[str, str] = {
+    ICalComponent.VEVENT: "events",
+    ICalComponent.VTODO: "todos",
+    ICalComponent.VJOURNAL: "journal",
+}
+
+MAX_EXPAND_INSTANCES = 50_000
+"""Maximum total recurrence instances expanded across a single REPORT request."""
 
 MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
@@ -55,6 +69,21 @@ class ExpansionLimitError(ValueError):
     """Raised when a time-range span or recurrence expansion exceeds server limits."""
 
 
+@dataclass
+class ExpansionBudget:
+    """Shared remaining recurrence-instance budget across one REPORT request."""
+
+    remaining: int = field(default_factory=lambda: MAX_EXPAND_INSTANCES)
+
+    def consume(self) -> None:
+        """Decrement the remaining instance budget or raise `ExpansionLimitError`."""
+        self.remaining -= 1
+        if self.remaining < 0:
+            raise ExpansionLimitError(
+                f"Recurrence expansion exceeds limit of {MAX_EXPAND_INSTANCES} instances"
+            )
+
+
 def to_utc(val: date | datetime, default_tz: tzinfo = UTC) -> datetime:
     """Convert an iCalendar date or datetime to a timezone-aware UTC datetime."""
     if isinstance(val, datetime):
@@ -62,6 +91,14 @@ def to_utc(val: date | datetime, default_tz: tzinfo = UTC) -> datetime:
             return val.replace(tzinfo=default_tz).astimezone(UTC)
         return val.astimezone(UTC)
     return datetime(val.year, val.month, val.day, tzinfo=default_tz).astimezone(UTC)
+
+
+def to_utc_clamped(val: date | datetime, default_tz: tzinfo) -> datetime:
+    """Convert `val` to UTC, clamping boundary year 0001/9999 overflows."""
+    try:
+        return to_utc(val, default_tz)
+    except OverflowError:
+        return MIN_DT if val.year < 5000 else MAX_DT
 
 
 def pad_time_window(
@@ -109,7 +146,6 @@ def _normalize_exdate_for_master(
     return (rid_val,)
 
 
-_ItemT = TypeVar("_ItemT", Event, Todo, Journal)
 _BoundItemT = TypeVar("_BoundItemT", bound=Event | Todo | Journal)
 
 
@@ -215,23 +251,34 @@ def check_pre_window_recurrence(
 
 
 def bounded_overlapping(
-    items: Sequence[_ItemT],
+    items: Sequence[_BoundItemT],
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
     *,
     max_instances: int = MAX_TIMELINE_INSTANCES,
-) -> Iterator[_ItemT]:
+    budget: ExpansionBudget | None = None,
+    pre_window_cutoff: datetime | None = None,
+) -> Iterator[_BoundItemT]:
     """Yield overlapping timeline instances while enforcing pre-window and yield limits."""
-    check_pre_window_recurrence(items, start_dt, default_tz, max_steps=max_instances)
+    cutoff = start_dt if pre_window_cutoff is None else pre_window_cutoff
+    check_pre_window_recurrence(items, cutoff, default_tz, max_steps=max_instances)
     count = 0
     for inst in generic_timeline(list(items), default_tz).overlapping(start_dt, end_dt):
-        count += 1
-        if count > max_instances:
-            raise ExpansionLimitError(
-                f"Recurrence expansion exceeds limit of {max_instances} instances"
-            )
+        if budget is not None:
+            budget.consume()
+        else:
+            count += 1
+            if count > max_instances:
+                raise ExpansionLimitError(
+                    f"Recurrence expansion exceeds limit of {max_instances} instances"
+                )
         yield inst
+
+
+def is_recurring(item: RecurringItem) -> bool:
+    """Return True if `item` defines a recurrence set via RRULE or RDATE."""
+    return item.dtstart is not None and (item.rrule is not None or bool(item.rdate))
 
 
 def is_this_and_future(item: Event | Todo | Journal) -> bool:

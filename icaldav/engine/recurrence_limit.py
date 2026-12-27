@@ -9,31 +9,26 @@ from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
 from ical.parsing.component import ParsedComponent
-from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.duration import Duration
 from ical.types.period import Period
 from ical.types.recur import RecurrenceId
 
-from icaldav.engine.calendar_expand import (
-    COMP_LIST_ATTRS,
-    ExpansionBudget,
-)
 from icaldav.engine.duration import (
+    COMP_LIST_ATTRS,
     MAX_DT,
-    check_pre_window_recurrence,
+    ExpansionBudget,
+    RecurringItem,
+    bounded_overlapping,
     is_this_and_future,
     pad_time_window,
-)
-from icaldav.engine.recurrence_overlap import (
-    RecurringItem,
-    item_overlaps_window,
     to_utc_clamped,
 )
 from icaldav.engine.time_range import (
     MAX_EXPANSION_RANGE,
     ExpansionLimitError,
     TimeRange,
+    item_overlaps_window,
     parse_time_range,
 )
 
@@ -152,9 +147,14 @@ def _this_and_future_impacts(
         ([master, override], True, override_cutoff),
     ):
         try:
-            check_pre_window_recurrence(items, pre_cutoff, default_tz)
-            for inst in generic_timeline(items, default_tz).overlapping(w_start, w_end):
-                budget.consume()
+            for inst in bounded_overlapping(
+                items,
+                w_start,
+                w_end,
+                default_tz,
+                budget=budget,
+                pre_window_cutoff=pre_cutoff,
+            ):
                 if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
                     continue
                 anchor = (
@@ -175,7 +175,6 @@ def _this_and_future_impacts(
 
 
 def _override_impacts_range(
-    raw_comp: ParsedComponent,
     master: RecurringItem | None,
     override: RecurringItem,
     start_dt: datetime,
@@ -246,7 +245,6 @@ def apply_limit_recurrence_set(
                 continue
             master = masters_by_uid.get(item.uid) if item.uid is not None else None
             if _override_impacts_range(
-                raw_comp,
                 master,
                 item,
                 start_dt,
