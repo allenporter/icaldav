@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import nullcontext
+from urllib.parse import unquote
 
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     default_owner_acl,
     normalize_principal_href,
+    parse_safe_href,
     principal_matches,
 )
 from icaldav.webdav.engine.expand import (
@@ -26,7 +28,9 @@ from icaldav.webdav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.webdav.engine.paths import (
+    is_same_origin_url,
     normalize_decoded_local_path,
+    prefix_wire_href,
     resolve_internal_href,
     resolve_local_href,
 )
@@ -41,7 +45,13 @@ from icaldav.webdav.engine.property_specs import (
     WebDavResourceTarget,
 )
 from icaldav.webdav.engine.propfind import PropfindDeps, build_resource_target
-from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, is_infoset_value
+from icaldav.webdav.protocol import (
+    DAV,
+    DavPrivilege,
+    DavProp,
+    encode_wire_href,
+    is_infoset_value,
+)
 from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -116,6 +126,39 @@ def _extract_property_ace_href(
     return hrefs[0], is_infoset_value(raw_val)
 
 
+def _format_origin_base(origin: tuple[str, str, int]) -> str:
+    """Format `(scheme, host, port)` as a URL origin omitting default HTTP/HTTPS ports."""
+    scheme, host, port = origin
+    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    if port == default_port:
+        return f"{scheme}://{formatted_host}"
+    return f"{scheme}://{formatted_host}:{port}"
+
+
+def _promote_to_absolute_href(
+    href: str, origin: tuple[str, str, int], base_path: str
+) -> str:
+    """Promote a validated local path-absolute `href` to a percent-encoded absolute URI."""
+    return (
+        f"{_format_origin_base(origin)}"
+        f"{encode_wire_href(prefix_wire_href(href, base_path))}"
+    )
+
+
+def _is_valid_external_http_url(
+    raw: str, origin: tuple[str, str, int] | None, base_path: str
+) -> bool:
+    """Return True for safe cross-origin `http(s)` URIs without dot-segments or mismatched `base_path`."""
+    parsed = parse_safe_href(raw)
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    # Skip same-origin URLs rejected above (e.g. wrong mount prefix) instead of emitting a 404 alias.
+    if base_path and is_same_origin_url(parsed, origin):
+        return False
+    return all(unquote(seg) not in (".", "..") for seg in parsed.path.split("/"))
+
+
 def _resolve_ace_principal_ref(
     state: ExpandState,
     target: WebDavResourceTarget,
@@ -136,23 +179,18 @@ def _resolve_ace_principal_ref(
     cleaned = raw_href.strip() if raw_href else ""
     if not cleaned:
         return None
+    is_local_path = cleaned.startswith("/") and not cleaned.startswith("//")
     local_href = (
-        resolve_local_href(cleaned, state.origin, base_path=state.base_path)
-        if is_dead_xml
-        else resolve_internal_href(cleaned, state.origin)
+        normalize_decoded_local_path(cleaned)
+        if is_local_path and not is_dead_xml
+        else resolve_local_href(cleaned, state.origin, base_path=state.base_path)
     )
-    # Skip cross-prefix path-absolute dead-XML hrefs rather than fabricating <base_path>/other/... on output.
-    if (
-        local_href is None
-        and is_dead_xml
-        and state.base_path
-        and cleaned.startswith("/")
-        and not cleaned.startswith("//")
+    if local_href is None and not _is_valid_external_http_url(
+        cleaned, state.origin, state.base_path
     ):
         return None
-    display_href = (
-        local_href if local_href is not None and cleaned.startswith("/") else cleaned
-    )
+    # Use canonical path-absolute form for local refs so same-origin absolute ACEs match 200 entries.
+    display_href = local_href if local_href is not None else cleaned
     dedup_key = (
         normalize_principal_href(local_href) if local_href is not None else cleaned
     )
@@ -254,6 +292,28 @@ async def evaluate_acl_principal_prop_set(
                 )
                 for display_href, local_href in refs
             ]
+            # RFC 4918 §8.3: keep every <DAV:href> in one Multi-Status response in the same format
+            # while retaining seeded non-origin http(s) ACE 404 entries per RFC 3744 §9.2.
+            if state.origin is not None and any(
+                local_href is None for _display_href, local_href in refs
+            ):
+                responses = [
+                    WebDavResourceStatus(
+                        href=(
+                            _promote_to_absolute_href(
+                                resp.href, state.origin, state.base_path
+                            )
+                            if local_href is not None
+                            else resp.href
+                        ),
+                        propstats=resp.propstats,
+                        status_code=resp.status_code,
+                        error_condition=resp.error_condition,
+                    )
+                    for resp, (_display_href, local_href) in zip(
+                        responses, refs, strict=True
+                    )
+                ]
     return WebDavMultiStatus(responses=responses)
 
 

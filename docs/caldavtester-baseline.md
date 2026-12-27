@@ -50,13 +50,13 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/options.xml` | 4 | 0 | 0 | 0 | Clean pass. |
 | `CalDAV/delete.xml` | 3 | 0 | 0 | 0 | Clean pass. |
 | `CalDAV/ical-client.xml` | 6 | 0 | 0 | 0 | Clean pass with `allow_anonymous=False`. |
-| `CalDAV/proppatch.xml` | 7 | 1 | 0 | 0 | `xml:lang` attribute serialization check mismatch. |
+| `CalDAV/proppatch.xml` | 7 | 1 | 0 | 0 | Server emits valid XML 1.0 `<d:details xml:lang="en">My Name</d:details>`; upstream checks literal single-quoted `"details xml:lang='en'"`. |
 | `CalDAV/copymove.xml` | 15 | 1 | 0 | 1 | `MOVE` test 5 expects Apple's `403` on `Overwrite: T` same-UID replace (RFC 4918 §9.9.4 mandates `204`). |
 | `CalDAV/ctag.xml` | 18 | 5 | 0 | 0 | Cross-user/scheduling CTag checks. |
 | `CalDAV/mkcalendar.xml` | 12 | 7 | 0 | 2 | Duplicate-collection `405` checks, `read-free-busy`, component-set error cases. |
 | `CalDAV/propfind.xml` | 18 | 8 | 0 | 1 | `getcontentlength` on collections, missing `/calendars/__uids__/`, and omitted `Depth` policy. |
 | `CalDAV/errors.xml` | 35 | 11 | 0 | 29 | Validation error bodies, `calendar-data`, and `valid-filter` cases. |
-| `CalDAV/put.xml` | 19 | 18 | 0 | 7 | `getcontenttype` format and strict iCalendar rejection. |
+| `CalDAV/put.xml` | 19 | 18 | 0 | 7 | Audited: 0 RFC 4918 §9.7 bugs (13 RFC 5545 `DTSTART`/`DTEND`/`DUE` mismatch 403s, 1 `text/calendar; charset=utf-8` OWS difference, 4 relaxed parsing / `X-` `VALUE` / RFC 6868 caret encoding). |
 | `CalDAV/conditional.xml` | 1 | 2 | 0 | 0 | Expects `Last-Modified` / `304` on `PROPFIND` (Apple extension; not required by RFC 4918 §8.8/§15.7 or RFC 9110 §13.1.3). |
 | `CalDAV/current-user-principal.xml` | 1 | 2 | 0 | 1 | `/principals/` collection handling and unauthenticated discovery. |
 | `CalDAV/encodedURIs.xml` | 7 | 13 | 0 | 1 | Raw-space `Destination` / `Location`, cascading `MOVE`, omitted `Depth`, and home-collection `calendar-multiget` policy. |
@@ -80,8 +80,8 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 - **`getcontentlength` on collections (`propfind.xml`)**: Returned as missing (`404` propstat) relative to `CalDAVTester`'s expectations on `/calendars/users/user01/` and `/calendars/users/user01/calendar/`.
 - **Validation & precondition errors (`errors.xml`, `put.xml`, `vtodos.xml`, `proppatch.xml`)**:
   - `errors.xml`: several invalid payloads (`PUT` 13/16/17) are accepted with `201`, `REPORT/calendar-data` 1–4 return `207`, and `REPORT/filter` 8 returns a different error element than `<C:valid-filter>`.
-  - `put.xml` & `vtodos.xml`: several legacy Apple `VEVENT`/`VTODO` fixtures are rejected with `403`, and `getcontenttype` formatting differs on parameterized `Content-Type` (`text/calendar;charset=utf-8`).
-  - `proppatch.xml`: attribute serialization differs from `"details xml:lang='en'"`.
+  - `put.xml` & `vtodos.xml`: none of the 18 `CalDAV/put.xml` failures are RFC 4918 §9.7 bugs — `Problem VEVENTs` #2–#10 (9) and `Problem VTODOs` #8/#10/#11/#12 (4) return `403` for RFC 5545 §3.8.2.2/§3.8.2.3 mismatched `DATE`/`DATE-TIME` or floating/aware `DTSTART`/`DTEND`/`DUE` combinations, `PUT with Content-Type parameters` #3 expects `text/calendar;charset=utf-8` without optional RFC 9110 §8.3.1 whitespace (`text/calendar; charset=utf-8`), `PUT with relaxed parsing` #1–#2 require relaxed non-conformant parsing, and the remaining 2 exercise `X-` `VALUE != TEXT` and RFC 6868 `^` parameter encoding.
+  - `proppatch.xml`: test `prop patch property attributes` #1 emits RFC 4918 / XML 1.0 compliant `<d:details xml:lang="en">My Name</d:details>`, while upstream performs a raw substring check for single-quoted prefixless `"details xml:lang='en'"`.
 - **`MOVE` test 5 (`copymove.xml`)**: `CalDAV/copymove.xml` MOVE test 5 (`no-duplicate-uids` excluded) sends `MOVE /calendar/3.ics` → `/calendar2/3.ics` with `Overwrite: T` where both resources carry the same UID and expects `403`. RFC 4918 §9.9.3/§9.9.4 mandates `204 No Content` when overwriting an already-mapped URL (and replacing a resource with the same UID leaves one resource with that UID under RFC 4791 §5.3.2.1).
 - **`/principals/` discovery & `principal-property-search` (`current-user-principal.xml`, `aclreports.xml`)**: In `aclreports.xml`, `PROPFIND /principals/users/` as `user01` passes the ACL check and returns `404` (causing `supported-report-set` test 2 to fail before inspecting the XML body, even though `CalDavRouter` already registers those reports). Meanwhile, `principal-property-search` tests 3–6 run as `testadmin` and receive `403 <D:need-privileges>` for `DAV:read` on `/principals/users/` and `/calendars/users/user01/calendar/` because `CalDavRouter` has no admin role override.
 

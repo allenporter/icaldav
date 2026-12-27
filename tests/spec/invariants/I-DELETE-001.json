@@ -1,0 +1,157 @@
+{
+  "id": "I-DELETE-001",
+  "title": "DELETE Mapping Removal, Lock Destruction, and Collection Atomicity",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.6",
+      "line_start": 2678,
+      "line_end": 2686,
+      "quote": "A server processing a successful DELETE request:\n\n      MUST destroy locks rooted on the deleted resource\n\n      MUST remove the mapping from the Request-URI to any resource.\n\n   Thus, after a successful DELETE operation (and in the absence of\n   other actions), a subsequent GET/HEAD/PROPFIND request to the target\n   Request-URI MUST return 404 (Not Found)."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.6.1",
+      "line_start": 2701,
+      "line_end": 2707,
+      "quote": "DELETE instructs that the collection specified in the Request-URI and\n   all resources identified by its internal member URLs are to be\n   deleted.\n\n   If any resource identified by a member URL cannot be deleted, then\n   all of the member's ancestors MUST NOT be deleted, so as to maintain\n   URL namespace consistency."
+    }
+  ],
+  "statement": "A successful DELETE on a non-collection resource or collection MUST remove the mapping (so subsequent GET, HEAD, and PROPFIND on the target and any deleted descendants return 404) and destroy locks rooted on the deleted resource or subtree. DELETE on an unmapped URL MUST return 404. If a member inside a collection cannot be deleted (for example because it is locked), the collection and all ancestors MUST NOT be deleted (returning 423 or 207 Multi-Status).",
+  "rationale": "Clients rely on DELETE removing URL mappings, clearing obsolete locks so future creates are not blocked, and preserving namespace consistency when a descendant cannot be removed.",
+  "check": "delete_semantics_and_atomicity",
+  "positive_examples": [
+    {
+      "name": "delete-resource-removes-mapping-and-lock",
+      "operation": { "kind": "delete_resource" },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 404,
+        "head_status": 404,
+        "propfind_status": 404,
+        "lock_active": false
+      }
+    },
+    {
+      "name": "delete-collection-removes-subtree-and-locks",
+      "operation": { "kind": "delete_collection" },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 404,
+        "head_status": 404,
+        "propfind_status": 404,
+        "member_statuses": [404, 404],
+        "lock_active": false
+      }
+    },
+    {
+      "name": "delete-missing-returns-404",
+      "operation": { "kind": "delete_missing" },
+      "response": { "status": 404 }
+    },
+    {
+      "name": "delete-blocked-member-preserves-collection-423",
+      "operation": { "kind": "delete_collection_blocked_atomic" },
+      "response": { "status": 423 },
+      "after": {
+        "collection_exists": true,
+        "member_exists": true,
+        "sibling_exists": true
+      }
+    },
+    {
+      "name": "delete-blocked-member-preserves-collection-207",
+      "operation": { "kind": "delete_collection_blocked_atomic" },
+      "response": { "status": 207 },
+      "after": {
+        "collection_exists": true,
+        "member_exists": true,
+        "sibling_exists": true
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "delete-resource-leaves-get-200",
+      "operation": { "kind": "delete_resource" },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 200,
+        "head_status": 404,
+        "propfind_status": 404,
+        "lock_active": false
+      }
+    },
+    {
+      "name": "delete-resource-leaves-lock-active",
+      "operation": { "kind": "delete_resource" },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 404,
+        "head_status": 404,
+        "propfind_status": 404,
+        "lock_active": true
+      }
+    },
+    {
+      "name": "delete-resource-wrong-status",
+      "operation": { "kind": "delete_resource" },
+      "response": { "status": 201 },
+      "after": {
+        "get_status": 404,
+        "head_status": 404,
+        "propfind_status": 404,
+        "lock_active": false
+      }
+    },
+    {
+      "name": "delete-collection-leaves-member-200",
+      "operation": { "kind": "delete_collection" },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 404,
+        "head_status": 404,
+        "propfind_status": 404,
+        "member_statuses": [404, 200],
+        "lock_active": false
+      }
+    },
+    {
+      "name": "delete-missing-returns-204",
+      "operation": { "kind": "delete_missing" },
+      "response": { "status": 204 }
+    },
+    {
+      "name": "delete-blocked-member-unexpected-status",
+      "operation": { "kind": "delete_collection_blocked_atomic" },
+      "response": { "status": 204 },
+      "after": {
+        "collection_exists": true,
+        "member_exists": true,
+        "sibling_exists": true
+      }
+    },
+    {
+      "name": "delete-blocked-member-deletes-ancestor",
+      "operation": { "kind": "delete_collection_blocked_atomic" },
+      "response": { "status": 423 },
+      "after": {
+        "collection_exists": false,
+        "member_exists": true,
+        "sibling_exists": true
+      }
+    },
+    {
+      "name": "delete-blocked-member-drops-sibling",
+      "operation": { "kind": "delete_collection_blocked_atomic" },
+      "response": { "status": 207 },
+      "after": {
+        "collection_exists": true,
+        "member_exists": true,
+        "sibling_exists": false
+      }
+    }
+  ]
+}

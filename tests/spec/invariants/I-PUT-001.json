@@ -1,0 +1,222 @@
+{
+  "id": "I-PUT-001",
+  "title": "PUT Resource Creation, Replacement Property Preservation, Missing Parent 409, and Collection Policy",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.7.1",
+      "line_start": 2780,
+      "line_end": 2782,
+      "quote": "A PUT performed on an existing resource replaces the GET response\n   entity of the resource.  Properties defined on the resource may be\n   recomputed during PUT processing but are not otherwise affected."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.7.1",
+      "line_start": 2787,
+      "line_end": 2789,
+      "quote": "A PUT that would result in the creation of a resource without an\n   appropriately scoped parent collection MUST fail with a 409\n   (Conflict)."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.7.2",
+      "line_start": 2818,
+      "line_end": 2820,
+      "quote": "This specification does not define the behavior of the PUT method for\n   existing collections.  A PUT request to an existing collection MAY be\n   treated as an error (405 Method Not Allowed)."
+    }
+  ],
+  "statement": "PUT to an unmapped non-collection URL under an existing parent MUST return 201 Created and store the entity returned by GET; PUT replacing an existing resource MUST return 200/204, replace the GET entity, and preserve dead properties defined on the resource. PUT creating a resource without an existing parent collection MUST fail with 409 Conflict without creating the parent or target. PUT on an existing collection follows CollectionPutMode (405 under REJECT_405, or any non-5xx server-defined status under MAY_ALLOW).",
+  "rationale": "Consistent PUT creation/replacement semantics prevent lost metadata, accidental implicit collection creation, and ambiguous collection overwrite behavior.",
+  "check": "put_resource_and_collection_semantics",
+  "positive_examples": [
+    {
+      "name": "put-create-201",
+      "operation": {
+        "kind": "put_create_and_replace",
+        "existed": false,
+        "expected_body": "ICS-1"
+      },
+      "response": { "status": 201 },
+      "after": {
+        "get_status": 200,
+        "get_body": "ICS-1"
+      }
+    },
+    {
+      "name": "put-replace-204-preserves-dead-props",
+      "before": {
+        "dead_props": { "{urn:x}tag": "keep" }
+      },
+      "operation": {
+        "kind": "put_create_and_replace",
+        "existed": true,
+        "expected_body": "ICS-2"
+      },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 200,
+        "get_body": "ICS-2",
+        "dead_props": { "{urn:x}tag": "keep" }
+      }
+    },
+    {
+      "name": "put-missing-parent-409",
+      "operation": { "kind": "put_missing_parent" },
+      "response": { "status": 409 },
+      "after": {
+        "parent_exists": false,
+        "target_exists": false
+      }
+    },
+    {
+      "name": "put-existing-collection-405",
+      "operation": { "kind": "put_existing_collection" },
+      "response": { "status": 405 }
+    },
+    {
+      "name": "put-existing-collection-allowed-under-may-allow",
+      "policy_modes": {
+        "collection_put_mode": "MAY_ALLOW"
+      },
+      "operation": { "kind": "put_existing_collection" },
+      "response": { "status": 204 }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "put-create-wrong-status-204",
+      "operation": {
+        "kind": "put_create_and_replace",
+        "existed": false,
+        "expected_body": "ICS-1"
+      },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 200,
+        "get_body": "ICS-1"
+      }
+    },
+    {
+      "name": "put-create-get-status-404",
+      "operation": {
+        "kind": "put_create_and_replace",
+        "existed": false,
+        "expected_body": "ICS-1"
+      },
+      "response": { "status": 201 },
+      "after": {
+        "get_status": 404,
+        "get_body": "ICS-1"
+      }
+    },
+    {
+      "name": "put-create-body-mismatch",
+      "operation": {
+        "kind": "put_create_and_replace",
+        "existed": false,
+        "expected_body": "ICS-1"
+      },
+      "response": { "status": 201 },
+      "after": {
+        "get_status": 200,
+        "get_body": "CORRUPT"
+      }
+    },
+    {
+      "name": "put-replace-drops-dead-prop",
+      "before": {
+        "dead_props": { "{urn:x}tag": "keep" }
+      },
+      "operation": {
+        "kind": "put_create_and_replace",
+        "existed": true,
+        "expected_body": "ICS-2"
+      },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 200,
+        "get_body": "ICS-2",
+        "dead_props": {}
+      }
+    },
+    {
+      "name": "put-replace-omits-dead-props-snapshot",
+      "operation": {
+        "kind": "put_create_and_replace",
+        "existed": true,
+        "expected_body": "ICS-2"
+      },
+      "response": { "status": 204 },
+      "after": {
+        "get_status": 200,
+        "get_body": "ICS-2"
+      }
+    },
+    {
+      "name": "put-replace-returns-201",
+      "before": {
+        "dead_props": { "{urn:x}tag": "keep" }
+      },
+      "operation": {
+        "kind": "put_create_and_replace",
+        "existed": true,
+        "expected_body": "ICS-2"
+      },
+      "response": { "status": 201 },
+      "after": {
+        "get_status": 200,
+        "get_body": "ICS-2",
+        "dead_props": { "{urn:x}tag": "keep" }
+      }
+    },
+    {
+      "name": "put-missing-parent-returns-404",
+      "operation": { "kind": "put_missing_parent" },
+      "response": { "status": 404 },
+      "after": {
+        "parent_exists": false,
+        "target_exists": false
+      }
+    },
+    {
+      "name": "put-missing-parent-auto-creates-parent",
+      "operation": { "kind": "put_missing_parent" },
+      "response": { "status": 409 },
+      "after": {
+        "parent_exists": true,
+        "target_exists": false
+      }
+    },
+    {
+      "name": "put-missing-parent-creates-target",
+      "operation": { "kind": "put_missing_parent" },
+      "response": { "status": 409 },
+      "after": {
+        "parent_exists": false,
+        "target_exists": true
+      }
+    },
+    {
+      "name": "put-existing-collection-204-under-reject-405",
+      "operation": { "kind": "put_existing_collection" },
+      "response": { "status": 204 }
+    },
+    {
+      "name": "put-existing-collection-500-under-may-allow",
+      "policy_modes": {
+        "collection_put_mode": "MAY_ALLOW"
+      },
+      "operation": { "kind": "put_existing_collection" },
+      "response": { "status": 500 }
+    },
+    {
+      "name": "put-existing-collection-100-under-may-allow",
+      "policy_modes": {
+        "collection_put_mode": "MAY_ALLOW"
+      },
+      "operation": { "kind": "put_existing_collection" },
+      "response": { "status": 100 }
+    }
+  ]
+}
