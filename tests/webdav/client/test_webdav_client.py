@@ -7,7 +7,7 @@ import math
 import ssl
 import subprocess
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
@@ -67,6 +67,31 @@ from icaldav.webdav.xml.lock import (
     build_lock_request_xml,
     parse_lock_response_xml,
 )
+from tests.webdav.conftest import AiohttpClientFactory, WebDavTestClient
+
+type WebDavClientFactory = Callable[
+    ..., Awaitable[tuple[WebDavClient, WebDavTestClient]]
+]
+
+
+@pytest.fixture
+async def serve_app(
+    aiohttp_client: AiohttpClientFactory,
+) -> AsyncGenerator[WebDavClientFactory]:
+    """Mount an aiohttp app and return `(WebDavClient, TestClient)` closed on teardown."""
+    async with AsyncExitStack() as stack:
+
+        async def _factory(
+            app: web.Application, **client_kwargs: Any
+        ) -> tuple[WebDavClient, WebDavTestClient]:
+            http = await aiohttp_client(app)
+            client = await stack.enter_async_context(
+                WebDavClient(session=http.session, **client_kwargs)
+            )
+            return client, http
+
+        yield _factory
+
 
 _SAMPLE_LOCK_PROP_XML = (
     b'<?xml version="1.0" encoding="utf-8"?>'
@@ -114,7 +139,9 @@ def test_caldav_exception_aliases_match_webdav() -> None:
     assert CalDavUnsupportedReportError is WebDavUnsupportedReportError
 
 
-async def test_open_get_streams_full_and_204_empty_response() -> None:
+async def test_open_get_streams_full_and_204_empty_response(
+    serve_app: WebDavClientFactory,
+) -> None:
     """open_get streams multi-chunk 200 bodies and accepts 204 for empty resources."""
 
     async def handle_get(request: web.Request) -> web.StreamResponse:
@@ -134,26 +161,22 @@ async def test_open_get_streams_full_and_204_empty_response() -> None:
     app.router.add_get("/file", handle_get)
     app.router.add_get("/empty", handle_get)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        async with client.open_get(str(server.make_url("/file"))) as res:
-            body = b"".join([chunk async for chunk in res.stream])
-            assert res.status == 200
-            assert res.etag == "abc"
-            assert res.content_type == "application/octet-stream"
-            assert body == b"hello world"
+    client, http = await serve_app(app)
+    async with client.open_get(str(http.make_url("/file"))) as res:
+        body = b"".join([chunk async for chunk in res.stream])
+        assert res.status == 200
+        assert res.etag == "abc"
+        assert res.content_type == "application/octet-stream"
+        assert body == b"hello world"
 
-        async with client.open_get(str(server.make_url("/empty"))) as empty_res:
-            empty_body = b"".join([chunk async for chunk in empty_res.stream])
-            assert empty_res.status == 204
-            assert empty_res.etag == 'W/"e0"'
-            assert empty_body == b""
+    async with client.open_get(str(http.make_url("/empty"))) as empty_res:
+        empty_body = b"".join([chunk async for chunk in empty_res.stream])
+        assert empty_res.status == 204
+        assert empty_res.etag == 'W/"e0"'
+        assert empty_body == b""
 
 
-async def test_open_get_byte_range_behavior() -> None:
+async def test_open_get_byte_range_behavior(serve_app: WebDavClientFactory) -> None:
     """open_get translates half-open [start, end) to inclusive HTTP Range headers."""
     seen_ranges: list[str | None] = []
 
@@ -171,34 +194,32 @@ async def test_open_get_byte_range_behavior() -> None:
     app.router.add_get("/partial", handle_get)
     app.router.add_get("/full", handle_get)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        async with client.open_get(
-            str(server.make_url("/full")), byte_range=(0, None)
-        ) as res0:
-            assert res0.status == 200
-            assert b"".join([c async for c in res0.stream]) == b"0123456789"
+    client, http = await serve_app(app)
+    async with client.open_get(
+        str(http.make_url("/full")), byte_range=(0, None)
+    ) as res0:
+        assert res0.status == 200
+        assert b"".join([c async for c in res0.stream]) == b"0123456789"
 
-        async with client.open_get(
-            str(server.make_url("/partial")), byte_range=(2, 6)
-        ) as res_part:
-            assert res_part.status == 206
-            assert res_part.content_range == "bytes 2-5/10"
-            assert b"".join([c async for c in res_part.stream]) == b"cdef"
+    async with client.open_get(
+        str(http.make_url("/partial")), byte_range=(2, 6)
+    ) as res_part:
+        assert res_part.status == 206
+        assert res_part.content_range == "bytes 2-5/10"
+        assert b"".join([c async for c in res_part.stream]) == b"cdef"
 
-        async with client.open_get(
-            str(server.make_url("/full")), byte_range=(1, None)
-        ) as res_ignored:
-            assert res_ignored.status == 200
-            assert res_ignored.content_range is None
+    async with client.open_get(
+        str(http.make_url("/full")), byte_range=(1, None)
+    ) as res_ignored:
+        assert res_ignored.status == 200
+        assert res_ignored.content_range is None
 
     assert seen_ranges == [None, "bytes=2-5", "bytes=1-"]
 
 
-async def test_open_get_accepts_206_when_range_passed_in_headers() -> None:
+async def test_open_get_accepts_206_when_range_passed_in_headers(
+    serve_app: WebDavClientFactory,
+) -> None:
     """open_get accepts 206 Partial Content when Range is passed via headers."""
 
     async def handle_get(_request: web.Request) -> web.Response:
@@ -209,16 +230,12 @@ async def test_open_get_accepts_206_when_range_passed_in_headers() -> None:
     app = web.Application()
     app.router.add_get("/part", handle_get)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        url = str(server.make_url("/part"))
-        async with client.open_get(url, headers={"range": "bytes=2-3"}) as res:
-            assert res.status == 206
-            assert res.content_range == "bytes 2-3/10"
-            assert b"".join([c async for c in res.stream]) == b"cd"
+    client, http = await serve_app(app)
+    url = str(http.make_url("/part"))
+    async with client.open_get(url, headers={"range": "bytes=2-3"}) as res:
+        assert res.status == 206
+        assert res.content_range == "bytes 2-3/10"
+        assert b"".join([c async for c in res.stream]) == b"cd"
 
 
 @pytest.mark.parametrize("bad_range", [(-1, 5), (5, 2), (2, 2), (-1, None)])
@@ -232,7 +249,9 @@ async def test_open_get_rejects_invalid_byte_range(
                 pass
 
 
-async def test_put_stream_chunked_and_content_length_and_preconditions() -> None:
+async def test_put_stream_chunked_and_content_length_and_preconditions(
+    serve_app: WebDavClientFactory,
+) -> None:
     """put_stream supports async streams with or without Content-Length and sends headers."""
     captured: list[tuple[bytes, str | None, str | None, str | None, str | None]] = []
 
@@ -252,25 +271,21 @@ async def test_put_stream_chunked_and_content_length_and_preconditions() -> None
     app = web.Application()
     app.router.add_put("/item", handle_put)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        url = str(server.make_url("/item"))
-        etag1 = await client.put_stream(
-            url,
-            _chunked_bytes((b"abc", b"def")),
-            content_type="text/plain",
-        )
-        etag2 = await client.put_stream(
-            url,
-            _chunked_bytes((b"12", b"345")),
-            content_type="text/plain",
-            content_length=5,
-            etag="prev",
-            if_header="(<urn:uuid:abc>)",
-        )
+    client, http = await serve_app(app)
+    url = str(http.make_url("/item"))
+    etag1 = await client.put_stream(
+        url,
+        _chunked_bytes((b"abc", b"def")),
+        content_type="text/plain",
+    )
+    etag2 = await client.put_stream(
+        url,
+        _chunked_bytes((b"12", b"345")),
+        content_type="text/plain",
+        content_length=5,
+        etag="prev",
+        if_header="(<urn:uuid:abc>)",
+    )
 
     assert etag1 == 'W/"put-1"'
     assert etag2 == 'W/"put-1"'
@@ -289,7 +304,9 @@ async def test_put_stream_rejects_negative_and_mismatched_content_length() -> No
             )
 
 
-async def test_put_stream_preserves_caller_content_type_header() -> None:
+async def test_put_stream_preserves_caller_content_type_header(
+    serve_app: WebDavClientFactory,
+) -> None:
     """put_stream keeps caller headers['Content-Type'] when content_type is omitted."""
     seen_content_types: list[str | None] = []
 
@@ -300,19 +317,17 @@ async def test_put_stream_preserves_caller_content_type_header() -> None:
     app = web.Application()
     app.router.add_put("/item", handle_put)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        url = str(server.make_url("/item"))
-        await client.put_stream(url, b"hi", headers={"content-type": "text/custom"})
-        await client.put_stream(url, b"hi")
+    client, http = await serve_app(app)
+    url = str(http.make_url("/item"))
+    await client.put_stream(url, b"hi", headers={"content-type": "text/custom"})
+    await client.put_stream(url, b"hi")
 
     assert seen_content_types == ["text/custom", "application/octet-stream"]
 
 
-async def test_mkcol_and_namespace_methods_pass_preconditions() -> None:
+async def test_mkcol_and_namespace_methods_pass_preconditions(
+    serve_app: WebDavClientFactory,
+) -> None:
     """mkcol, copy, move, delete, and proppatch send expected HTTP methods and If headers."""
     seen: list[tuple[str, str | None, str | None, bytes]] = []
 
@@ -349,35 +364,29 @@ async def test_mkcol_and_namespace_methods_pass_preconditions() -> None:
     app = web.Application()
     app.router.add_route("*", "/a", handle)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        url = str(server.make_url("/a"))
-        assert (
-            await client.mkcol(
-                url,
-                body=b"<x/>",
-                content_type="application/xml",
-                if_header="(<urn:uuid:1>)",
-            )
-            == 201
-        )
-        assert (
-            await client.copy_resource(url, "/b", if_header="</b/> (<urn:uuid:2>)")
-            == 201
-        )
-        assert (
-            await client.move_resource(url, "/c", if_header="</c/> (<urn:uuid:3>)")
-            == 204
-        )
-        await client.delete_resource(url, if_header="(<urn:uuid:4>)")
-        statuses = await client.proppatch(
+    client, http = await serve_app(app)
+    url = str(http.make_url("/a"))
+    assert (
+        await client.mkcol(
             url,
-            set_props={PropertyTag(DAV, "displayname"): "Name"},
-            if_header="(<urn:uuid:5>)",
+            body=b"<x/>",
+            content_type="application/xml",
+            if_header="(<urn:uuid:1>)",
         )
+        == 201
+    )
+    assert (
+        await client.copy_resource(url, "/b", if_header="</b/> (<urn:uuid:2>)") == 201
+    )
+    assert (
+        await client.move_resource(url, "/c", if_header="</c/> (<urn:uuid:3>)") == 204
+    )
+    await client.delete_resource(url, if_header="(<urn:uuid:4>)")
+    statuses = await client.proppatch(
+        url,
+        set_props={PropertyTag(DAV, "displayname"): "Name"},
+        if_header="(<urn:uuid:5>)",
+    )
 
     assert statuses == {PropertyTag(DAV, "displayname"): 200}
     assert seen[0] == ("MKCOL", "(<urn:uuid:1>)", "application/xml", b"<x/>")
@@ -563,40 +572,40 @@ def test_multistatus_error_truncates_large_summary() -> None:
     assert "(+2 more)" in str(err)
 
 
-async def test_lock_refresh_unlock_loopback_against_server() -> None:
+async def test_lock_refresh_unlock_loopback_against_server(
+    serve_app: WebDavClientFactory,
+) -> None:
     """WebDavClient LOCK, refresh_lock, and UNLOCK work end-to-end against create_app."""
     store = MemoryStore()
     await store.create_collection("/work")
     app = create_app(store, default_user="user")
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        url = str(server.make_url("/work/"))
-        created = await client.lock(
-            url,
-            scope=LockScope.EXCLUSIVE,
-            depth=Depth.INFINITY,
-            timeout="Second-300",
-            owner="user",
-        )
-        assert isinstance(created, LockResult)
-        assert created.status == 200
-        assert created.token.startswith("urn:uuid:")
-        assert created.active_lock is not None
-        assert created.active_lock.scope == "exclusive"
+    client, http = await serve_app(app)
+    url = str(http.make_url("/work/"))
+    created = await client.lock(
+        url,
+        scope=LockScope.EXCLUSIVE,
+        depth=Depth.INFINITY,
+        timeout="Second-300",
+        owner="user",
+    )
+    assert isinstance(created, LockResult)
+    assert created.status == 200
+    assert created.token.startswith("urn:uuid:")
+    assert created.active_lock is not None
+    assert created.active_lock.scope == "exclusive"
 
-        refreshed = await client.refresh_lock(url, created.token, timeout="Second-600")
-        assert refreshed.status == 200
-        assert refreshed.token == created.token
-        assert refreshed.active_lock is not None
+    refreshed = await client.refresh_lock(url, created.token, timeout="Second-600")
+    assert refreshed.status == 200
+    assert refreshed.token == created.token
+    assert refreshed.active_lock is not None
 
-        await client.unlock(url, created.token)
+    await client.unlock(url, created.token)
 
 
-async def test_lock_selects_matching_shared_lock_and_handles_201() -> None:
+async def test_lock_selects_matching_shared_lock_and_handles_201(
+    serve_app: WebDavClientFactory,
+) -> None:
     """lock() returns Lock-Token header match among multiple active locks and accepts 201."""
     expected_token = "urn:uuid:22222222-2222-2222-2222-222222222222"
 
@@ -618,29 +627,27 @@ async def test_lock_selects_matching_shared_lock_and_handles_201() -> None:
     app = web.Application()
     app.router.add_route("LOCK", "/doc.txt", handle_lock)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        url = str(server.make_url("/doc.txt"))
-        result = await client.lock(url, scope=LockScope.SHARED, depth=Depth.ZERO)
-        assert result.status == 201
-        assert result.token == expected_token
-        assert len(result.locks) == 2
-        assert result.active_lock is not None
-        assert result.active_lock.depth == "infinity"
-        assert result.active_lock.owner_xml == (
-            '<d:owner xmlns:d="DAV:" xml:lang="en">'
-            "<d:href>mailto:alice@example.com</d:href></d:owner>"
-        )
-        assert not result.active_lock.owner_xml.startswith("\x00")
+    client, http = await serve_app(app)
+    url = str(http.make_url("/doc.txt"))
+    result = await client.lock(url, scope=LockScope.SHARED, depth=Depth.ZERO)
+    assert result.status == 201
+    assert result.token == expected_token
+    assert len(result.locks) == 2
+    assert result.active_lock is not None
+    assert result.active_lock.depth == "infinity"
+    assert result.active_lock.owner_xml == (
+        '<d:owner xmlns:d="DAV:" xml:lang="en">'
+        "<d:href>mailto:alice@example.com</d:href></d:owner>"
+    )
+    assert not result.active_lock.owner_xml.startswith("\x00")
 
-        refreshed = await client.refresh_lock(url, expected_token, timeout="Infinite")
-        assert refreshed.token == expected_token
+    refreshed = await client.refresh_lock(url, expected_token, timeout="Infinite")
+    assert refreshed.token == expected_token
 
 
-async def test_lock_rejects_207_multistatus_and_missing_lock_token() -> None:
+async def test_lock_rejects_207_multistatus_and_missing_lock_token(
+    serve_app: WebDavClientFactory,
+) -> None:
     """lock() raises on 207 partial failure and on missing Lock-Token header."""
 
     async def handle_207(_request: web.Request) -> web.Response:
@@ -655,17 +662,13 @@ async def test_lock_rejects_207_multistatus_and_missing_lock_token() -> None:
     app.router.add_route("LOCK", "/conflict", handle_207)
     app.router.add_route("LOCK", "/missing-token", handle_no_token)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        with pytest.raises(aiohttp.ClientResponseError) as exc_207:
-            await client.lock(str(server.make_url("/conflict")))
-        assert exc_207.value.status == 207
+    client, http = await serve_app(app)
+    with pytest.raises(aiohttp.ClientResponseError) as exc_207:
+        await client.lock(str(http.make_url("/conflict")))
+    assert exc_207.value.status == 207
 
-        with pytest.raises(WebDavError, match="Lock-Token"):
-            await client.lock(str(server.make_url("/missing-token")))
+    with pytest.raises(WebDavError, match="Lock-Token"):
+        await client.lock(str(http.make_url("/missing-token")))
 
 
 @pytest.mark.parametrize(
@@ -713,7 +716,9 @@ def test_parse_lock_response_rejects_nested_timeout_and_empty_discovery() -> Non
     assert validate_lock_timeout(" Second-60 , Infinite \r\n") == "Second-60, Infinite"
 
 
-async def test_lock_rejects_empty_lockdiscovery_response() -> None:
+async def test_lock_rejects_empty_lockdiscovery_response(
+    serve_app: WebDavClientFactory,
+) -> None:
     """lock() fails loudly when the server returns an empty DAV:lockdiscovery."""
 
     async def handle_empty_lock(_request: web.Request) -> web.Response:
@@ -727,16 +732,14 @@ async def test_lock_rejects_empty_lockdiscovery_response() -> None:
     app = web.Application()
     app.router.add_route("LOCK", "/empty-disc", handle_empty_lock)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        with pytest.raises(WebDavError, match="empty DAV:lockdiscovery"):
-            await client.lock(str(server.make_url("/empty-disc")))
+    client, http = await serve_app(app)
+    with pytest.raises(WebDavError, match="empty DAV:lockdiscovery"):
+        await client.lock(str(http.make_url("/empty-disc")))
 
 
-async def test_unlock_rejects_invalid_token_and_non_204() -> None:
+async def test_unlock_rejects_invalid_token_and_non_204(
+    serve_app: WebDavClientFactory,
+) -> None:
     """unlock() rejects malformed tokens and non-204 responses."""
 
     async def handle_unlock(_request: web.Request) -> web.Response:
@@ -745,23 +748,21 @@ async def test_unlock_rejects_invalid_token_and_non_204() -> None:
     app = web.Application()
     app.router.add_route("UNLOCK", "/doc", handle_unlock)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        with pytest.raises(ValueError, match="Invalid lock token"):
-            await client.unlock(str(server.make_url("/doc")), "not a uri")
+    client, http = await serve_app(app)
+    with pytest.raises(ValueError, match="Invalid lock token"):
+        await client.unlock(str(http.make_url("/doc")), "not a uri")
 
-        with pytest.raises(aiohttp.ClientResponseError) as exc:
-            await client.unlock(
-                str(server.make_url("/doc")),
-                "urn:uuid:11111111-1111-1111-1111-111111111111",
-            )
-        assert exc.value.status == 200
+    with pytest.raises(aiohttp.ClientResponseError) as exc:
+        await client.unlock(
+            str(http.make_url("/doc")),
+            "urn:uuid:11111111-1111-1111-1111-111111111111",
+        )
+    assert exc.value.status == 200
 
 
-async def test_sync_collection_auto_paginate_and_verbatim_custom_props() -> None:
+async def test_sync_collection_auto_paginate_and_verbatim_custom_props(
+    serve_app: WebDavClientFactory,
+) -> None:
     """sync_collection follows 507 pagination, reconciles deletes, and preserves raw prop text."""
     calls: list[bytes] = []
     custom_tag = PropertyTag("urn:test", "payload")
@@ -805,16 +806,12 @@ async def test_sync_collection_auto_paginate_and_verbatim_custom_props() -> None
     app = web.Application()
     app.router.add_route("REPORT", "/col", handle_report)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        page = await client.sync_collection(
-            str(server.make_url("/col")),
-            auto_paginate=True,
-            props=[PropertyTag(DAV, "getetag"), custom_tag],
-        )
+    client, http = await serve_app(app)
+    page = await client.sync_collection(
+        str(http.make_url("/col")),
+        auto_paginate=True,
+        props=[PropertyTag(DAV, "getetag"), custom_tag],
+    )
 
     assert len(calls) == 2
     assert b"payload" in calls[0]
@@ -827,7 +824,9 @@ async def test_sync_collection_auto_paginate_and_verbatim_custom_props() -> None
     assert page.resources[0].properties[custom_tag] == "  keep spaces\n"
 
 
-async def test_sync_collection_single_page_weak_etag_and_whitespace_cycle() -> None:
+async def test_sync_collection_single_page_weak_etag_and_whitespace_cycle(
+    serve_app: WebDavClientFactory,
+) -> None:
     """sync_collection preserves has_more/weak ETags and detects stripped token cycles."""
 
     async def handle_report(_request: web.Request) -> web.Response:
@@ -850,22 +849,20 @@ async def test_sync_collection_single_page_weak_etag_and_whitespace_cycle() -> N
     app = web.Application()
     app.router.add_route("REPORT", "/col", handle_report)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        url = str(server.make_url("/col"))
-        page = await client.sync_collection(url, sync_token="data:,1")
-        assert page.has_more is True
-        assert page.resources[0].etag == 'W/"weak-1"'
-        assert page.resources[0].properties == {}
+    client, http = await serve_app(app)
+    url = str(http.make_url("/col"))
+    page = await client.sync_collection(url, sync_token="data:,1")
+    assert page.has_more is True
+    assert page.resources[0].etag == 'W/"weak-1"'
+    assert page.resources[0].properties == {}
 
-        with pytest.raises(WebDavError, match="did not return a new sync token"):
-            await client.sync_collection(url, sync_token="data:,1", auto_paginate=True)
+    with pytest.raises(WebDavError, match="did not return a new sync token"):
+        await client.sync_collection(url, sync_token="data:,1", auto_paginate=True)
 
 
-async def test_sync_collection_raises_webdav_precondition_error() -> None:
+async def test_sync_collection_raises_webdav_precondition_error(
+    serve_app: WebDavClientFactory,
+) -> None:
     """sync_collection classifies DAV:valid-sync-token errors as WebDavPreconditionError."""
 
     async def handle_report(_request: web.Request) -> web.Response:
@@ -878,17 +875,15 @@ async def test_sync_collection_raises_webdav_precondition_error() -> None:
     app = web.Application()
     app.router.add_route("REPORT", "/col", handle_report)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        with pytest.raises(WebDavPreconditionError) as exc:
-            await client.sync_collection(str(server.make_url("/col")), sync_token="old")
-        assert "WebDAV precondition failed" in str(exc.value)
+    client, http = await serve_app(app)
+    with pytest.raises(WebDavPreconditionError) as exc:
+        await client.sync_collection(str(http.make_url("/col")), sync_token="old")
+    assert "WebDAV precondition failed" in str(exc.value)
 
 
-async def test_principal_property_search_returns_propfind_items() -> None:
+async def test_principal_property_search_returns_propfind_items(
+    serve_app: WebDavClientFactory,
+) -> None:
     """principal_property_search sends Depth 0 REPORT and parses PropfindItem results."""
     seen_depth: str | None = None
 
@@ -911,14 +906,10 @@ async def test_principal_property_search_returns_propfind_items() -> None:
     app = web.Application()
     app.router.add_route("REPORT", "/principals/", handle_report)
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session) as client,
-    ):
-        items = await client.principal_property_search(
-            str(server.make_url("/principals/")), match="ali"
-        )
+    client, http = await serve_app(app)
+    items = await client.principal_property_search(
+        str(http.make_url("/principals/")), match="ali"
+    )
 
     assert seen_depth == "0"
     assert len(items) == 1
@@ -1281,7 +1272,9 @@ async def test_retry_503_exponential_backoff_capped_at_max_backoff() -> None:
     assert [call.args[0] for call in sleep_mock.await_args_list] == [0.5, 1.0, 1.2]
 
 
-async def test_retry_429_retries_mkcol_but_503_does_not() -> None:
+async def test_retry_429_retries_mkcol_but_503_does_not(
+    serve_app: WebDavClientFactory,
+) -> None:
     """429 retries replayable non-idempotent MKCOL, while 503 does not."""
     statuses: dict[str, list[int]] = {"/rl": [429, 201], "/err": [503, 201]}
 
@@ -1293,17 +1286,11 @@ async def test_retry_429_retries_mkcol_but_503_does_not() -> None:
     app.router.add_route("MKCOL", "/err", handle)
 
     policy = RetryPolicy(max_retries=1, backoff_factor=0.0, jitter=0.0)
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as http,
-        WebDavClient(session=http.session, retry_policy=policy) as client,
-    ):
-        with patch(
-            "icaldav.webdav.client.transport.asyncio.sleep", new_callable=AsyncMock
-        ):
-            assert await client.mkcol(str(server.make_url("/rl"))) == 201
-            with pytest.raises(aiohttp.ClientResponseError) as exc:
-                await client.mkcol(str(server.make_url("/err")))
+    client, http = await serve_app(app, retry_policy=policy)
+    with patch("icaldav.webdav.client.transport.asyncio.sleep", new_callable=AsyncMock):
+        assert await client.mkcol(str(http.make_url("/rl"))) == 201
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            await client.mkcol(str(http.make_url("/err")))
 
     assert exc.value.status == 503
     assert statuses["/rl"] == []
