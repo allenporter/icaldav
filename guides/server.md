@@ -12,10 +12,8 @@ For standalone hosting, pass a store to `create_app` and run it with `aiohttp.we
 from aiohttp import web
 
 from icaldav.server import HttpAuthConfig, create_app
-from icaldav.store import SQLiteStore
-from icaldav.store.sqlite_principal import SQLitePrincipalStore
-from icaldav.store.types import PrincipalInfo
-from icaldav.webdav.server.auth import dict_basic_verifier
+from icaldav.server.auth import dict_basic_verifier
+from icaldav.store import PrincipalInfo, SQLitePrincipalStore, SQLiteStore
 
 
 async def build_app() -> web.Application:
@@ -23,17 +21,14 @@ async def build_app() -> web.Application:
     principal_store = SQLitePrincipalStore(db_path)
     store: SQLiteStore | None = None
     try:
-        try:
-            await principal_store.get_principal("alice")
-        except KeyError:
-            await principal_store.add_principal(
-                PrincipalInfo(
-                    user_id="alice",
-                    principal_path="/principals/alice/",
-                    calendar_home_path="/",
-                    email="mailto:alice@example.com",
-                )
+        alice = await principal_store.ensure_principal(
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
             )
+        )
 
         store = SQLiteStore(db_path)
         auth = HttpAuthConfig(
@@ -46,7 +41,7 @@ async def build_app() -> web.Application:
             store,
             principal_store=principal_store,
             auth=auth,
-            owner_href="/principals/alice/",
+            owner_href=alice.principal_path,
         )
     except BaseException:
         # aiohttp only runs on_cleanup after startup completes.
@@ -82,7 +77,7 @@ parent.add_subapp("/dav", caldav_app)
 
 ## Authentication (`HttpAuthConfig`)
 
-`HttpAuthConfig` from `icaldav.server` accepts `basic_verifier`, `bearer_verifier`, `digest_provider`, or any combination (raising `ValueError` if none is provided). `icaldav.webdav.server.auth` ships constant-time mapping helpers `dict_basic_verifier`, `dict_bearer_verifier`, and `dict_digest_verifier` (with `DigestAuthProvider`), or you can pass custom async callables:
+`HttpAuthConfig` from `icaldav.server` accepts `basic_verifier`, `bearer_verifier`, `digest_provider`, or any combination (raising `ValueError` if none is provided). `icaldav.server.auth` ships constant-time mapping helpers `dict_basic_verifier`, `dict_bearer_verifier`, and `dict_digest_verifier` (with `DigestAuthProvider`), or you can pass custom async callables:
 
 - `BasicVerifier`: `async def verify(username: str, password: str) -> str | None`
 - `BearerVerifier`: `async def verify(token: str) -> str | None`
@@ -101,7 +96,7 @@ Any request carrying a malformed, duplicate, or invalid `Authorization` header a
 
 ## Principals and Fail-Closed RFC 3744 ACLs
 
-Authentication middleware establishes a `user_id` string on the request. `PrincipalStore` (`SQLitePrincipalStore` from `icaldav.store.sqlite_principal` or `InMemoryPrincipalStore` from `icaldav.store.principal`) maps that `user_id` to a `PrincipalInfo`:
+Authentication middleware establishes a `user_id` string on the request. `PrincipalStore` (`SQLitePrincipalStore` or `InMemoryPrincipalStore` from `icaldav.store`) maps that `user_id` to a `PrincipalInfo`:
 
 - `user_id`: identifier returned by your verifier or `default_user`.
 - `principal_path`: canonical URL path (normalized to leading and trailing slashes, such as `"/principals/alice/"`).
@@ -116,7 +111,7 @@ Both `MemoryStore` and `SQLiteStore` implement `AclStore`, so RFC 3744 ACL enfor
 1. Startup fails fast: passing an `AclStore` without `auth` or `default_user` raises `ValueError` instead of serving `403` to every request.
 2. Unknown authenticated users fail closed: if your verifier accepts a `user_id` that does not exist in `principal_store`, privilege checks deny access with `403 <D:need-privileges>` rather than treating the caller as `DAV:unauthenticated`.
 3. Default owner ACL: when no explicit ACL row is stored for a collection or resource, access falls back to `owner_href` (or `default_user`'s principal path when `owner_href` is unset). Pass `owner_href` explicitly when using `auth=HttpAuthConfig(...)`.
-4. Single-user default principal: if you omit `principal_store`, `CalDavRouter` creates an `InMemoryPrincipalStore` seeded only with `user_id="user"` at `/principals/user/`. When using custom usernames (with `auth` or a different `default_user`), always seed matching records in `principal_store`.
+4. Single-user default principal: if you omit `principal_store`, `CalDavRouter` creates an `InMemoryPrincipalStore` seeded with `default_user` (or `user_id="user"` when `default_user` is unset). When using custom usernames with `auth`, always seed matching records in `principal_store`.
 
 ## Storage Backends and Lifecycle
 

@@ -7,9 +7,13 @@ from typing import Any
 
 import pytest
 
-from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.sqlite_principal import SQLitePrincipalStore
-from icaldav.store.types import PrincipalInfo, PrincipalStore
+from icaldav.store import (
+    InMemoryPrincipalStore,
+    PrincipalInfo,
+    PrincipalStore,
+    SQLitePrincipalStore,
+    default_principal,
+)
 
 
 async def test_in_memory_principal_store_default_and_empty() -> None:
@@ -32,6 +36,58 @@ async def test_in_memory_principal_store_default_and_empty() -> None:
             await empty_store.get_principal("user")
     finally:
         await empty_store.close()
+
+
+@pytest.mark.parametrize(
+    ("user_id", "expected_email"),
+    [
+        ("alice", "mailto:alice@localhost"),
+        ("alice@example.com", "mailto:alice@example.com"),
+    ],
+)
+def test_default_principal_builds_canonical_record(
+    user_id: str, expected_email: str
+) -> None:
+    """default_principal builds a canonical PrincipalInfo with root calendar home."""
+    principal = default_principal(user_id)
+    assert principal == PrincipalInfo(
+        user_id=user_id,
+        principal_path=f"/principals/{user_id}/",
+        calendar_home_path="/",
+        email=expected_email,
+        display_name=user_id,
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_user_id",
+    ["", " ", " alice", "alice ", "/", "..", ".", "alice/bob", "alice\\bob"],
+)
+def test_default_principal_rejects_invalid_user_id(bad_user_id: str) -> None:
+    """default_principal rejects empty, whitespace-padded, or path-unsafe user IDs."""
+    with pytest.raises(ValueError, match="single path segment"):
+        default_principal(bad_user_id)
+
+
+async def test_sqlite_principal_store_ensure_principal_idempotent() -> None:
+    """ensure_principal inserts when absent and preserves an existing customized record."""
+    store = SQLitePrincipalStore(":memory:")
+    try:
+        seed = PrincipalInfo(
+            user_id="alice",
+            principal_path="principals/alice",
+            calendar_home_path="/calendars/alice/",
+            email="mailto:alice@example.com",
+            display_name="Alice",
+        )
+        created = await store.ensure_principal(seed)
+        assert created.principal_path == "/principals/alice/"
+        assert created.calendar_home_path == "/calendars/alice/"
+
+        existing = await store.ensure_principal(default_principal("alice"))
+        assert existing == created
+    finally:
+        await store.close()
 
 
 async def test_in_memory_principal_store_add_and_lookup() -> None:

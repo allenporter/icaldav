@@ -141,6 +141,14 @@ async def test_router_unregistered_default_user_fails_closed(
     assert (await client.request("PROPFIND", "/")).status == 403
 
 
+async def test_router_default_user_seeds_default_principal_store(
+    make_client: ClientFactory,
+) -> None:
+    """Omitting principal_store seeds default_user so custom single-user dev mode works."""
+    client = await make_client(principal_store=None, default_user="alice")
+    assert (await client.request("PROPFIND", "/")).status == 207
+
+
 async def test_router_default_max_resource_size_alignment(
     store: MemoryStore, client: ServerTestClient
 ) -> None:

@@ -17,15 +17,27 @@ from icaldav.store.sqlite_principal import (
     _upsert_principal,
 )
 from icaldav.store.types import PrincipalInfo
+from icaldav.webdav.protocol import is_valid_path_segment
 from icaldav.webdav.store.sqlite_base import transaction_scope
 
-_DEFAULT_PRINCIPAL = PrincipalInfo(
-    user_id="user",
-    principal_path="/principals/user/",
-    calendar_home_path="/",
-    email="mailto:user@localhost",
-    display_name="user",
-)
+
+def default_principal(user_id: str = "user") -> PrincipalInfo:
+    """Build a default `PrincipalInfo` with root calendar home for `user_id`."""
+    if not is_valid_path_segment(user_id) or user_id != user_id.strip():
+        raise ValueError(
+            "user_id must be a non-empty single path segment without leading/trailing whitespace"
+        )
+    email = user_id if "@" in user_id else f"{user_id}@localhost"
+    return PrincipalInfo(
+        user_id=user_id,
+        principal_path=f"/principals/{user_id}/",
+        calendar_home_path="/",
+        email=f"mailto:{email}",
+        display_name=user_id,
+    )
+
+
+_DEFAULT_PRINCIPAL = default_principal()
 
 
 class InMemoryPrincipalStore(SQLitePrincipalStore):
@@ -46,4 +58,4 @@ class InMemoryPrincipalStore(SQLitePrincipalStore):
                 await _upsert_principal(conn, p)
 
 
-__all__ = ["InMemoryPrincipalStore"]
+__all__ = ["InMemoryPrincipalStore", "default_principal"]

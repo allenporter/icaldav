@@ -23,7 +23,7 @@ CLI Command Reference & Usage Examples:
 
 2. Server Command (`serve`):
    Launches the embeddable `CalDavRouter` web application live over HTTP.
-   $ icaldav serve [--host HOST] [--port PORT] [--store {memory}]
+   $ icaldav serve [--host HOST] [--port PORT] [--store {memory,sqlite}]
    Example:
      $ icaldav serve --host 127.0.0.1 --port 8080
 

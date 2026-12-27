@@ -18,7 +18,7 @@ from icaldav.server.handlers.collection import CollectionHandler
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.policy import CalDavPolicy
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import InMemoryPrincipalStore, default_principal
 from icaldav.store.types import CalendarStore, PrincipalStore
 from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
@@ -245,7 +245,13 @@ class CalDavRouter:
 
         normalized_owner_href = normalize_owner_href(owner_href)
         normalized_base_path = normalize_base_path(base_path)
-        resolved_principal_store = principal_store or InMemoryPrincipalStore()
+        resolved_principal_store = (
+            principal_store
+            if principal_store is not None
+            else InMemoryPrincipalStore(
+                [default_principal(default_user)] if default_user is not None else None
+            )
+        )
         self.store = store
         self.principal_store = resolved_principal_store
         self.max_resource_size = max_resource_size
