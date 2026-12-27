@@ -12,6 +12,7 @@ from collections.abc import Mapping
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
 from icaldav.engine.filter_spec import Collation
+from icaldav.engine.limits import CalendarLimits, format_utc_datetime
 from icaldav.engine.report_capabilities import (
     BASE_REPORTS,
     CALENDAR_REPORTS,
@@ -171,8 +172,31 @@ def classify_caldav_collection(meta: CollectionMeta) -> str | None:
 
 def build_caldav_property_specs(
     max_resource_size: int | None = None,
+    *,
+    limits: CalendarLimits | None = None,
 ) -> dict[PropertyTag, PropertySpec]:
     """Build CalDAV extension `PropertySpec` entries for merging onto WebDAV specs."""
+    active_limits = limits if limits is not None else CalendarLimits()
+    min_dt_str = (
+        format_utc_datetime(active_limits.min_date_time)
+        if active_limits.min_date_time is not None
+        else None
+    )
+    max_dt_str = (
+        format_utc_datetime(active_limits.max_date_time)
+        if active_limits.max_date_time is not None
+        else None
+    )
+    max_instances_str = (
+        str(active_limits.max_instances)
+        if active_limits.max_instances is not None
+        else None
+    )
+    max_attendees_str = (
+        str(active_limits.max_attendees_per_instance)
+        if active_limits.max_attendees_per_instance is not None
+        else None
+    )
     return {
         PropertyTag(DAV, DavProp.DISPLAYNAME): PropertySpec(
             resolver=_resolve_caldav_displayname
@@ -218,6 +242,34 @@ def build_caldav_property_specs(
             include_in_allprop=False,
             protected=True,
         ),
+        PropertyTag(CALDAV, CalDavProp.MIN_DATE_TIME): PropertySpec(
+            resolver=lambda ctx: (
+                min_dt_str if ctx.collection_kind == CalDavTag.CALENDAR else None
+            ),
+            include_in_allprop=False,
+            protected=True,
+        ),
+        PropertyTag(CALDAV, CalDavProp.MAX_DATE_TIME): PropertySpec(
+            resolver=lambda ctx: (
+                max_dt_str if ctx.collection_kind == CalDavTag.CALENDAR else None
+            ),
+            include_in_allprop=False,
+            protected=True,
+        ),
+        PropertyTag(CALDAV, CalDavProp.MAX_INSTANCES): PropertySpec(
+            resolver=lambda ctx: (
+                max_instances_str if ctx.collection_kind == CalDavTag.CALENDAR else None
+            ),
+            include_in_allprop=False,
+            protected=True,
+        ),
+        PropertyTag(CALDAV, CalDavProp.MAX_ATTENDEES_PER_INSTANCE): PropertySpec(
+            resolver=lambda ctx: (
+                max_attendees_str if ctx.collection_kind == CalDavTag.CALENDAR else None
+            ),
+            include_in_allprop=False,
+            protected=True,
+        ),
         PropertyTag(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET): PropertySpec(
             resolver=lambda ctx: (
                 list(SUPPORTED_COLLATIONS)
@@ -258,11 +310,15 @@ PROPERTY_SPECS: Mapping[PropertyTag, PropertySpec] = merge_property_specs(
 
 def caldav_property_specs(
     max_resource_size: int | None = None,
+    *,
+    limits: CalendarLimits | None = None,
 ) -> Mapping[PropertyTag, PropertySpec]:
     """Return merged WebDAV + CalDAV `PropertySpec` registry."""
-    if max_resource_size is None:
+    if max_resource_size is None and (limits is None or not limits.has_any()):
         return PROPERTY_SPECS
-    return merge_property_specs(build_caldav_property_specs(max_resource_size))
+    return merge_property_specs(
+        build_caldav_property_specs(max_resource_size, limits=limits)
+    )
 
 
 def parse_acl(raw: str | None) -> tuple[AccessControlEntry, ...] | None:

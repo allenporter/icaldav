@@ -3,6 +3,7 @@
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 import aiohttp
 import pytest
@@ -978,3 +979,41 @@ async def test_discovery_rejects_oversized_xml_response() -> None:
     ):
         with pytest.raises(CalDavResponseTooLargeError, match="maximum allowed size"):
             await client.discover_principal(str(server.make_url("")).rstrip("/"))
+
+
+async def test_list_calendars_parses_optional_calendar_limits() -> None:
+    """list_calendars populates RFC 4791 §5.2.6–§5.2.9 limits on CalendarInfo."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    store = MemoryStore()
+    await store.create_collection(
+        CollectionPath(path="/work"), kind=CollectionKind.CALENDAR
+    )
+    app = create_app(
+        store,
+        principal_store=InMemoryPrincipalStore([alice]),
+        default_user="alice",
+        owner_href=alice.principal_path,
+        min_date_time=datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
+        max_date_time=datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
+        max_instances=5,
+        max_attendees_per_instance=12,
+    )
+    async with _client_for(app) as (client, base):
+        calendars = await client.list_calendars(f"{base}/")
+        assert calendars == [
+            CalendarInfo(
+                url=f"{base}/work/",
+                displayname="work",
+                description=None,
+                min_date_time=datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
+                max_date_time=datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
+                max_instances=5,
+                max_attendees_per_instance=12,
+            )
+        ]

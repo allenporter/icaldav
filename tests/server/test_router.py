@@ -4,6 +4,7 @@ import asyncio
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
 
@@ -228,6 +229,24 @@ def test_router_rejects_invalid_max_multiget_hrefs(bad_limit: Any) -> None:
     """CalDavRouter rejects non-positive, boolean, and non-int max_multiget_hrefs values."""
     with pytest.raises(ValueError, match="positive integer"):
         CalDavRouter(MemoryStore(), max_multiget_hrefs=bad_limit)
+
+
+def test_router_validates_calendar_limit_kwargs() -> None:
+    """CalDavRouter rejects invalid optional RFC 4791 §5.2.6–§5.2.9 limit kwargs."""
+    with pytest.raises(ValueError, match="timezone-aware"):
+        CalDavRouter(
+            MemoryStore(), min_date_time=datetime.fromisoformat("2026-01-01T00:00:00")
+        )
+    with pytest.raises(ValueError, match="must not exceed"):
+        CalDavRouter(
+            MemoryStore(),
+            min_date_time=datetime(2027, 1, 1, tzinfo=UTC),
+            max_date_time=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+    with pytest.raises(ValueError, match="positive integer"):
+        CalDavRouter(MemoryStore(), max_instances=True)
+    with pytest.raises(ValueError, match="positive integer"):
+        CalDavRouter(MemoryStore(), max_attendees_per_instance=0)
 
 
 async def test_router_head_on_resource_and_well_known(

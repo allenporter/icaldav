@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 
 from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
+from icaldav.engine.limits import CalendarLimits
 from icaldav.server.asgi import AsgiApp
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
@@ -194,6 +196,10 @@ class CalDavRouter:
         principal_store: PrincipalStore | None = None,
         *,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+        min_date_time: datetime | None = None,
+        max_date_time: datetime | None = None,
+        max_instances: int | None = None,
+        max_attendees_per_instance: int | None = None,
         max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
         max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
         client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
@@ -215,7 +221,9 @@ class CalDavRouter:
         `observers` registers optional `MutationObserver` instances notified
         after committed mutations (see `MutationObserver` and `guides/server.md`).
 
-        Raises `ValueError` if `base_path` is invalid or if neither `auth` nor
+        Raises `ValueError` if `base_path` is invalid, if any calendar limit
+        argument is invalid (naive/sub-second datetime, `min_date_time >
+        max_date_time`, or non-positive/boolean int), or if neither `auth` nor
         `default_user` is configured. Raises `TypeError` if `store` does not
         implement both `WebDavStore` and `AclStore`.
         """
@@ -227,6 +235,12 @@ class CalDavRouter:
             auth=auth,
             default_user=default_user,
         )
+        limits = CalendarLimits(
+            min_date_time=min_date_time,
+            max_date_time=max_date_time,
+            max_instances=max_instances,
+            max_attendees_per_instance=max_attendees_per_instance,
+        )
         webdav_store, acl_store = _validate_caldav_store(store)
 
         normalized_owner_href = normalize_owner_href(owner_href)
@@ -235,6 +249,10 @@ class CalDavRouter:
         self.store = store
         self.principal_store = resolved_principal_store
         self.max_resource_size = max_resource_size
+        self.min_date_time = limits.min_date_time
+        self.max_date_time = limits.max_date_time
+        self.max_instances = limits.max_instances
+        self.max_attendees_per_instance = limits.max_attendees_per_instance
         self.max_multiget_hrefs = max_multiget_hrefs
         self.max_free_busy_instances = max_free_busy_instances
         self.client_max_size = client_max_size
@@ -247,13 +265,16 @@ class CalDavRouter:
             store=store,
             principal_store=resolved_principal_store,
             max_resource_size=max_resource_size,
+            calendar_limits=limits,
             max_multiget_hrefs=max_multiget_hrefs,
             max_free_busy_instances=max_free_busy_instances,
             owner_href=normalized_owner_href,
             default_user=default_user,
             base_path=normalized_base_path,
         )
-        self.policy = CalDavPolicy(store, max_resource_size=max_resource_size)
+        self.policy = CalDavPolicy(
+            store, max_resource_size=max_resource_size, limits=limits
+        )
         self.report_handler = ReportHandler(self.ctx)
         extensions = build_caldav_extensions(self.ctx, self.report_handler)
 
@@ -328,6 +349,10 @@ def create_app(
     principal_store: PrincipalStore | None = None,
     *,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    min_date_time: datetime | None = None,
+    max_date_time: datetime | None = None,
+    max_instances: int | None = None,
+    max_attendees_per_instance: int | None = None,
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
     max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
     client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
@@ -341,15 +366,20 @@ def create_app(
 
     `base_path` specifies an optional decoded path-absolute mount prefix (see
     `CalDavRouter`). `observers` registers optional post-commit `MutationObserver`
-    listeners. Raises `ValueError` if `base_path` is invalid or if neither
-    `auth` nor `default_user` is configured. Raises `TypeError` if `store` does
-    not implement both `WebDavStore` and `AclStore`. The returned app closes
-    `store` and `principal_store` on shutdown.
+    listeners. Raises `ValueError` if `base_path` is invalid, if any calendar
+    limit argument is invalid, or if neither `auth` nor `default_user` is
+    configured. Raises `TypeError` if `store` does not implement both
+    `WebDavStore` and `AclStore`. The returned app closes `store` and
+    `principal_store` on shutdown.
     """
     return CalDavRouter(
         store,
         principal_store=principal_store,
         max_resource_size=max_resource_size,
+        min_date_time=min_date_time,
+        max_date_time=max_date_time,
+        max_instances=max_instances,
+        max_attendees_per_instance=max_attendees_per_instance,
         max_multiget_hrefs=max_multiget_hrefs,
         max_free_busy_instances=max_free_busy_instances,
         client_max_size=client_max_size,
