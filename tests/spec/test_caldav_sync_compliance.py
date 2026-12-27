@@ -526,29 +526,6 @@ async def test_i_sync_005_limit_truncation_507_and_convergence(
     )
 
 
-def _assert_collection_507(entry: VerbatimMultiStatusEntry, has_507: bool) -> None:
-    """Assert a unique, propstat-free direct 507 entry for the collection request-URI."""
-    if has_507:
-        raise AssertionError(f"Duplicate collection 507 entry: {entry!r}")
-    if entry.propstats:
-        raise AssertionError(
-            f"Collection 507 entry must not contain propstats: {entry!r}"
-        )
-    assert len(entry.statuses) == 1 and parse_http_status_code(entry.statuses[0]) == 507
-
-
-def _assert_changed_entry(entry: VerbatimMultiStatusEntry) -> None:
-    """Assert a changed member entry has no direct status and valid propstat statuses."""
-    if entry.statuses:
-        raise AssertionError(
-            f"Changed entry {entry.href!r} must not have direct status: {entry!r}"
-        )
-    for ps in entry.propstats:
-        assert (
-            len(ps.statuses) == 1 and parse_http_status_code(ps.statuses[0]) is not None
-        )
-
-
 def _classify_sync_page(
     body: bytes, collection_href: str
 ) -> tuple[list[str], list[str], bool, str | None]:
@@ -560,10 +537,20 @@ def _classify_sync_page(
     for entry in ms.entries:
         assert entry.href is not None
         if entry.href == collection_href:
-            _assert_collection_507(entry, has_507)
+            assert not has_507, f"Duplicate collection 507 entry: {entry!r}"
+            assert not entry.propstats, f"Collection 507 entry has propstats: {entry!r}"
+            assert (
+                len(entry.statuses) == 1
+                and parse_http_status_code(entry.statuses[0]) == 507
+            )
             has_507 = True
         elif entry.propstats:
-            _assert_changed_entry(entry)
+            assert not entry.statuses, f"Changed entry has direct status: {entry!r}"
+            assert all(
+                len(ps.statuses) == 1
+                and parse_http_status_code(ps.statuses[0]) is not None
+                for ps in entry.propstats
+            )
             changed.append(entry.href)
         elif (
             len(entry.statuses) == 1
