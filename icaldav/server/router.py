@@ -27,7 +27,7 @@ from icaldav.webdav.server.http import (
     parse_destination_and_overwrite,
 )
 from icaldav.webdav.server.observers import MutationObserver
-from icaldav.webdav.server.router import WebDavRouter
+from icaldav.webdav.server.router import WebDavRouter, normalize_owner_href
 from icaldav.webdav.store.protocols import (
     AclStore,
     LockStore,
@@ -40,15 +40,6 @@ from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 _ALLOW_WELL_KNOWN = ", ".join(
     (HttpMethod.OPTIONS, HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PROPFIND)
 )
-
-
-def _normalize_owner_href(owner_href: str | None) -> str | None:
-    if owner_href is None:
-        return None
-    stripped = owner_href.strip().strip("/")
-    if not stripped:
-        raise ValueError("owner_href must be a non-empty principal path")
-    return f"/{stripped}/"
 
 
 def _check_destination_segments(request: web.Request, base_path: str) -> None:
@@ -159,6 +150,41 @@ def _validate_caldav_store(store: CalendarStore) -> tuple[WebDavStore, AclStore]
     return store, store
 
 
+def _validate_caldav_router_args(
+    *,
+    max_resource_size: int | None,
+    max_multiget_hrefs: int | None,
+    max_free_busy_instances: int,
+    client_max_size: int,
+    auth: HttpAuthConfig | None,
+    default_user: str | None,
+) -> None:
+    if max_resource_size is not None and max_resource_size <= 0:
+        raise ValueError(
+            f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
+        )
+    if max_multiget_hrefs is not None and (
+        not isinstance(max_multiget_hrefs, int)
+        or isinstance(max_multiget_hrefs, bool)
+        or max_multiget_hrefs <= 0
+    ):
+        raise ValueError(
+            f"max_multiget_hrefs must be a positive integer or None, got {max_multiget_hrefs!r}"
+        )
+    if max_free_busy_instances <= 0:
+        raise ValueError(
+            f"max_free_busy_instances must be a positive integer, got {max_free_busy_instances!r}"
+        )
+    if client_max_size <= 0:
+        raise ValueError(
+            f"client_max_size must be a positive integer, got {client_max_size!r}"
+        )
+    if auth is not None and default_user is not None:
+        raise ValueError("Cannot combine auth with default_user")
+    if default_user is not None and not default_user.strip():
+        raise ValueError("default_user must be a non-empty user ID")
+
+
 class CalDavRouter:
     """Embeddable CalDAV server router composed on top of `WebDavRouter`."""
 
@@ -193,33 +219,17 @@ class CalDavRouter:
         `default_user` is configured. Raises `TypeError` if `store` does not
         implement both `WebDavStore` and `AclStore`.
         """
-        if max_resource_size is not None and max_resource_size <= 0:
-            raise ValueError(
-                f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
-            )
-        if max_multiget_hrefs is not None and (
-            not isinstance(max_multiget_hrefs, int)
-            or isinstance(max_multiget_hrefs, bool)
-            or max_multiget_hrefs <= 0
-        ):
-            raise ValueError(
-                f"max_multiget_hrefs must be a positive integer or None, got {max_multiget_hrefs!r}"
-            )
-        if max_free_busy_instances <= 0:
-            raise ValueError(
-                f"max_free_busy_instances must be a positive integer, got {max_free_busy_instances!r}"
-            )
-        if client_max_size <= 0:
-            raise ValueError(
-                f"client_max_size must be a positive integer, got {client_max_size!r}"
-            )
-        if auth is not None and default_user is not None:
-            raise ValueError("Cannot combine auth with default_user")
-        if default_user is not None and not default_user.strip():
-            raise ValueError("default_user must be a non-empty user ID")
+        _validate_caldav_router_args(
+            max_resource_size=max_resource_size,
+            max_multiget_hrefs=max_multiget_hrefs,
+            max_free_busy_instances=max_free_busy_instances,
+            client_max_size=client_max_size,
+            auth=auth,
+            default_user=default_user,
+        )
         webdav_store, acl_store = _validate_caldav_store(store)
 
-        normalized_owner_href = _normalize_owner_href(owner_href)
+        normalized_owner_href = normalize_owner_href(owner_href)
         normalized_base_path = normalize_base_path(base_path)
         resolved_principal_store = principal_store or InMemoryPrincipalStore()
         self.store = store

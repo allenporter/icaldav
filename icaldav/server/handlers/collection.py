@@ -7,10 +7,13 @@ from typing import NoReturn
 from aiohttp import web
 
 from icaldav.engine.proppatch import validate_calendar_collection_props
-from icaldav.protocol import CALDAV, CalDavError, CalDavProp
+from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.server.collections import has_calendar_ancestor
 from icaldav.server.context import ServerContext
-from icaldav.server.http import is_valid_collection_segment
+from icaldav.server.http import (
+    calendar_location_not_ok_error,
+    is_valid_collection_segment,
+)
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
@@ -71,12 +74,6 @@ def _mapped_target_error(allow: str, text: str, *, is_calendar: bool) -> DavHttp
     return DavHttpError(405, text, headers={HttpHeader.ALLOW: allow})
 
 
-def _calendar_location_not_ok_error() -> DavHttpError:
-    return DavHttpError.from_dav_error(
-        CALDAV, CalDavError.CALENDAR_COLLECTION_LOCATION_OK, status=403
-    )
-
-
 class CollectionHandler:
     """Handler for `MKCALENDAR` (RFC 4791 §5.3.1) and `/.well-known` `MKCOL` rejection."""
 
@@ -112,9 +109,9 @@ class CollectionHandler:
             self.ctx.store, parent
         )
         if parent_kind is None:
-            raise _calendar_location_not_ok_error()
+            raise calendar_location_not_ok_error()
         if cal_ancestor and parent_kind != CollectionKind.CALENDAR:
-            raise _calendar_location_not_ok_error()
+            raise calendar_location_not_ok_error()
         if (
             await self.webdav_ctx.store.get_resource_meta(
                 ResourcePath(path=coll.canonical)
@@ -125,7 +122,7 @@ class CollectionHandler:
                 build_resource_allow_header(self.webdav_ctx)
             )
         if cal_ancestor:
-            raise _calendar_location_not_ok_error()
+            raise calendar_location_not_ok_error()
         if await self.ctx.store.collection_exists(coll):
             raise _mapped_target_error(
                 build_collection_allow_header(self.webdav_ctx),
@@ -151,7 +148,7 @@ class CollectionHandler:
                 _ALLOW_WELL_KNOWN, "Resource already exists", is_calendar=is_calendar
             )
         if is_calendar:
-            raise _calendar_location_not_ok_error()
+            raise calendar_location_not_ok_error()
         raise DavHttpError(403, "Cannot create collections under /.well-known/")
 
     async def _resolve_target(self, request: web.Request) -> CollectionPath:
@@ -164,7 +161,7 @@ class CollectionHandler:
                 self.webdav_ctx,
                 segments,
                 mapped_error=lambda allow, _text: _resource_must_be_null_error(allow),
-                forbidden_error=_calendar_location_not_ok_error,
+                forbidden_error=calendar_location_not_ok_error,
             )
         if segments[0] == ".well-known":
             await self.reject_well_known_create(request, segments, is_calendar=True)

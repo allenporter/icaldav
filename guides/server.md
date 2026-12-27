@@ -211,7 +211,7 @@ Passing `--password` prints a warning to stderr because command-line arguments a
 
 ## Next Steps
 
-- [Client & Local-First Sync](client-sync.md): Connect `CalDavClient` and `CalDavSyncManager` to your server.
+- [Client & Local-First Sync](client-sync.md): Connect `CalDavClient` and `CalDavCalendar` to your server.
 - [Server Compatibility](compatibility.md): Compare server quirks and live interop coverage.
 - [Architecture](../ARCHITECTURE.md): Inspect the full layer DAG, schema tables, and compliance suites.
 - [Guides Index](index.md): Return to the guides overview.

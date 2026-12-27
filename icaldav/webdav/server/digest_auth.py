@@ -22,6 +22,7 @@ from icaldav.webdav.auth import (
     DigestAlgorithm,
     escape_quoted_string,
     hash_digest_hex,
+    skip_ows,
     validate_realm,
 )
 
@@ -106,13 +107,6 @@ def _is_allowed_quoted_char(ch: str) -> bool:
     )
 
 
-def _skip_ows(header: str, pos: int) -> int:
-    n = len(header)
-    while pos < n and header[pos] in " \t":
-        pos += 1
-    return pos
-
-
 def _read_quoted_value(header: str, pos: int) -> tuple[str, int] | None:
     """Read an RFC 9110 §5.6.4 quoted-string strictly, rejecting control chars."""
     n = len(header)
@@ -161,10 +155,10 @@ def _parse_single_param(
     name_match = _TCHAR_RE.match(credentials, pos)
     if name_match is None:
         return None
-    pos = _skip_ows(credentials, name_match.end())
+    pos = skip_ows(credentials, name_match.end())
     if pos >= n or credentials[pos] != "=":
         return None
-    value_result = _read_param_value(credentials, _skip_ows(credentials, pos + 1))
+    value_result = _read_param_value(credentials, skip_ows(credentials, pos + 1))
     if value_result is None:
         return None
     value, quoted, next_pos = value_result
@@ -174,7 +168,7 @@ def _parse_single_param(
 def _parse_digest_params(credentials: str) -> dict[str, tuple[str, bool]] | None:
     """Strictly parse `Authorization: Digest` auth-params into `{name: (value, quoted)}`."""
     params: dict[str, tuple[str, bool]] = {}
-    pos = _skip_ows(credentials, 0)
+    pos = skip_ows(credentials, 0)
     n = len(credentials)
     if pos >= n:
         return None
@@ -186,12 +180,12 @@ def _parse_digest_params(credentials: str) -> dict[str, tuple[str, bool]] | None
         if name in params:
             return None
         params[name] = (value, quoted)
-        pos = _skip_ows(credentials, pos)
+        pos = skip_ows(credentials, pos)
         if pos >= n:
             break
         if credentials[pos] != ",":
             return None
-        pos = _skip_ows(credentials, pos + 1)
+        pos = skip_ows(credentials, pos + 1)
         if pos >= n:
             return None
     return params

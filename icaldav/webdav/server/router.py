@@ -135,7 +135,8 @@ class _Closable(Protocol):
     def close(self) -> object: ...
 
 
-def _normalize_owner_href(owner_href: str | None) -> str | None:
+def normalize_owner_href(owner_href: str | None) -> str | None:
+    """Normalize an optional principal `owner_href` to `/.../` or raise `ValueError`."""
     if owner_href is None:
         return None
     stripped = owner_href.strip().strip("/")
@@ -222,7 +223,7 @@ class WebDavRouter:
             sync_store=sync_store,
             principal_store=principal_store,
             max_resource_size=max_resource_size,
-            owner_href=_normalize_owner_href(owner_href),
+            owner_href=normalize_owner_href(owner_href),
             default_user=default_user,
             reserved_prefixes=reserved_prefixes,
             base_path=normalized_base_path,
