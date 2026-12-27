@@ -7,6 +7,7 @@ import contextlib
 import os
 import sqlite3
 import sys
+import time
 import weakref
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
@@ -22,6 +23,9 @@ import aiosqlite.core
 from icaldav.webdav.store.types import normalize_path as normalize_path
 
 _MAX_IDLE_CONNECTIONS = 8
+_BUSY_TIMEOUT_MS = 5000
+_WAL_RETRY_INITIAL_DELAY_S = 0.002
+_WAL_RETRY_MAX_DELAY_S = 0.05
 # Headroom below SQLite's historical 999 bound-parameter limit when combined with extra params.
 SQLITE_IN_CHUNK_SIZE = 900
 
@@ -140,6 +144,26 @@ async def _close_quietly(conn: aiosqlite.Connection) -> None:
     """Best-effort connection close without masking the active exception."""
     with contextlib.suppress(sqlite3.Error, ValueError):
         await conn.close()
+
+
+async def _enable_wal_mode(conn: aiosqlite.Connection) -> None:
+    """Switch `conn` to WAL mode, retrying immediate `SQLITE_BUSY` failures."""
+    # SQLite skips busy_timeout when switching from rollback-journal mode to WAL
+    # while another connection holds a write lock or switches concurrently.
+    deadline = time.monotonic() + _BUSY_TIMEOUT_MS / 1000
+    delay = _WAL_RETRY_INITIAL_DELAY_S
+    while True:
+        try:
+            # Finalize the row-returning pragma so a subsequent ROLLBACK cannot revert WAL mode.
+            async with conn.execute("PRAGMA journal_mode = WAL;") as cursor:
+                await cursor.fetchone()
+            return
+        except sqlite3.OperationalError as err:
+            remaining = deadline - time.monotonic()
+            if (err.sqlite_errorcode & 0xFF) != sqlite3.SQLITE_BUSY or remaining <= 0:
+                raise
+            await asyncio.sleep(min(delay, remaining))
+            delay = min(delay * 2, _WAL_RETRY_MAX_DELAY_S)
 
 
 def _is_in_transaction(conn: aiosqlite.Connection) -> bool:
@@ -286,7 +310,7 @@ class SQLiteBase:
         await conn
         try:
             conn.row_factory = sqlite3.Row
-            await conn.execute("PRAGMA busy_timeout = 5000;")
+            await conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS};")
             await conn.execute("PRAGMA foreign_keys = ON;")
         except BaseException:
             await _uninterruptible(_close_quietly(conn))
@@ -313,9 +337,7 @@ class SQLiteBase:
             conn = await self._open_connection()
             try:
                 await self._initialize_schema(conn)
-                # Finalize the row-returning pragma so a subsequent ROLLBACK cannot revert WAL mode.
-                async with conn.execute("PRAGMA journal_mode = WAL;") as cursor:
-                    await cursor.fetchone()
+                await _enable_wal_mode(conn)
                 await self._on_connect(conn)
             except BaseException:
                 await _uninterruptible(_close_quietly(conn))
