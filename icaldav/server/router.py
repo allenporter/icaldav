@@ -267,8 +267,6 @@ class CalDavRouter:
             calendar_limits=limits,
             max_multiget_hrefs=max_multiget_hrefs,
             max_free_busy_instances=max_free_busy_instances,
-            owner_href=normalized_owner_href,
-            default_user=default_user,
             base_path=normalized_base_path,
         )
         self.policy = CalDavPolicy(

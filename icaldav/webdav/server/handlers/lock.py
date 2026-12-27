@@ -47,7 +47,6 @@ from icaldav.webdav.server.locks import (
 )
 from icaldav.webdav.server.streams import (
     empty_byte_stream,
-    has_non_identity_content_encoding,
     has_request_body,
     read_xml_request_body,
 )
@@ -470,9 +469,7 @@ class LockHandler:
         caller = current_user(request)
         async with self.ctx.locked_transaction(write=False):
             await self._check_unlock_access(request, lock_store, target, token, caller)
-        has_body = has_non_identity_content_encoding(request) or await has_request_body(
-            request
-        )
+        has_body = await has_request_body(request)
         async with self.ctx.locked_transaction(write=True):
             covers = await self._check_unlock_access(
                 request, lock_store, target, token, caller
