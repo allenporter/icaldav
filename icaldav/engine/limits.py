@@ -302,22 +302,42 @@ def _count_standard_instances(
     return count
 
 
+def _partition_uid_items(
+    uid_items: list[RecurringItem],
+) -> tuple[list[RecurringItem], list[RecurringItem], list[RecurringItem]]:
+    """Return `(effective_items, dated, undated_todos)` for a single-UID component group."""
+    effective = (
+        [item for item in uid_items if item.recurrence_id is None]
+        if _has_unexpandable_master(uid_items)
+        else uid_items
+    )
+    dated: list[RecurringItem] = []
+    undated_todos: list[RecurringItem] = []
+    for item in effective:
+        if isinstance(item, Todo) and item.dtstart is None:
+            undated_todos.append(item)
+        elif not (isinstance(item, Event) and item.dtstart is None):
+            dated.append(item)
+    return effective, dated, undated_todos
+
+
+def _collect_exclude_ids(
+    uid_items: Sequence[RecurringItem], stray_rrule_ids: set[int]
+) -> list[RecurrenceId]:
+    return [
+        item.recurrence_id
+        for item in uid_items
+        if item.recurrence_id is not None
+        and (is_single_instance_override(item) or id(item) in stray_rrule_ids)
+    ]
+
+
 def _count_uid_instances(
     uid_items: list[RecurringItem],
     count: int,
     max_instances: int,
 ) -> int:
-    if _has_unexpandable_master(uid_items):
-        uid_items = [item for item in uid_items if item.recurrence_id is None]
-    dated = [
-        item
-        for item in uid_items
-        if not (isinstance(item, Event) and item.dtstart is None)
-        and not (isinstance(item, Todo) and item.dtstart is None)
-    ]
-    undated_todos = [
-        item for item in uid_items if isinstance(item, Todo) and item.dtstart is None
-    ]
+    effective, dated, undated_todos = _partition_uid_items(uid_items)
     # Reject unbounded DUE-only VTODO RRULEs fail-closed; bounded DUE-only VTODOs
     # count as 1 instance since ical requires DTSTART to expand VTODO recurrences.
     if _has_unbounded_rrule(undated_todos, set()):
@@ -328,12 +348,7 @@ def _count_uid_instances(
     stray_rrule_ids = find_stray_rrule_override_ids(dated)
     if _has_unbounded_rrule(dated, stray_rrule_ids):
         return max_instances + 1
-    exclude_ids = [
-        item.recurrence_id
-        for item in uid_items
-        if item.recurrence_id is not None
-        and (is_single_instance_override(item) or id(item) in stray_rrule_ids)
-    ]
+    exclude_ids = _collect_exclude_ids(effective, stray_rrule_ids)
     # Keep DoS step cap decoupled from limits.max_instances so small limits do not
     # falsely reject valid low-COUNT rules; ExpansionLimitError propagates as HTTP 507.
     check_recurrence_bounds(

@@ -187,41 +187,61 @@ def _by_rule_expander_multiplier(rrule: Recur) -> int:
     return mult
 
 
+def index_masters_by_uid(
+    items: Sequence[RecurringItem],
+    *,
+    recurring_only: bool = False,
+) -> dict[str, RecurringItem]:
+    """Index master components (`recurrence_id is None`) by non-None `uid`."""
+    return {
+        item.uid: item
+        for item in items
+        if item.uid is not None
+        and item.recurrence_id is None
+        and (not recurring_only or item.rrule is not None)
+    }
+
+
+def _validate_backshift_override(
+    item: RecurringItem,
+    master: RecurringItem,
+    default_tz: tzinfo,
+    max_steps: int,
+) -> None:
+    if master.rrule is None or item.recurrence_id is None or item.dtstart is None:
+        return
+    try:
+        orig_utc = to_utc(RecurrenceId.to_value(item.recurrence_id), default_tz)
+        cur_utc = to_utc(item.dtstart, default_tz)
+    except (OverflowError, ValueError):
+        return
+    back_shift = int((orig_utc - cur_utc).total_seconds())
+    if back_shift <= 0:
+        return
+    step_seconds = _FREQ_MIN_SECONDS.get(master.rrule.freq, 86_400) * max(
+        1, master.rrule.interval or 1
+    )
+    periods = (back_shift + step_seconds - 1) // step_seconds
+    if periods * _by_rule_expander_multiplier(master.rrule) > max_steps:
+        raise ExpansionLimitError(
+            f"Backward-shifted THISANDFUTURE override exceeds limit of {max_steps} steps"
+        )
+
+
 def _check_backshift_thisandfuture(
-    items: Sequence[Event | Todo | Journal],
+    items: Sequence[RecurringItem],
     default_tz: tzinfo,
     max_steps: int,
 ) -> None:
     """Reject backward-shifted THISANDFUTURE overrides that force unbounded linear scan."""
-    masters: dict[str, RecurringItem] = {
-        item.uid: item
-        for item in items
-        if item.uid and item.recurrence_id is None and item.rrule is not None
-    }
+    masters = index_masters_by_uid(items, recurring_only=True)
     if not masters:
         return
     for item in items:
-        if not is_this_and_future(item) or not item.uid or item.dtstart is None:
+        if not is_this_and_future(item) or item.uid is None:
             continue
-        master = masters.get(item.uid)
-        if master is None or master.rrule is None or item.recurrence_id is None:
-            continue
-        try:
-            orig_utc = to_utc(RecurrenceId.to_value(item.recurrence_id), default_tz)
-            cur_utc = to_utc(item.dtstart, default_tz)
-        except (OverflowError, ValueError):
-            continue
-        back_shift = int((orig_utc - cur_utc).total_seconds())
-        if back_shift <= 0:
-            continue
-        step_seconds = _FREQ_MIN_SECONDS.get(master.rrule.freq, 86_400) * max(
-            1, master.rrule.interval or 1
-        )
-        periods = (back_shift + step_seconds - 1) // step_seconds
-        if periods * _by_rule_expander_multiplier(master.rrule) > max_steps:
-            raise ExpansionLimitError(
-                f"Backward-shifted THISANDFUTURE override exceeds limit of {max_steps} steps"
-            )
+        if (master := masters.get(item.uid)) is not None:
+            _validate_backshift_override(item, master, default_tz, max_steps)
 
 
 def check_recurrence_bounds(
