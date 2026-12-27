@@ -7,7 +7,10 @@ from aiohttp import web
 from icaldav.webdav.engine.acl import deserialize_acl, serialize_acl
 from icaldav.webdav.engine.lock import check_write_locks
 from icaldav.webdav.protocol import Depth
-from icaldav.webdav.server.access import collection_href, filter_hrefs_by_privileges
+from icaldav.webdav.server.access import (
+    collect_denied_privilege_errors,
+    collection_href,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.observers import (
     MutationBatch,
@@ -61,19 +64,15 @@ async def append_copy_read_errors(
 ) -> None:
     """Append 403 entries for unreadable descendants during Depth: infinity COPY."""
     member_hrefs = await collect_descendant_hrefs(ctx, src_coll)
-    readable = await filter_hrefs_by_privileges(
-        request, ctx, member_hrefs, (_READ_PRIV,)
+    desc_errors.extend(
+        await collect_denied_privilege_errors(
+            request,
+            ctx,
+            member_hrefs,
+            _READ_PRIV,
+            skip_hrefs={e.href for e in desc_errors},
+        )
     )
-    seen = {e.href for e in desc_errors}
-    for m_href in member_hrefs:
-        if m_href not in readable and m_href not in seen:
-            desc_errors.append(
-                MultiStatusErrorEntry(
-                    href=m_href,
-                    status_code=403,
-                    need_privileges=((m_href, _READ_PRIV),),
-                )
-            )
 
 
 def _mutable_acl_json(raw_acl: str | None) -> str | None:

@@ -406,6 +406,30 @@ def resolve_same_origin_path(request: web.Request, raw_uri: str) -> str | None:
     return parsed.path if parsed.path.startswith("/") else None
 
 
+def resolve_canonical_uri_path(
+    request: web.Request,
+    raw_uri: str,
+    *,
+    base_path: str = "",
+    cross_origin_status: int = 502,
+) -> tuple[str, bool]:
+    """Validate a same-origin URI, strip `base_path`, and return `(canonical_path, trailing_slash)`."""
+    try:
+        split = validate_same_origin_url(request, raw_uri)
+    except DavHttpError as err:
+        if err.status == 502 and cross_origin_status != 502:
+            raise DavHttpError(
+                cross_origin_status, "Bad Request: Cross-origin URI rejected"
+            ) from err
+        raise
+    decoded = decode_wire_path_segments(split.path, allow_empty=True)
+    assert decoded is not None
+    stripped = strip_base_path_segments(decoded, base_path)
+    if stripped is None:
+        raise DavHttpError(cross_origin_status, "Cross-prefix URI rejected")
+    return (f"/{'/'.join(stripped)}" if stripped else "/"), split.path.endswith("/")
+
+
 def parse_destination_segments(
     request: web.Request, *, base_path: str = ""
 ) -> list[str]:

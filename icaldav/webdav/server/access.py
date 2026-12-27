@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from collections.abc import Set as AbstractSet
 
 from aiohttp import web
 
@@ -31,7 +32,7 @@ from icaldav.webdav.store.types import (
     PropertyTag,
     ResourcePath,
 )
-from icaldav.webdav.xml.error import build_need_privileges_xml
+from icaldav.webdav.xml.error import MultiStatusErrorEntry, build_need_privileges_xml
 
 USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("user", str)
 
@@ -232,6 +233,29 @@ async def filter_hrefs_by_privileges(
             request, ctx, hrefs, privileges, require_all=require_all
         )
     )
+
+
+async def collect_denied_privilege_errors(
+    request: web.Request,
+    ctx: WebDavContext,
+    hrefs: Sequence[str],
+    privilege: PropertyTag,
+    *,
+    skip_hrefs: AbstractSet[str] = frozenset(),
+) -> list[MultiStatusErrorEntry]:
+    """Return 403 `MultiStatusErrorEntry` items for `hrefs` lacking `privilege`."""
+    if ctx.acl_store is None or not hrefs:
+        return []
+    allowed = await filter_hrefs_by_privileges(request, ctx, hrefs, (privilege,))
+    return [
+        MultiStatusErrorEntry(
+            href=href,
+            status_code=403,
+            need_privileges=((href, privilege),),
+        )
+        for href in hrefs
+        if href not in allowed and href not in skip_hrefs
+    ]
 
 
 async def check_resource_write_or_bind(
