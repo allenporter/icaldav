@@ -37,6 +37,38 @@ def required_privilege_for_prop(
     return spec.read_privilege if spec is not None else _READ_PRIV
 
 
+def required_privileges_for_props(
+    requested_props: Sequence[PropertyTag] | None,
+    specs: Mapping[PropertyTag, PropertySpec],
+) -> tuple[PropertyTag, ...]:
+    """Return unique RFC 3744 privileges required to read `requested_props`."""
+    if not requested_props:
+        return (_READ_PRIV,)
+    required: list[PropertyTag] = []
+    for tag in requested_props:
+        priv = required_privilege_for_prop(tag, specs)
+        if priv not in required:
+            required.append(priv)
+    return tuple(required)
+
+
+def required_privileges_for_propfind(
+    request: PropfindRequest,
+    specs: Mapping[PropertyTag, PropertySpec],
+) -> tuple[PropertyTag, ...]:
+    """Return required target privileges for a PROPFIND request."""
+    if request.mode == PropfindMode.PROPNAME:
+        return (_READ_PRIV,)
+    if request.mode == PropfindMode.ALLPROP:
+        extra = tuple(
+            priv
+            for priv in required_privileges_for_props(request.props, specs)
+            if priv != _READ_PRIV
+        )
+        return (_READ_PRIV, *extra)
+    return required_privileges_for_props(request.props, specs)
+
+
 def _granted_privileges(
     ctx: WebDavResourceTarget,
     *,

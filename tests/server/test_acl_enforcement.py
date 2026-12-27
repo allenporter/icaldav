@@ -23,7 +23,8 @@ from icaldav.webdav.engine.models import (
     PropfindRequest,
     SpecialPropertyValue,
 )
-from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
+from icaldav.webdav.engine.propfind import evaluate_webdav_propfind
+from icaldav.webdav.engine.propfind_targets import PropfindDeps
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, qname
 from icaldav.webdav.server.access import (
     USER_REQUEST_KEY,

@@ -16,7 +16,10 @@ from icaldav.webdav.engine.property_specs import (
     PropertySpec,
     validate_webdav_proppatch,
 )
-from icaldav.webdav.engine.propfind import SupportedReportsResolver
+from icaldav.webdav.engine.propfind_targets import (
+    CollectionKindClassifier,
+    SupportedReportsResolver,
+)
 from icaldav.webdav.protocol import Depth, HttpHeader
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, DomainErrorMapper
@@ -33,7 +36,6 @@ type ReportHandlerFunc = Callable[
     [WebDavContext, web.Request, bytes],
     Awaitable[web.Response],
 ]
-type CollectionKindClassifier = Callable[[CollectionMeta], str | None]
 type ProppatchResult = tuple[
     list[PropertyTag],
     dict[PropertyTag, int],

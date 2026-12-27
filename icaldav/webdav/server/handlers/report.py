@@ -24,15 +24,15 @@ from icaldav.webdav.engine.principal_reports import (
 )
 from icaldav.webdav.engine.principal_search import evaluate_principal_search
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
-from icaldav.webdav.engine.prop_eval import evaluate_resource_properties
-from icaldav.webdav.engine.property_specs import (
-    WebDavResourceKind,
+from icaldav.webdav.engine.prop_eval import (
+    evaluate_resource_properties,
     required_privileges_for_props,
 )
-from icaldav.webdav.engine.propfind import (
+from icaldav.webdav.engine.property_specs import WebDavResourceKind
+from icaldav.webdav.engine.propfind import load_target_by_href
+from icaldav.webdav.engine.propfind_targets import (
     PropfindDeps,
     build_resource_target,
-    load_target_by_href,
 )
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, Depth, SyncLevel
 from icaldav.webdav.server.access import (

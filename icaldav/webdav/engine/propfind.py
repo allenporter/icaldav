@@ -22,24 +22,14 @@ from icaldav.webdav.engine.property_specs import (
     WebDavResourceTarget,
 )
 from icaldav.webdav.engine.propfind_targets import (
-    CollectionKindClassifier as CollectionKindClassifier,
-)
-from icaldav.webdav.engine.propfind_targets import (
-    PropfindDeps as PropfindDeps,
-)
-from icaldav.webdav.engine.propfind_targets import (
-    SupportedReportsResolver as SupportedReportsResolver,
-)
-from icaldav.webdav.engine.propfind_targets import (
+    PropfindDeps,
     build_principal_target,
+    build_resource_target,
     collection_href,
     load_sidecar_state,
     make_collection_target,
     make_target,
     sidecar_state_from_raw,
-)
-from icaldav.webdav.engine.propfind_targets import (
-    build_resource_target as build_resource_target,
 )
 from icaldav.webdav.store.principals import WebDavPrincipal
 from icaldav.webdav.store.types import (

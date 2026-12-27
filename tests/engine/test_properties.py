@@ -64,14 +64,15 @@ from icaldav.webdav.engine.principal_reports import (
 from icaldav.webdav.engine.principal_search import (
     evaluate_principal_search as _webdav_evaluate_principal_search,
 )
+from icaldav.webdav.engine.prop_eval import (
+    required_privileges_for_propfind as _webdav_required_privileges_for_propfind,
+)
 from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
 )
-from icaldav.webdav.engine.property_specs import (
-    required_privileges_for_propfind as _webdav_required_privileges_for_propfind,
-)
-from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
+from icaldav.webdav.engine.propfind import evaluate_webdav_propfind
+from icaldav.webdav.engine.propfind_targets import PropfindDeps
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport
 from icaldav.webdav.store.protocols import (
     AclStore,

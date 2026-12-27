@@ -54,14 +54,14 @@ from icaldav.webdav.engine.prop_eval import (
 from icaldav.webdav.engine.prop_eval import (
     required_privilege_for_prop as _webdav_required_privilege_for_prop,
 )
+from icaldav.webdav.engine.prop_eval import (
+    required_privileges_for_props as _webdav_required_privileges_for_props,
+)
 from icaldav.webdav.engine.property_specs import (
     PropertySpec,
     WebDavResourceKind,
     WebDavResourceTarget,
     merge_property_specs,
-)
-from icaldav.webdav.engine.property_specs import (
-    required_privileges_for_props as _webdav_required_privileges_for_props,
 )
 from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.principals import WebDavPrincipal

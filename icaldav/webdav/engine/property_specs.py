@@ -24,12 +24,9 @@ from icaldav.webdav.engine.acl import (
 from icaldav.webdav.engine.lock import SUPPORTED_LOCKS
 from icaldav.webdav.engine.models import (
     BasePropertyValue,
-    PropfindMode,
-    PropfindRequest,
     SpecialPropertyValue,
 )
 from icaldav.webdav.engine.principals import principal_display_name
-from icaldav.webdav.engine.prop_eval import required_privilege_for_prop
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -380,35 +377,3 @@ def validate_webdav_proppatch(
         else:
             ok_props.append(tag)
     return ok_props, failed_props
-
-
-def required_privileges_for_props(
-    requested_props: Sequence[PropertyTag] | None,
-    specs: Mapping[PropertyTag, PropertySpec],
-) -> tuple[PropertyTag, ...]:
-    """Return unique RFC 3744 privileges required to read `requested_props`."""
-    if not requested_props:
-        return (_READ_PRIV,)
-    required: list[PropertyTag] = []
-    for tag in requested_props:
-        priv = required_privilege_for_prop(tag, specs)
-        if priv not in required:
-            required.append(priv)
-    return tuple(required)
-
-
-def required_privileges_for_propfind(
-    request: PropfindRequest,
-    specs: Mapping[PropertyTag, PropertySpec],
-) -> tuple[PropertyTag, ...]:
-    """Return required target privileges for a PROPFIND request."""
-    if request.mode == PropfindMode.PROPNAME:
-        return (_READ_PRIV,)
-    if request.mode == PropfindMode.ALLPROP:
-        extra = tuple(
-            priv
-            for priv in required_privileges_for_props(request.props, specs)
-            if priv != _READ_PRIV
-        )
-        return (_READ_PRIV, *extra)
-    return required_privileges_for_props(request.props, specs)
