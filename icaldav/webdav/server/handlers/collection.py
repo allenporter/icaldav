@@ -21,8 +21,13 @@ from icaldav.webdav.server.copymove_ops import (
     append_copy_read_errors,
     cleanup_collection_sidecars,
     collect_descendant_lock_errors,
-    collection_copymove_scopes,
     execute_collection_copymove,
+)
+from icaldav.webdav.server.copymove_validation import (
+    check_copymove_dest_privileges,
+    check_copymove_policy,
+    copymove_lock_scopes,
+    copymove_multistatus_error_response,
 )
 from icaldav.webdav.server.handlers.options import (
     build_allow_methods,
@@ -37,7 +42,6 @@ from icaldav.webdav.server.http import (
     get_request_target,
     parse_depth_header,
     parse_destination_and_overwrite,
-    xml_response,
 )
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
@@ -61,7 +65,6 @@ from icaldav.webdav.store.types import (
     ResourcePath,
     is_descendant_or_self,
 )
-from icaldav.webdav.xml.error import build_error_multistatus_xml
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _NO_STORE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-store"}
@@ -256,63 +259,19 @@ class CollectionHandler:
         dst_exists: bool,
         is_move: bool,
     ) -> None:
-        dst_parent_h = collection_href(dst_parent)
-        if is_move:
+        async def _bind_parent() -> None:
             await self._check_bind_on_parent(request, dst_parent)
-            if dst_exists:
-                await check_privileges(
-                    request, self.ctx, [(dst_parent_h, _UNBIND_PRIV)]
-                )
-            return
-        if not dst_exists:
-            await self._check_bind_on_parent(request, dst_parent)
-            return
-        try:
-            await check_privileges(
-                request,
-                self.ctx,
-                [
-                    (dst_href, _WRITE_CONTENT_PRIV),
-                    (dst_href, _WRITE_PROPS_PRIV),
-                ],
-            )
-        except DavHttpError:
-            await self._check_bind_on_parent(request, dst_parent)
-            raise
 
-    async def _check_copymove_policy(
-        self,
-        request: web.Request,
-        src_coll: CollectionPath,
-        dst_coll: CollectionPath,
-        *,
-        depth: Depth,
-        overwrite: bool,
-        is_move: bool,
-        src_meta: CollectionMeta,
-        dst_meta: CollectionMeta | ResourceMeta | None,
-    ) -> None:
-        if is_move:
-            await self.ctx.policy.check_move(
-                request,
-                src_coll,
-                dst_coll,
-                is_collection=True,
-                overwrite=overwrite,
-                src_meta=src_meta,
-                dst_meta=dst_meta,
-            )
-        else:
-            await self.ctx.policy.check_copy(
-                request,
-                src_coll,
-                dst_coll,
-                is_collection=True,
-                depth=depth,
-                overwrite=overwrite,
-                src_meta=src_meta,
-                dst_meta=dst_meta,
-            )
+        await check_copymove_dest_privileges(
+            self.ctx,
+            request,
+            dst_parent,
+            dst_href,
+            dst_exists=dst_exists,
+            is_move=is_move,
+            check_bind_on_parent=_bind_parent,
+            check_move_bind=True,
+        )
 
     async def _validate_collection_copymove(
         self,
@@ -347,10 +306,12 @@ class CollectionHandler:
         if is_descendant_or_self(
             dst_coll.canonical, src_coll.canonical
         ) or is_descendant_or_self(src_coll.canonical, dst_coll.canonical):
-            await self._check_copymove_policy(
+            await check_copymove_policy(
+                self.ctx,
                 request,
                 src_coll,
                 dst_coll,
+                is_collection=True,
                 depth=depth,
                 overwrite=overwrite,
                 is_move=is_move,
@@ -362,10 +323,12 @@ class CollectionHandler:
             )
         if await self.ctx.store.get_collection_meta(dst_parent) is None:
             await self._check_bind_on_parent(request, dst_parent)
-            await self._check_copymove_policy(
+            await check_copymove_policy(
+                self.ctx,
                 request,
                 src_coll,
                 dst_coll,
+                is_collection=True,
                 depth=depth,
                 overwrite=overwrite,
                 is_move=is_move,
@@ -395,12 +358,13 @@ class CollectionHandler:
             dst_exists=(dst_meta is not None),
             is_move=is_move,
         )
-        auth_paths, scope_paths = collection_copymove_scopes(
-            src_coll,
+        auth_paths, scope_paths = copymove_lock_scopes(
+            src_href,
+            src_coll.canonical,
             src_parent,
-            dst_coll,
-            dst_parent,
             dst_href,
+            dst_coll.canonical,
+            dst_parent,
             dst_exists=(dst_meta is not None),
             cross_kind_overwrite=(dst_res_meta is not None),
             is_move=is_move,
@@ -482,10 +446,12 @@ class CollectionHandler:
                     "Precondition Failed: Destination exists and Overwrite is F",
                 )
             if dest_segments and dest_segments[0] not in self.ctx.reserved_prefixes:
-                await self._check_copymove_policy(
+                await check_copymove_policy(
+                    self.ctx,
                     request,
                     src_coll,
                     dst_coll,
+                    is_collection=True,
                     depth=depth,
                     overwrite=overwrite,
                     is_move=is_move,
@@ -547,10 +513,12 @@ class CollectionHandler:
                 overwrite=overwrite,
                 is_move=is_move,
             )
-            await self._check_copymove_policy(
+            await check_copymove_policy(
+                self.ctx,
                 request,
                 src_coll,
                 dst_coll,
+                is_collection=True,
                 depth=depth,
                 overwrite=overwrite,
                 is_move=is_move,
@@ -574,13 +542,7 @@ class CollectionHandler:
             ):
                 await append_copy_read_errors(self.ctx, request, src_coll, desc_errors)
             if desc_errors:
-                return xml_response(
-                    build_error_multistatus_xml(
-                        desc_errors, base_path=self.ctx.base_path
-                    ),
-                    status=207,
-                    headers=_NO_STORE,
-                )
+                return copymove_multistatus_error_response(self.ctx, desc_errors)
             # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
             overwritten, events = await execute_collection_copymove(
                 self.ctx,
