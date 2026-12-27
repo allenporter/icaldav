@@ -1,6 +1,6 @@
 # Client & Local-First Sync
 
-Use `icaldav.client` to discover remote calendars, authenticate with Basic, Bearer, or OAuth 2.0 credentials, pull raw `.ics` collections into a local SQLite cache with `CalDavSyncManager`, and write changes back with `CalDavClient`.
+Use `icaldav.client` to discover remote calendars, authenticate with Basic, Digest, Bearer, or OAuth 2.0 credentials, sync collections into a local SQLite cache, and perform typed write-through edits with `CalDavCalendar` (or low-level requests with `CalDavClient`).
 
 For server-specific auth quirks and RFC 6578 fallback triggers, see [Server Compatibility](compatibility.md). For layer boundaries and storage schemas, see [Architecture](../ARCHITECTURE.md).
 
@@ -72,9 +72,9 @@ Discovery preserves `PROPFIND` across `301`, `302`, `303`, `307`, and `308` redi
 
 If you have only a domain name and need RFC 6764 DNS SRV/TXT lookups (`_caldavs._tcp` / `_caldav._tcp`), install `icaldav[dns]` and use `icaldav.client.srv`.
 
-## Local-First Sync with `CalDavSyncManager`
+## Local-First Sync with `CalDavCalendar` & `CalDavSyncManager`
 
-`CalDavSyncManager` is a pull-only sync engine linking a `CalDavClient`, a remote `collection_url`, and a client `SyncCache`:
+`CalDavCalendar(client, collection_url, store=cache)` is the primary entry point for a synced calendar: its `sync()` and `get_calendar()` methods delegate to an internal `CalDavSyncManager` (which you can also instantiate directly if you only want pull-only sync):
 
 - Use `SQLiteSyncCache("calendar_cache.db")` for persistent caching across restarts.
 - Use `MemorySyncCache()` (SQLite `:memory:`) for tests and short-lived processes.
@@ -84,30 +84,29 @@ On each `sync()` call, `CalDavSyncManager` tries RFC 6578 `sync-collection` firs
 ```python
 import asyncio
 
-from icaldav.client import CalDavClient, CalDavSyncManager
+from icaldav.client import CalDavCalendar, CalDavClient
 from icaldav.store import SQLiteSyncCache
 from icaldav.webdav.client.auth import BasicAuth
 
 
 async def main() -> None:
-    cache = SQLiteSyncCache("calendar_cache.db")
-    try:
-        async with CalDavClient(auth=BasicAuth("alice", "secret")) as client:
-            sync_mgr = CalDavSyncManager(
-                client=client,
-                collection_url="https://caldav.example.com/calendars/alice/work/",
-                store=cache,
-            )
-            result = await sync_mgr.sync()
-            print(
-                f"path={result.path_used.value} "
-                f"+{result.added} ~{result.updated} -{result.deleted} "
-                f"={result.unmodified}"
-            )
-            for item_err in result.errors:
-                print(f"skipped {item_err.href} ({item_err.etag}): {item_err.reason}")
-    finally:
-        await cache.close()
+    async with (
+        SQLiteSyncCache("calendar_cache.db") as cache,
+        CalDavClient(auth=BasicAuth("alice", "secret")) as client,
+    ):
+        cal = CalDavCalendar(
+            client,
+            "https://caldav.example.com/calendars/alice/work/",
+            store=cache,
+        )
+        result = await cal.sync()
+        print(
+            f"path={result.path_used} "
+            f"+{result.added} ~{result.updated} -{result.deleted} "
+            f"={result.unmodified}"
+        )
+        for item_err in result.errors:
+            print(f"skipped {item_err.href} ({item_err.etag}): {item_err.reason}")
 
 
 asyncio.run(main())
@@ -115,7 +114,7 @@ asyncio.run(main())
 
 ### Handling `SyncResult` and `result.errors`
 
-`SyncResult` reports `path_used` (`SyncPath.RFC_6578` or `SyncPath.ETAG_DIFF`), `added`, `updated`, `deleted`, `unmodified`, `sync_token` (`None` after ETag diffing), and `errors: tuple[SyncItemError, ...]` (import `SyncPath` and `SyncItemError` from `icaldav.client.sync`).
+`SyncResult` reports `path_used` (`SyncPath.RFC_6578` or `SyncPath.ETAG_DIFF`), `added`, `updated`, `deleted`, `unmodified`, `sync_token` (`None` after ETag diffing), and `errors: tuple[SyncItemError, ...]` (`SyncPath` and `SyncItemError` are exported from `icaldav.client`).
 
 Each `SyncItemError` has `href`, `etag`, and `reason`. Malformed or non-`VCALENDAR` payloads are logged and recorded in `result.errors` without aborting valid items or preventing RFC 6578 sync-token advancement. On the same `CalDavSyncManager` instance, failed items with non-empty ETags are skipped on later syncs until their remote ETag changes, reverts to the cached valid copy, or disappears from the server. Creating a new `CalDavSyncManager` instance (for example after a process restart) re-evaluates them.
 
@@ -123,10 +122,10 @@ If a cache write or delete raises during `sync()`, the manager clears the stored
 
 ### Querying Locally with `ical`
 
-`get_calendar()` merges all valid cached resources into a single `ical.calendar.Calendar` (skipping any malformed cached entries). Call it while `cache` is still open (before `await cache.close()`):
+`cal.get_calendar()` merges all valid cached resources into a single `ical.calendar.Calendar` (skipping any malformed cached entries). Call it while `cache` is still open:
 
 ```python
-calendar = await sync_mgr.get_calendar()
+calendar = await cal.get_calendar()
 for event in calendar.timeline.today():
     print(f"{event.start}: {event.summary}")
 
@@ -138,45 +137,24 @@ Local `timeline` iteration expands recurrences (`RRULE`/`EXDATE`) in Python usin
 
 ## Writing Resources
 
-`CalDavSyncManager` does not push local edits to the server. Write-through sync with conflict handling is tracked in [#375](https://github.com/allenporter/icaldav/issues/375). Today, send writes directly through an open `CalDavClient` (continuing inside the `async with CalDavClient(...) as client:` block above):
+Use `CalDavCalendar` for typed write-through mutations backed by `ical` `Event`, `Todo`, and `Journal` models. When initialized with `store=cache`, `add_*`, `edit_*`, and `delete_*` read baselines from `cache`, enforce strong ETags, translate bare HTTP 412 responses into `CalDavPreconditionError`, and persist updates write-through to `cache`:
 
 ```python
-event_ics = "\r\n".join(
-    [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//Example//App//EN",
-        "BEGIN:VEVENT",
-        "UID:standup-1@example.com",
-        "DTSTAMP:20260701T000000Z",
-        "DTSTART:20260702T090000Z",
-        "DTEND:20260702T093000Z",
-        "SUMMARY:Daily Standup",
-        "END:VEVENT",
-        "END:VCALENDAR",
-        "",
-    ]
+from datetime import UTC, datetime
+from ical.event import Event
+
+created = await cal.add_event(
+    Event(
+        summary="Daily Standup",
+        start=datetime(2026, 7, 2, 9, 0, tzinfo=UTC),
+        end=datetime(2026, 7, 2, 9, 30, tzinfo=UTC),
+    )
 )
-
-event_url = "https://caldav.example.com/calendars/alice/work/standup-1.ics"
-
-# Create only if absent (sends If-None-Match: *).
-etag = await client.put_resource(event_url, event_ics, if_none_match="*")
-
-# Update conditionally (sends If-Match with the previous ETag).
-updated_etag = await client.put_resource(
-    event_url,
-    event_ics.replace("Daily Standup", "Team Standup"),
-    etag=etag,
-)
-
-# Delete conditionally (omit etag to delete unconditionally).
-await client.delete_resource(event_url, etag=updated_etag)
+updated = await cal.edit_event(created.item.uid, Event(summary="Team Standup"))
+await cal.delete_event(updated.item.uid)
 ```
 
-Call `await sync_mgr.sync()` afterward to update your local `SyncCache` with the remote changes.
-
-For collection management and low-level WebDAV/CalDAV calls, `CalDavClient` also exposes `mkcalendar`, `propfind`, `get_resource`, `copy_resource`, `move_resource`, `proppatch`, `calendar_query`, `calendar_multiget`, `free_busy_query`, `principal_property_search`, `sync_collection`, and `options`.
+For raw iCalendar strings or low-level WebDAV/CalDAV operations, `CalDavClient` also exposes `put_resource`, `delete_resource`, `mkcalendar`, `propfind`, `get_resource`, `copy_resource`, `move_resource`, `proppatch`, `calendar_query`, `calendar_multiget`, `free_busy_query`, `principal_property_search`, `sync_collection`, and `options`.
 
 ## Client Timeouts, Retries, and Limits
 

@@ -49,7 +49,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 
 import aiohttp
 from ical.calendar import Calendar
@@ -77,7 +77,7 @@ _SYNC_FALLBACK_STATUSES = frozenset({400, 404, 405, 409, 412, 501})
 _SYNC_PRECONDITION_TAGS = frozenset({DAV_VALID_SYNC_TOKEN, DAV_SUPPORTED_REPORT})
 
 
-class SyncPath(Enum):
+class SyncPath(StrEnum):
     """Synchronization execution path used by CalDavSyncManager."""
 
     RFC_6578 = "rfc_6578"

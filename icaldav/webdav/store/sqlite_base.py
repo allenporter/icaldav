@@ -584,3 +584,9 @@ class SQLiteBase:
                 self._idle_conns.clear()
             if idle:
                 await _uninterruptible(_close_all_quietly(idle))
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        await self.close()

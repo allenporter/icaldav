@@ -895,3 +895,38 @@ async def test_journal_write_through_and_412_translation(
     assert (
         await harness.local_store.get_resource(ResourcePath.parse(created.href)) is None
     )
+
+
+async def test_calendar_sync_and_get_calendar_unified(harness: SyncedHarness) -> None:
+    """CalDavCalendar.sync() and get_calendar() manage the attached SyncCache directly."""
+    await harness.client.put_resource(
+        f"{harness.collection_url}remote-1.ics",
+        _make_raw_ics("remote-1", "Remote Event"),
+    )
+    result = await harness.cal.sync()
+    assert result.added == 1
+    assert result.path_used == SyncPath.RFC_6578
+
+    calendar = await harness.cal.get_calendar()
+    assert [e.summary for e in calendar.events] == ["Remote Event"]
+
+
+async def test_stateless_calendar_sync_raises_value_error(
+    harness: SyncedHarness,
+) -> None:
+    """Stateless CalDavCalendar (store=None) rejects sync() and get_calendar()."""
+    stateless = CalDavCalendar(harness.client, harness.collection_url)
+    with pytest.raises(ValueError, match="SyncCache"):
+        await stateless.sync()
+    with pytest.raises(ValueError, match="SyncCache"):
+        await stateless.get_calendar()
+
+
+async def test_sqlite_sync_cache_async_context_manager(tmp_path: Path) -> None:
+    """SQLiteSyncCache supports `async with` and closes cleanly on exit."""
+    db_path = tmp_path / "cache.db"
+    async with SQLiteSyncCache(db_path) as cache:
+        await cache.set_sync_token(CollectionPath("/work"), "tok-1")
+        assert await cache.get_sync_token(CollectionPath("/work")) == "tok-1"
+    async with SQLiteSyncCache(db_path) as reopened:
+        assert await reopened.get_sync_token(CollectionPath("/work")) == "tok-1"
