@@ -44,6 +44,7 @@ from icaldav.webdav.protocol import (
     HttpHeader,
     HttpMethod,
     MediaType,
+    Overwrite,
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import unquote_etag
@@ -342,6 +343,48 @@ class CalDavClient:
             overwrite=overwrite,
             etag=etag,
             if_none_match=if_none_match,
+            if_header=if_header,
+        )
+
+    async def copy_collection(
+        self,
+        url: str,
+        destination: str,
+        *,
+        depth: Depth = Depth.INFINITY,
+        overwrite: Overwrite = Overwrite.TRUE,
+        if_header: str | None = None,
+    ) -> int:
+        """Copy a collection to `destination` via HTTP COPY (RFC 4918 §9.8.3).
+
+        Supports `Depth.ZERO` and `Depth.INFINITY`. Returns HTTP 201 or 204, and
+        raises `CalDavMultiStatusError` on HTTP 207 descendant failures.
+        """
+        return await self.webdav.copy_collection(
+            url,
+            destination,
+            depth=depth,
+            overwrite=overwrite,
+            if_header=if_header,
+        )
+
+    async def move_collection(
+        self,
+        url: str,
+        destination: str,
+        *,
+        overwrite: Overwrite = Overwrite.TRUE,
+        if_header: str | None = None,
+    ) -> int:
+        """Move a collection to `destination` via HTTP MOVE with `Depth: infinity` (RFC 4918 §9.9.2).
+
+        Returns HTTP 201 or 204, and raises `CalDavMultiStatusError` on HTTP 207
+        descendant failures.
+        """
+        return await self.webdav.move_collection(
+            url,
+            destination,
+            overwrite=overwrite,
             if_header=if_header,
         )
 
