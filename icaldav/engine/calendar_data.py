@@ -12,8 +12,9 @@ from ical.types.duration import DurationEncoder
 
 from icaldav.engine.calendar_expand import apply_expand
 from icaldav.engine.duration import (
-    MAX_EXPAND_INSTANCES,
     ExpansionBudget,
+    to_micros,
+    to_utc,
 )
 from icaldav.engine.recurrence_limit import apply_limit_recurrence_set
 from icaldav.engine.time_range import (
@@ -21,8 +22,6 @@ from icaldav.engine.time_range import (
     TimeRange,
     parse_ical_temporal,
     parse_time_range,
-    to_micros,
-    to_utc,
 )
 from icaldav.engine.validation import parse_calendar_content_type_value
 from icaldav.protocol import ICAL_VERSION, ICalComponent, ICalProp
@@ -31,8 +30,6 @@ __all__ = [
     "CalendarCompSpec",
     "CalendarDataSpec",
     "CalendarPropSpec",
-    "ExpansionBudget",
-    "MAX_EXPAND_INSTANCES",
     "UnsupportedCalendarDataError",
     "apply_calendar_data_spec",
     "validate_calendar_data_spec",

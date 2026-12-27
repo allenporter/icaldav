@@ -14,9 +14,9 @@ from pathlib import Path
 
 import aiosqlite
 
-from icaldav.store.sqlite_base import SQLiteBase, migrate_server_schema
+from icaldav.store.sqlite_base import migrate_server_schema
 from icaldav.store.types import PrincipalInfo
-from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE
+from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE, SQLiteBase
 
 _UPSERT_PRINCIPAL_SQL = """
 INSERT INTO principals (user_id, principal_path, calendar_home_path, email, display_name)

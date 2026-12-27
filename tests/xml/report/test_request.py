@@ -5,9 +5,10 @@ from typing import Any
 import pytest
 
 from icaldav.engine.models import CalendarMultigetQuery, CalendarQuery
+from icaldav.protocol import CALDAV
 from icaldav.webdav.engine.models import PropertyExpandSpec, PropfindMode
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV
 from icaldav.webdav.xml.principal_report import (
     MAX_EXPAND_PROPERTY_DEPTH,
     MAX_EXPAND_PROPERTY_NODES,
@@ -20,13 +21,12 @@ from icaldav.webdav.xml.principal_report import (
     parse_principal_property_search,
     parse_principal_search_property_set,
 )
-from icaldav.xml.namespaces import CALDAV
+from icaldav.webdav.xml.sync import build_sync_collection_xml
+from icaldav.xml.calendar_data import MAX_COMP_FILTER_DEPTH
 from icaldav.xml.report import (
     DEFAULT_MAX_MULTIGET_HREFS,
-    MAX_COMP_FILTER_DEPTH,
     build_calendar_multiget_xml,
     build_calendar_query_xml,
-    build_sync_collection_xml,
     parse_calendar_multiget,
     parse_calendar_query,
     parse_free_busy_query,

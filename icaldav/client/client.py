@@ -27,8 +27,10 @@ from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CALDAV_ERROR_CLASSES, CalDavError
 from icaldav.engine.models import ReportResource
 from icaldav.protocol import (
+    CALDAV,
     CALENDAR_CONTENT_TYPE,
     DEFAULT_CALENDAR_CONTENT_TYPE,
+    CalDavProp,
     ICalComponent,
 )
 from icaldav.webdav.client.auth import AuthProvider
@@ -40,17 +42,17 @@ from icaldav.webdav.client.transport import (
     read_bounded_body,
 )
 from icaldav.webdav.protocol import (
+    DAV,
+    DavProp,
     Depth,
     HttpHeader,
     HttpMethod,
     MediaType,
     Overwrite,
+    unquote_etag,
 )
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.codec import unquote_etag
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.xml.codec import normalize_component_name
-from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.propfind import CALDAV_HREF_SET_PROPS, PropfindItem
 from icaldav.xml.proppatch import (
     build_mkcalendar_xml,
@@ -65,7 +67,7 @@ from icaldav.xml.report import (
     parse_report_response,
 )
 
-__all__ = ["CalDavClient", "CalendarInfo", "OptionsResult"]
+__all__ = ["CalDavClient"]
 
 _CALDAV_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 _CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)

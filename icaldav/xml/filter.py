@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 
-from icaldav.engine.filter import (
+from icaldav.engine.filter_spec import (
     Collation,
     CompFilter,
     ParamFilter,
     PropFilter,
     TextMatch,
-    TimeRange,
 )
-from icaldav.protocol import CalDavAttr, CalDavBool
+from icaldav.engine.time_range import TimeRange
+from icaldav.protocol import CALDAV, CalDavAttr, CalDavBool, CalDavFilterTag
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.xml.codec import assert_empty_reserved_element
 from icaldav.webdav.xml.dom import Ns, XmlReader
-from icaldav.webdav.xml.namespaces import DAV
 from icaldav.xml.calendar_data import MAX_COMP_FILTER_DEPTH
-from icaldav.xml.namespaces import CALDAV, CalDavFilterTag
 
 _C = Ns(CALDAV)
 _RESERVED_CALDAV_NS = (DAV, CALDAV)

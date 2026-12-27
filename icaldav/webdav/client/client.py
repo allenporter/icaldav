@@ -35,17 +35,19 @@ from icaldav.webdav.client.transport import (
     apply_precondition_headers,
 )
 from icaldav.webdav.protocol import (
+    DAV,
+    DavProp,
     Depth,
     HttpHeader,
     HttpMethod,
     LockScope,
     MediaType,
     Overwrite,
+    unquote_etag,
 )
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.codec import parse_clark_tag, unquote_etag
+from icaldav.webdav.xml.codec import parse_clark_tag
 from icaldav.webdav.xml.error import parse_error_multistatus
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.webdav.xml.principal_report import build_principal_property_search_xml
 from icaldav.webdav.xml.propfind import (
     PropfindItem,
@@ -59,7 +61,7 @@ from icaldav.webdav.xml.sync import (
     parse_sync_collection_page,
 )
 
-__all__ = ["LockResult", "OptionsResult", "WebDavClient", "WebDavStreamResponse"]
+__all__ = ["OptionsResult", "WebDavClient", "WebDavStreamResponse"]
 
 _DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
     PropertyTag(DAV, DavProp.RESOURCETYPE),

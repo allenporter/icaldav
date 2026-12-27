@@ -2,7 +2,9 @@
 
 import pytest
 
+from icaldav.protocol import CALDAV
 from icaldav.store.types import CalendarResource
+from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.types import (
     CollectionPath,
     PropertyTag,
@@ -10,9 +12,7 @@ from icaldav.webdav.store.types import (
     SyncToken,
     normalize_path,
 )
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.webdav.xml.propfind import Propstat
-from icaldav.xml.namespaces import CALDAV
 from icaldav.xml.propfind import PropfindItem
 
 

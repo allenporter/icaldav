@@ -9,20 +9,19 @@ from datetime import timedelta
 
 import aiosqlite
 
-from icaldav.store.sqlite_base import (
-    get_collection_kind_in_tx,
-    parse_sqlite_timestamp,
-)
+from icaldav.store.sqlite_base import get_collection_kind_in_tx
 from icaldav.store.sqlite_sync import (
     advance_counter,
-    fetch_sync_page,
     prune_collection_tombstones,
     record_tombstone_in_tx,
-    resolve_sync_sequence,
 )
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind
-from icaldav.webdav.store.sqlite_base import DESCENDANT_OR_SELF_SQL
+from icaldav.webdav.store.sqlite_base import (
+    DESCENDANT_OR_SELF_SQL,
+    parse_sqlite_timestamp,
+)
 from icaldav.webdav.store.sqlite_sidecars import SQLiteConnMixin
+from icaldav.webdav.store.sqlite_sync_sidecar import fetch_sync_page
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -32,6 +31,7 @@ from icaldav.webdav.store.types import (
     SyncDelta,
     SyncToken,
     parent_collection,
+    resolve_sync_sequence,
     validate_byte_range,
 )
 

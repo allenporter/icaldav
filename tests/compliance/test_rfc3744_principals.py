@@ -1,7 +1,7 @@
 """Normative compliance test suite for RFC 3744 (WebDAV ACL / Principals), RFC 5397, and RFC 6764."""
 
+from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 from tests.compliance.conftest import ComplianceHarness
 
 

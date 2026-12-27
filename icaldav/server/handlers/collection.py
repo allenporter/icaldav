@@ -44,10 +44,10 @@ from icaldav.webdav.store.types import (
     parent_collection,
 )
 from icaldav.webdav.xml.proppatch import build_proppatch_response_xml
+from icaldav.xml.codec import parse_supported_calendar_component_set
 from icaldav.xml.proppatch import (
     encode_supported_calendar_component_set,
     parse_mkcalendar_request,
-    parse_supported_calendar_component_set,
 )
 
 _ALLOW_WELL_KNOWN = ", ".join(

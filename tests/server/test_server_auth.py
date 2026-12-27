@@ -22,8 +22,8 @@ from icaldav.server.auth import (
 )
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import CollectionKind
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 
 _ALICE = PrincipalInfo(

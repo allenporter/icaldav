@@ -14,7 +14,7 @@ from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.engine.models import PropfindMode
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
-from icaldav.webdav.protocol import DavError
+from icaldav.webdav.protocol import DAV, DavError
 from icaldav.webdav.server.access import (
     collection_href,
     filter_hrefs_by_privileges,
@@ -22,7 +22,6 @@ from icaldav.webdav.server.access import (
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, RequestTarget
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
-from icaldav.webdav.xml.namespaces import DAV
 
 
 async def has_calendar_ancestor(store: CalendarStore, coll: CollectionPath) -> bool:

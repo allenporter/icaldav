@@ -10,7 +10,8 @@ from aiohttp import web
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.webdav.protocol import DAV, DavPrivilege
 from icaldav.webdav.server.access import USER_REQUEST_KEY

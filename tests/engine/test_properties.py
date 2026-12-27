@@ -16,13 +16,14 @@ from icaldav.engine.property_specs import (
     evaluate_resource_properties,
     resolve_caldav_supported_reports,
 )
-from icaldav.protocol import CalDavTag
+from icaldav.protocol import CALDAV, CALSERVER, CalDavProp, CalDavReport, CalDavTag
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import (
     CalendarResource,
     CalendarStore,
     CollectionKind,
+    PrincipalInfo,
     PrincipalStore,
 )
 from icaldav.webdav.engine.acl import (
@@ -71,6 +72,7 @@ from icaldav.webdav.engine.property_specs import (
     required_privileges_for_propfind as _webdav_required_privileges_for_propfind,
 )
 from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport
 from icaldav.webdav.store.protocols import (
     AclStore,
     LockStore,
@@ -80,8 +82,6 @@ from icaldav.webdav.store.protocols import (
 )
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import encode_infoset
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, DavReport
-from icaldav.xml.namespaces import CALDAV, CALSERVER, CalDavProp, CalDavReport
 from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 PROTECTED_PROPERTIES: frozenset[PropertyTag] = frozenset(

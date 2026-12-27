@@ -18,11 +18,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 from ical.calendar_stream import IcsCalendarStream
 
-from icaldav.engine.filter import TimeRange
 from icaldav.engine.freebusy import (
     build_free_busy_calendar,
     build_free_busy_calendar_rollup,
 )
+from icaldav.engine.time_range import TimeRange
 from icaldav.engine.validation import validate_calendar_object
 from icaldav.protocol import CalDavError
 

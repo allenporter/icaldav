@@ -5,7 +5,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
-from icaldav.webdav.protocol import DavError
+from icaldav.webdav.protocol import DAV, DavError, DavTag
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     append_prop_elements,
@@ -25,7 +25,7 @@ from icaldav.webdav.xml.multistatus import (
     build_response_element,
     parse_multistatus,
 )
-from icaldav.webdav.xml.namespaces import DAV, DAV_PROP, DavTag
+from icaldav.webdav.xml.namespaces import DAV_PROP
 
 _D = Ns(DAV)
 

@@ -32,7 +32,7 @@ from icaldav.webdav.store.types import (
     ResourceMeta,
     ResourcePath,
 )
-from icaldav.xml.proppatch import parse_supported_calendar_component_set
+from icaldav.xml.codec import parse_supported_calendar_component_set
 
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET

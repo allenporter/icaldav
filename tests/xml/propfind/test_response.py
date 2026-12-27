@@ -6,6 +6,7 @@ import pytest
 from syrupy.assertion import SnapshotAssertion
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
+from icaldav.protocol import CALDAV, CALSERVER, CalDavProp, CalDavReport, CalServerProp
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     SupportedPrivilege,
@@ -19,16 +20,9 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, qname, strip_ns
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import MAX_XML_DEPTH, encode_infoset
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, qname, strip_ns
-from icaldav.xml.namespaces import (
-    CALDAV,
-    CALSERVER,
-    CalDavProp,
-    CalDavReport,
-    CalServerProp,
-)
 from icaldav.xml.propfind import (
     build_propfind_response_xml,
     parse_multistatus_xml,

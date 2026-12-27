@@ -2,6 +2,8 @@
 
 import pytest
 
+from icaldav.protocol import CALDAV
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import (
     DAV_NEED_PRIVILEGES,
@@ -16,8 +18,6 @@ from icaldav.webdav.xml.error import (
     parse_dav_error_conditions,
     parse_error_multistatus,
 )
-from icaldav.webdav.xml.namespaces import DAV
-from icaldav.xml.namespaces import CALDAV
 
 
 @pytest.mark.parametrize(

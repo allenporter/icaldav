@@ -16,10 +16,10 @@ from icaldav.webdav.engine.principals import (
     is_principal_collection_prefix,
     resolve_caller_principal_and_groups,
 )
+from icaldav.webdav.engine.prop_eval import evaluate_target
 from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
-    evaluate_target,
 )
 from icaldav.webdav.engine.propfind_targets import (
     CollectionKindClassifier as CollectionKindClassifier,

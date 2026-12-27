@@ -9,12 +9,12 @@ from aiohttp.typedefs import Handler
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import CollectionKind
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.protocol import DAV, DavPrivilege, qname
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 from icaldav.webdav.store.types import CollectionPath, NewLock, PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 
 from ..conftest import ANON_AUTH
 

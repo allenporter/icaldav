@@ -1,23 +1,22 @@
-"""CalDAV XML codec extensions and re-exports of `icaldav.webdav.xml.codec`."""
+"""CalDAV XML codec extensions."""
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 
 from icaldav.protocol import (
+    CALDAV,
     CalDavAttr,
     CalDavDataTag,
-    register_supported_calendar_component_set_decoder,
+    CalDavProp,
 )
+from icaldav.webdav.protocol import DAV, is_infoset_value, qname
 from icaldav.webdav.xml.codec import (
     assert_empty_reserved_element,
     decode_infoset,
-    is_infoset_value,
     parse_clark_tag,
 )
 from icaldav.webdav.xml.dom import XmlReader
-from icaldav.webdav.xml.namespaces import DAV, qname
-from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 _CALDAV_COMP = qname(CALDAV, CalDavDataTag.COMP)
 _CALDAV_SUPPORTED_COMPONENT_SET = qname(
@@ -91,8 +90,3 @@ def parse_supported_calendar_component_set(raw_value: str) -> tuple[str, ...]:
             "CALDAV:supported-calendar-component-set must contain at least one CALDAV:comp element"
         )
     return tuple(dict.fromkeys(_parse_comp_name(child) for child in comp_children))
-
-
-register_supported_calendar_component_set_decoder(
-    parse_supported_calendar_component_set
-)

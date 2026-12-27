@@ -20,8 +20,6 @@ from typing import Any
 import aiosqlite
 import aiosqlite.core
 
-from icaldav.webdav.store.types import normalize_path as normalize_path
-
 _MAX_IDLE_CONNECTIONS = 8
 _BUSY_TIMEOUT_MS = 5000
 _WAL_RETRY_INITIAL_DELAY_S = 0.002

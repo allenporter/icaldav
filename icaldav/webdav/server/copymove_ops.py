@@ -6,7 +6,7 @@ from aiohttp import web
 
 from icaldav.webdav.engine.acl import deserialize_acl, serialize_acl
 from icaldav.webdav.engine.lock import check_write_locks
-from icaldav.webdav.protocol import Depth
+from icaldav.webdav.protocol import DAV, DavPrivilege, Depth
 from icaldav.webdav.server.access import (
     collect_denied_privilege_errors,
     collection_href,
@@ -31,7 +31,6 @@ from icaldav.webdav.store.types import (
     ResourcePath,
 )
 from icaldav.webdav.xml.error import MultiStatusErrorEntry
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 

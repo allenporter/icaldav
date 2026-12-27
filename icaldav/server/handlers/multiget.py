@@ -8,7 +8,7 @@ from functools import partial
 from aiohttp import web
 
 from icaldav.engine.calendar_data import CalendarDataSpec
-from icaldav.engine.filter import ExpansionLimitError
+from icaldav.engine.duration import ExpansionLimitError
 from icaldav.engine.models import CalendarMultigetQuery
 from icaldav.engine.reports import (
     calendar_query_props,
@@ -32,7 +32,7 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.protocol import DavError
+from icaldav.webdav.protocol import DAV, DavError, DavPrivilege
 from icaldav.webdav.server.access import (
     check_privileges,
     current_user,
@@ -50,7 +50,6 @@ from icaldav.webdav.server.http import (
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.report import parse_calendar_multiget, parse_leaf_calendar_multiget
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)

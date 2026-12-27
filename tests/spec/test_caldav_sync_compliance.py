@@ -19,9 +19,9 @@ from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import ResourcePath
 from icaldav.webdav.xml.error import build_dav_error_xml
-from icaldav.webdav.xml.namespaces import DAV
 from icaldav.xml.report import (
     parse_calendar_multiget,
     parse_sync_collection,

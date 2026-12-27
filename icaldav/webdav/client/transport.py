@@ -28,9 +28,8 @@ from icaldav.webdav.client.exceptions import (
     classify_dav_error,
 )
 from icaldav.webdav.client.redirects import send_with_safe_redirects
-from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType
+from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType, format_etag
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.codec import format_etag
 from icaldav.webdav.xml.error import parse_dav_error
 
 DEFAULT_MAX_XML_RESPONSE_BYTES = 32 * 1024 * 1024

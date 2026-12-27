@@ -6,14 +6,14 @@ import pytest
 
 from icaldav.engine.property_specs import PROPERTY_SPECS
 from icaldav.engine.proppatch import validate_calendar_collection_props
+from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.webdav.engine.property_specs import (
     protected_property_tags,
     validate_webdav_proppatch,
 )
+from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import encode_infoset
-from icaldav.webdav.xml.namespaces import DAV, DavProp
-from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 

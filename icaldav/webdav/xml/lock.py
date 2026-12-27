@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from icaldav.webdav.engine.lock import format_lock_timeout
-from icaldav.webdav.protocol import DavTag, LockScope, LockType
+from icaldav.webdav.protocol import DAV, DavProp, DavTag, LockScope, LockType
 from icaldav.webdav.store.types import LockRecord
 from icaldav.webdav.xml.codec import (
     decode_infoset,
@@ -19,7 +19,7 @@ from icaldav.webdav.xml.codec import (
     serialize_xml,
 )
 from icaldav.webdav.xml.dom import Ns, XmlReader, el, href_el
-from icaldav.webdav.xml.namespaces import DAV, DAV_PROP, XML_LANG, DavProp
+from icaldav.webdav.xml.namespaces import DAV_PROP, XML_LANG
 
 _D = Ns(DAV)
 _SCOPE_MAP: dict[str, LockScope] = {

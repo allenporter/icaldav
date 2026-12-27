@@ -9,14 +9,12 @@ import aiohttp
 from yarl import URL
 
 from icaldav.client.exceptions import CalDavError
-from icaldav.protocol import WELL_KNOWN_CALDAV
+from icaldav.protocol import CALDAV, WELL_KNOWN_CALDAV, CalDavProp
 from icaldav.webdav.client.transport import WebDavTransport
 from icaldav.webdav.engine.acl import normalized_origin
-from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType
+from icaldav.webdav.protocol import DAV, DavProp, HttpHeader, HttpMethod, MediaType
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.webdav.xml.propfind import build_propfind_xml
-from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.propfind import PropfindItem, parse_discovery_multistatus_xml
 
 _MAX_REDIRECTS = 10

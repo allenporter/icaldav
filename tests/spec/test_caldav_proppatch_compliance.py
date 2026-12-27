@@ -15,7 +15,8 @@ import pytest
 from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import PrincipalInfo
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw

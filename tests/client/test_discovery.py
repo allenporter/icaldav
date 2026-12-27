@@ -10,8 +10,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.client.auth import AuthProvider, BasicAuth
-from icaldav.client.client import CalDavClient, CalendarInfo
+from icaldav.client.client import CalDavClient
 from icaldav.client.discovery import (
+    CalendarInfo,
     _discovery_targets,
     _parse_http_url,
     _resolve_discovery_url,
@@ -26,8 +27,8 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import CollectionPath
-from icaldav.webdav.xml.namespaces import DAV
 
 _MULTISTATUS_NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
 

@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from icaldav.webdav.protocol import DavError, DavTag
+from icaldav.webdav.protocol import DAV, DavError, DavTag, qname
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     parse_clark_tag,
@@ -21,7 +21,7 @@ from icaldav.webdav.xml.multistatus import (
     build_response_element,
     parse_multistatus,
 )
-from icaldav.webdav.xml.namespaces import DAV, DAV_ERROR, DAV_HREF, qname
+from icaldav.webdav.xml.namespaces import DAV_ERROR, DAV_HREF
 
 _D = Ns(DAV)
 

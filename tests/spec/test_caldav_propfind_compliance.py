@@ -11,9 +11,9 @@ import pytest
 from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarStore
+from icaldav.store.types import CalendarStore, PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.webdav.protocol import DAV, DavPrivilege
 from icaldav.webdav.store.types import PropertyTag

@@ -17,9 +17,8 @@ from icaldav.client.exceptions import CalDavMultiStatusError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
-from icaldav.webdav.protocol import Depth, Overwrite
+from icaldav.webdav.protocol import DAV, DavProp, Depth, Overwrite
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 
 
 async def test_in_process_loopback_sync_flow() -> None:

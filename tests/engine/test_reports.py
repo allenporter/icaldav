@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from icaldav.engine.filter import CompFilter, ExpansionLimitError, TimeRange
+from icaldav.engine.duration import ExpansionLimitError
+from icaldav.engine.filter_spec import CompFilter
 from icaldav.engine.models import (
     CalendarQuery,
     FreeBusyQuery,
@@ -22,7 +23,9 @@ from icaldav.engine.reports import (
     project_calendar_resources,
     resolve_collection_default_tz,
 )
+from icaldav.engine.time_range import TimeRange
 from icaldav.engine.validation import InvalidCalendarTimezoneError
+from icaldav.protocol import CALDAV
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CalendarResource, CollectionKind
@@ -30,10 +33,8 @@ from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
 )
-from icaldav.webdav.protocol import Depth
+from icaldav.webdav.protocol import DAV, Depth
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
-from icaldav.webdav.xml.namespaces import DAV
-from icaldav.xml.namespaces import CALDAV
 
 SAMPLE_VEVENT = """BEGIN:VCALENDAR
 VERSION:2.0

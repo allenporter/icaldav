@@ -15,7 +15,8 @@ from icaldav.engine.property_specs import PROPERTY_SPECS
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.engine.models import (
     PropfindMode,
     PropfindQuery,
@@ -23,6 +24,7 @@ from icaldav.webdav.engine.models import (
     SpecialPropertyValue,
 )
 from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, qname
 from icaldav.webdav.server.access import (
     USER_REQUEST_KEY,
     check_privileges,
@@ -34,7 +36,6 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.server.policy import WebDavExtensions, WebDavPolicy
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, qname
 
 from .conftest import ANON_AUTH
 

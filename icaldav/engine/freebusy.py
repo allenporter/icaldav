@@ -18,14 +18,12 @@ from ical.exceptions import CalendarError
 from ical.freebusy import FreeBusy
 from ical.types.period import FreeBusyType, Period
 
-from icaldav.engine.duration import check_pre_window_recurrence
-from icaldav.engine.filter import (
-    MAX_EXPANSION_RANGE,
+from icaldav.engine.duration import (
     ExpansionLimitError,
-    TimeRange,
-    parse_time_range,
+    check_pre_window_recurrence,
     to_utc,
 )
+from icaldav.engine.time_range import MAX_EXPANSION_RANGE, TimeRange, parse_time_range
 from icaldav.protocol import ICalTransp
 
 _FREEBUSY_PRODID = "-//icaldav//CalDAV Server//EN"

@@ -12,12 +12,12 @@ from collections.abc import Sequence
 
 import aiosqlite
 
-from icaldav.store.sqlite_base import transaction_scope
 from icaldav.store.sqlite_principal import (
     SQLitePrincipalStore,
     _upsert_principal,
 )
-from icaldav.store.types import PrincipalInfo, PrincipalStore
+from icaldav.store.types import PrincipalInfo
+from icaldav.webdav.store.sqlite_base import transaction_scope
 
 _DEFAULT_PRINCIPAL = PrincipalInfo(
     user_id="user",
@@ -46,4 +46,4 @@ class InMemoryPrincipalStore(SQLitePrincipalStore):
                 await _upsert_principal(conn, p)
 
 
-__all__ = ["InMemoryPrincipalStore", "PrincipalInfo", "PrincipalStore"]
+__all__ = ["InMemoryPrincipalStore"]

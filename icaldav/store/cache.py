@@ -12,8 +12,9 @@ from typing import Protocol
 
 import aiosqlite
 
-from icaldav.store.sqlite_base import SQLiteBase, row_to_resource
+from icaldav.store.sqlite_base import row_to_resource
 from icaldav.store.types import CalendarResource
+from icaldav.webdav.store.sqlite_base import SQLiteBase
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 _CACHE_SCHEMA = """

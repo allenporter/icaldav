@@ -18,6 +18,7 @@ from icaldav.engine.duration import (
     COMP_LIST_ATTRS,
     MAX_DT,
     ExpansionBudget,
+    ExpansionLimitError,
     RecurringItem,
     bounded_overlapping,
     is_this_and_future,
@@ -26,7 +27,6 @@ from icaldav.engine.duration import (
 )
 from icaldav.engine.time_range import (
     MAX_EXPANSION_RANGE,
-    ExpansionLimitError,
     TimeRange,
     item_overlaps_window,
     parse_time_range,

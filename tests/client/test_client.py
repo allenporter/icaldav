@@ -43,12 +43,11 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.client.transport import RetryPolicy
-from icaldav.webdav.protocol import Depth, LockScope, LockType, Overwrite
+from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.lock import LockEntry
-from icaldav.webdav.xml.namespaces import DAV, DavProp
-from icaldav.xml.proppatch import parse_supported_calendar_component_set
+from icaldav.xml.codec import parse_supported_calendar_component_set
 from icaldav.xml.report import (
     build_report_response,
     parse_calendar_multiget,

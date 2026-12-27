@@ -53,7 +53,7 @@ from icaldav.webdav.client.exceptions import (
 from icaldav.webdav.client.lock import LockResult, validate_lock_timeout
 from icaldav.webdav.client.redirects import _prepare_redirect_hop, _resolve_redirect
 from icaldav.webdav.client.transport import DEFAULT_HTTP_TIMEOUT, parse_retry_after
-from icaldav.webdav.protocol import Depth, LockScope, LockType, Overwrite
+from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import (
     MultiStatusErrorEntry,
@@ -67,7 +67,6 @@ from icaldav.webdav.xml.lock import (
     build_lock_request_xml,
     parse_lock_response_xml,
 )
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 
 _SAMPLE_LOCK_PROP_XML = (
     b'<?xml version="1.0" encoding="utf-8"?>'

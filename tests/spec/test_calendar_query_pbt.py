@@ -18,14 +18,9 @@ import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
-from icaldav.engine.filter import (
-    CompFilter,
-    ParamFilter,
-    PropFilter,
-    TextMatch,
-    TimeRange,
-    matches_comp_filter,
-)
+from icaldav.engine.filter import matches_comp_filter
+from icaldav.engine.filter_spec import CompFilter, ParamFilter, PropFilter, TextMatch
+from icaldav.engine.time_range import TimeRange
 
 from .caldav_bridge import (
     CalDavWireBridge,

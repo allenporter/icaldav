@@ -9,12 +9,12 @@ from ical.calendar_stream import IcsCalendarStream
 from ical.types.period import FreeBusyType
 
 from icaldav.client.client import CalDavClient
+from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV
-from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.report import build_free_busy_query_xml
 
 _EST_VTIMEZONE = (

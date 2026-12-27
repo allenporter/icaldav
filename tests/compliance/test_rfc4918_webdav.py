@@ -3,8 +3,8 @@
 import aiohttp
 import pytest
 
+from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavProp
 from tests.compliance.conftest import ComplianceHarness
 
 SAMPLE_RESOURCE = (

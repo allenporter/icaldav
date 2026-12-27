@@ -26,6 +26,7 @@ from icaldav.engine.validation import (
     validate_calendar_object,
     validate_calendar_timezone,
 )
+from icaldav.protocol import CALDAV
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     AclPrecondition,
@@ -49,20 +50,19 @@ from icaldav.webdav.engine.lock import (
     parse_refresh_if_token,
     parse_timeout_header,
 )
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.server.http import DavHttpError, parse_depth_header
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.acl import parse_acl_request
 from icaldav.webdav.xml.codec import MAX_XML_DEPTH, parse_xml
 from icaldav.webdav.xml.lock import parse_lock_request
-from icaldav.webdav.xml.namespaces import DAV
 from icaldav.webdav.xml.principal_report import parse_principal_property_search
 from icaldav.webdav.xml.propfind import parse_propfind_request
 from icaldav.webdav.xml.proppatch import build_proppatch_xml, parse_proppatch_request
-from icaldav.xml.namespaces import CALDAV
+from icaldav.webdav.xml.sync import build_sync_collection_xml
 from icaldav.xml.proppatch import parse_mkcalendar_request
 from icaldav.xml.report import (
     build_calendar_multiget_xml,
-    build_sync_collection_xml,
     parse_calendar_multiget,
     parse_calendar_query,
     parse_free_busy_query,

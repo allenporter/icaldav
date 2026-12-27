@@ -6,7 +6,7 @@ import random
 import xml.etree.ElementTree as ET
 from typing import Literal
 
-from icaldav.store.principal import PrincipalInfo
+from icaldav.store.types import PrincipalInfo
 
 from .caldav_bridge import (
     CalDavWireBridge,

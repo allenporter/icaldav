@@ -7,20 +7,18 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from icaldav.engine import alarm_filter
-from icaldav.engine.filter import (
+from icaldav.engine.duration import ExpansionLimitError
+from icaldav.engine.filter import matches_comp_filter
+from icaldav.engine.filter_spec import (
     CompFilter,
-    ExpansionLimitError,
-    InvalidFilterError,
     ParamFilter,
     PropFilter,
     TextMatch,
-    TimeRange,
     UnsupportedCollationError,
     UnsupportedFilterError,
-    matches_comp_filter,
-    parse_time_range,
     validate_comp_filter,
 )
+from icaldav.engine.time_range import InvalidFilterError, TimeRange, parse_time_range
 
 VEVENT_ICS = (
     "BEGIN:VCALENDAR\r\n"

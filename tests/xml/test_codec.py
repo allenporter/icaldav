@@ -7,6 +7,15 @@ from unittest.mock import patch
 
 import pytest
 
+from icaldav.webdav.protocol import (
+    DAV,
+    format_etag,
+    format_http_date,
+    is_infoset_value,
+    qname,
+    strip_infoset_prefix,
+    unquote_etag,
+)
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml import codec as webdav_codec
 from icaldav.webdav.xml.codec import (
@@ -19,10 +28,7 @@ from icaldav.webdav.xml.codec import (
     decode_infoset,
     encode_infoset,
     extract_plain_text_property_value,
-    format_etag,
-    format_http_date,
     format_http_status,
-    is_infoset_value,
     parse_clark_tag,
     parse_http_status,
     parse_property_tag,
@@ -31,10 +37,8 @@ from icaldav.webdav.xml.codec import (
     peek_root_tag,
     qname_tag,
     serialize_xml,
-    strip_infoset_prefix,
-    unquote_etag,
 )
-from icaldav.webdav.xml.namespaces import DAV, DAV_RESPONSE, qname
+from icaldav.webdav.xml.namespaces import DAV_RESPONSE
 
 
 def test_clark_tag_round_trip_and_errors() -> None:

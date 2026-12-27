@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
-from icaldav.engine.filter import Collation
+from icaldav.engine.filter_spec import Collation
 from icaldav.engine.report_capabilities import (
     BASE_REPORTS,
     CALENDAR_REPORTS,
@@ -55,9 +55,7 @@ from icaldav.webdav.engine.prop_eval import (
     required_privilege_for_prop as _webdav_required_privilege_for_prop,
 )
 from icaldav.webdav.engine.property_specs import (
-    PropertySpec as PropertySpec,
-)
-from icaldav.webdav.engine.property_specs import (
+    PropertySpec,
     WebDavResourceKind,
     WebDavResourceTarget,
     merge_property_specs,

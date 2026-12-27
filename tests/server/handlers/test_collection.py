@@ -10,15 +10,15 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from multidict import CIMultiDict
 
+from icaldav.protocol import CALDAV
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CollectionKind
+from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.protocol import DAV, DavPrivilege, qname
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
-from icaldav.xml.namespaces import CALDAV
 
 from ..conftest import ANON_AUTH, ClientFactory, ServerTestClient, StalledBodyFactory
 

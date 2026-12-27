@@ -7,12 +7,9 @@ from typing import Any
 
 import pytest
 
-from icaldav.store.principal import (
-    InMemoryPrincipalStore,
-    PrincipalInfo,
-    PrincipalStore,
-)
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
+from icaldav.store.types import PrincipalInfo, PrincipalStore
 
 
 async def test_in_memory_principal_store_default_and_empty() -> None:

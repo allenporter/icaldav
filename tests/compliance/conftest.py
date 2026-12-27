@@ -9,12 +9,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import (
-    InMemoryPrincipalStore,
-    PrincipalInfo,
-    PrincipalStore,
-)
-from icaldav.store.types import CalendarStore
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import CalendarStore, PrincipalInfo, PrincipalStore
 
 
 @dataclass

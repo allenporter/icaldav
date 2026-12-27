@@ -15,9 +15,10 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from icaldav.protocol import CALDAV
+from icaldav.webdav.protocol import DAV
 from icaldav.webdav.xml.acl import parse_acl_request
 from icaldav.webdav.xml.lock import parse_lock_request, parse_lock_response_xml
-from icaldav.webdav.xml.namespaces import DAV
 from icaldav.webdav.xml.principal_report import (
     parse_acl_principal_prop_set,
     parse_expand_property,
@@ -28,7 +29,6 @@ from icaldav.webdav.xml.principal_report import (
 from icaldav.webdav.xml.propfind import parse_propfind_request
 from icaldav.webdav.xml.proppatch import parse_proppatch_request
 from icaldav.webdav.xml.sync import parse_sync_collection_request
-from icaldav.xml.namespaces import CALDAV
 from icaldav.xml.proppatch import parse_mkcalendar_request
 from icaldav.xml.report import (
     parse_calendar_multiget,
