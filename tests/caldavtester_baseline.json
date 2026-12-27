@@ -4,10 +4,10 @@
   "fissix_version": "26.10.29",
   "suites": {
     "CalDAV/acl.xml": {
-      "ok": 0,
-      "failed": 0,
-      "error": 1,
-      "ignored": 0
+      "ok": 24,
+      "failed": 13,
+      "error": 0,
+      "ignored": 11
     },
     "CalDAV/aclreports.xml": {
       "ok": 3,
