@@ -16,7 +16,10 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.principals import (
+    build_principal_group_snapshot,
+    resolve_caller_principal_and_groups,
+)
 from icaldav.webdav.engine.property_specs import (
     WEBDAV_COLLECTION_PRINCIPAL_REPORTS,
     WEBDAV_PRINCIPAL_REPORTS,
@@ -321,6 +324,37 @@ async def build_resource_target(
     )
 
 
+def _make_principal_target(
+    deps: PropfindDeps,
+    principal: WebDavPrincipal,
+    href: str,
+    sidecar: _SidecarState,
+    *,
+    members: tuple[str, ...],
+    membership: tuple[str, ...],
+    caller: WebDavPrincipal | None,
+    caller_groups: frozenset[str],
+) -> WebDavResourceTarget:
+    return WebDavResourceTarget(
+        href=href,
+        kind=WebDavResourceKind.PRINCIPAL,
+        custom_properties=sidecar.props,
+        active_locks=sidecar.active_locks,
+        locks_enabled=deps.lock_store is not None,
+        acl_enabled=deps.acl_store is not None,
+        acl=sidecar.acl,
+        owner_href=deps.owner_href,
+        caller_principal=caller,
+        caller_groups=caller_groups,
+        target_principal=principal,
+        target_group_members=members,
+        target_group_membership=membership,
+        principal_collection_set=_principal_collection_set(deps),
+        supported_reports=_supported_reports(WebDavResourceKind.PRINCIPAL, deps),
+        supported_privileges=deps.supported_privileges,
+    )
+
+
 async def build_principal_target(
     deps: PropfindDeps,
     principal: WebDavPrincipal,
@@ -340,23 +374,15 @@ async def build_principal_target(
     if deps.principal_store is not None:
         members = tuple(await deps.principal_store.get_group_members(href))
         membership = tuple(await deps.principal_store.get_group_membership(href))
-    return WebDavResourceTarget(
-        href=href,
-        kind=WebDavResourceKind.PRINCIPAL,
-        custom_properties=sidecar.props,
-        active_locks=sidecar.active_locks,
-        locks_enabled=deps.lock_store is not None,
-        acl_enabled=deps.acl_store is not None,
-        acl=sidecar.acl,
-        owner_href=deps.owner_href,
-        caller_principal=caller,
+    return _make_principal_target(
+        deps,
+        principal,
+        href,
+        sidecar,
+        members=members,
+        membership=membership,
+        caller=caller,
         caller_groups=caller_groups,
-        target_principal=principal,
-        target_group_members=members,
-        target_group_membership=membership,
-        principal_collection_set=_principal_collection_set(deps),
-        supported_reports=_supported_reports(WebDavResourceKind.PRINCIPAL, deps),
-        supported_privileges=deps.supported_privileges,
     )
 
 
@@ -413,9 +439,30 @@ async def load_target_by_href(
 
 @dataclass(frozen=True, slots=True)
 class _Depth1Entry:
-    meta: CollectionMeta | ResourceMeta | None
+    meta: CollectionMeta | ResourceMeta | WebDavPrincipal | None
     href: str
     key: str
+
+
+type _GroupSnapshot = tuple[
+    Mapping[str, tuple[str, ...]], Mapping[str, tuple[str, ...]]
+]
+
+
+async def _collect_principal_entries(
+    deps: PropfindDeps,
+) -> tuple[list[_Depth1Entry], _GroupSnapshot]:
+    """Return direct `/principals/<id>/` entries and a consistent group snapshot."""
+    if deps.principal_store is None:
+        return [], ({}, {})
+    principals = await deps.principal_store.list_principals()
+    entries = [
+        _Depth1Entry(p, f"{norm}/", norm)
+        for p in principals
+        if (norm := normalize_path(p.principal_path)).startswith("/principals/")
+        and "/" not in norm[len("/principals/") :]
+    ]
+    return entries, build_principal_group_snapshot(principals)
 
 
 def _collect_depth1_entries(
@@ -448,6 +495,7 @@ async def _build_depth1_target(
     props_by_key: Mapping[str, dict[PropertyTag, str]] | None,
     acls_by_key: Mapping[str, str],
     locks_by_key: Mapping[str, list[LockRecord]],
+    group_snapshot: _GroupSnapshot,
     caller: WebDavPrincipal | None,
     caller_groups: frozenset[str],
     parent_collection_kind: str | None,
@@ -469,6 +517,18 @@ async def _build_depth1_target(
     if meta is None:
         return _make_principals_collection_target(
             deps, sidecar, caller=caller, caller_groups=caller_groups
+        )
+    if isinstance(meta, WebDavPrincipal):
+        members_by_key, membership_by_key = group_snapshot
+        return _make_principal_target(
+            deps,
+            meta,
+            entry.href,
+            sidecar,
+            members=members_by_key.get(entry.key, ()),
+            membership=membership_by_key.get(entry.key, ()),
+            caller=caller,
+            caller_groups=caller_groups,
         )
     if isinstance(meta, CollectionMeta):
         return _make_collection_target(
@@ -496,15 +556,17 @@ async def _append_depth1_members(
     responses: list[WebDavResourceStatus],
 ) -> None:
     norm = root_target.href.rstrip("/") or "/"
+    group_snapshot: _GroupSnapshot = ({}, {})
     if deps.principal_store is not None and norm == "/principals":
-        # Avoid enumerating principals on Depth: 1 PROPFIND /principals/.
-        return
-    children: Sequence[CollectionMeta | ResourceMeta] = await deps.store.list_children(
-        CollectionPath(path=norm)
-    )
-    entries = _collect_depth1_entries(
-        children, include_principals=(norm == "/" and deps.principal_store is not None)
-    )
+        entries, group_snapshot = await _collect_principal_entries(deps)
+    else:
+        children: Sequence[
+            CollectionMeta | ResourceMeta
+        ] = await deps.store.list_children(CollectionPath(path=norm))
+        entries = _collect_depth1_entries(
+            children,
+            include_principals=(norm == "/" and deps.principal_store is not None),
+        )
     if not entries:
         return
     acls_by_key = (
@@ -537,6 +599,7 @@ async def _append_depth1_members(
             props_by_key=props_by_key,
             acls_by_key=acls_by_key,
             locks_by_key=locks_by_key,
+            group_snapshot=group_snapshot,
             caller=caller,
             caller_groups=caller_groups,
             parent_collection_kind=root_target.collection_kind,

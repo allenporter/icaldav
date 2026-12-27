@@ -2,10 +2,36 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import nullcontext
 
+from icaldav.webdav.engine.acl import normalize_principal_href
 from icaldav.webdav.store.principals import WebDavPrincipal, WebDavPrincipalStore
 from icaldav.webdav.store.protocols import TransactionalStore
+
+
+def build_principal_group_snapshot(
+    principals: Sequence[WebDavPrincipal],
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    """Compute sorted direct `(members_by_key, membership_by_key)` from one principal snapshot."""
+    registered = {normalize_principal_href(p.principal_path) for p in principals}
+    raw_members: dict[str, set[str]] = {}
+    raw_membership: dict[str, set[str]] = {}
+    for principal in principals:
+        group_key = normalize_principal_href(principal.principal_path)
+        group_href = "/" if group_key == "/" else f"{group_key}/"
+        for member in principal.group_members:
+            member_key = normalize_principal_href(member)
+            # Exclude unregistered forward references, matching SQLitePrincipalStore reads.
+            if member_key not in registered:
+                continue
+            member_href = "/" if member_key == "/" else f"{member_key}/"
+            raw_members.setdefault(group_key, set()).add(member_href)
+            raw_membership.setdefault(member_key, set()).add(group_href)
+    return (
+        {k: tuple(sorted(v)) for k, v in raw_members.items()},
+        {k: tuple(sorted(v)) for k, v in raw_membership.items()},
+    )
 
 
 def principal_display_name(principal: WebDavPrincipal) -> str:
