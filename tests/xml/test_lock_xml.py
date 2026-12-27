@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from icaldav.webdav.store.types import LockRecord
+from icaldav.webdav.xml.codec import decode_infoset
 from icaldav.webdav.xml.lock import (
     build_lock_prop_response_xml,
     build_lockdiscovery_element,
@@ -40,6 +41,31 @@ def test_parse_lock_request_accepts_locktype_before_lockscope() -> None:
     req = parse_lock_request(body)
     assert req.scope == "exclusive"
     assert req.lock_type == "write"
+
+
+def test_parse_lock_request_ignores_foreign_extension_elements_and_attrs() -> None:
+    """RFC 4918 §17: ignore unknown non-DAV extension children (and subtrees) and attributes."""
+    body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:lockinfo xmlns:D="DAV:" xmlns:X="urn:example:ext" X:hint="1" xml:lang="en">'
+        b"  <X:ext>ignored text<D:lockscope><D:shared/></D:lockscope>"
+        b"  <D:owner>decoy</D:owner></X:ext>"
+        b"  <null-ext/>"
+        b"  <D:lockscope><D:exclusive/></D:lockscope>"
+        b"  <D:locktype><D:write/></D:locktype>"
+        b"  <D:owner><D:href>mailto:alice@example.com</D:href></D:owner>"
+        b"</D:lockinfo>"
+    )
+    req = parse_lock_request(body)
+    assert req.scope == "exclusive"
+    assert req.lock_type == "write"
+    assert req.owner_xml is not None
+    owner_el = decode_infoset(req.owner_xml)
+    assert owner_el.tag == qname(DAV, "owner")
+    assert owner_el.attrib.get(XML_LANG) == "en"
+    assert len(owner_el) == 1
+    href_el = owner_el.find(qname(DAV, "href"))
+    assert href_el is not None and href_el.text == "mailto:alice@example.com"
 
 
 def test_parse_lock_request_preserves_owner_infoset_and_inherited_xml_lang() -> None:
@@ -119,6 +145,8 @@ def test_parse_lock_request_owner_empty_semantics(
         b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:read/></D:locktype></D:lockinfo>',
         b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>a</D:owner><D:owner>b</D:owner></D:lockinfo>',
         b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:extra/></D:lockinfo>',
+        b'<D:lockinfo xmlns:D="DAV:" xmlns:X="urn:example:ext"><X:only-ext/></D:lockinfo>',
+        b'<D:lockinfo xmlns:D="DAV:" xmlns:X="urn:example:ext"><X:ext/><D:lockscope><D:exclusive/></D:lockscope><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>',
         b'<D:lockinfo xmlns:D="DAV:">stray<D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>',
     ],
 )
