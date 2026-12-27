@@ -148,16 +148,21 @@ _XML_TEXT = st.text(
 )
 
 
+_BOOL = st.booleans()
+_PRINCIPAL_ST = st.sampled_from(_PRINCIPALS)
+_ACL_PRIV_LIST_ST = st.lists(
+    st.sampled_from(_ACL_PRIVILEGES), min_size=1, max_size=4, unique=True
+)
+
+
 @st.composite
 def _ace_pair_strategy(
     draw: st.DrawFn,
 ) -> tuple[AccessControlEntry, OracleAce]:
-    kind, href, oracle_principal = draw(st.sampled_from(_PRINCIPALS))
-    invert = draw(st.booleans())
-    is_grant = draw(st.booleans())
-    privs = draw(
-        st.lists(st.sampled_from(_ACL_PRIVILEGES), min_size=1, max_size=4, unique=True)
-    )
+    kind, href, oracle_principal = draw(_PRINCIPAL_ST)
+    invert = draw(_BOOL)
+    is_grant = draw(_BOOL)
+    privs = draw(_ACL_PRIV_LIST_ST)
     priv_tags = tuple(PropertyTag(ns, local) for ns, local in privs)
     engine_ace = AccessControlEntry(
         principal_kind=kind,
@@ -586,29 +591,30 @@ _GROUP_MEMBERS_POOL = (
 )
 
 
+_GROUP_SUBJECT_POOL: tuple[
+    tuple[PrincipalMatchKind, str | None, PropertyTag | None, str], ...
+] = (
+    *((k, h, None, o) for k, h, o in _PRINCIPALS),
+    *((PrincipalMatchKind.HREF, g, None, g) for g in _GROUP_NODES),
+    (PrincipalMatchKind.SELF, None, None, "self"),
+    (
+        PrincipalMatchKind.PROPERTY,
+        None,
+        PropertyTag(DAV, "owner"),
+        "property:{DAV:}owner",
+    ),
+)
+_GROUP_SUBJECT_ST = st.sampled_from(_GROUP_SUBJECT_POOL)
+
+
 @st.composite
 def _group_ace_pair_strategy(
     draw: st.DrawFn,
 ) -> tuple[AccessControlEntry, OracleAce]:
-    subject_pool: list[
-        tuple[PrincipalMatchKind, str | None, PropertyTag | None, str]
-    ] = [
-        *((k, h, None, o) for k, h, o in _PRINCIPALS),
-        *((PrincipalMatchKind.HREF, g, None, g) for g in _GROUP_NODES),
-        (PrincipalMatchKind.SELF, None, None, "self"),
-        (
-            PrincipalMatchKind.PROPERTY,
-            None,
-            PropertyTag(DAV, "owner"),
-            "property:{DAV:}owner",
-        ),
-    ]
-    kind, href, prop_tag, oracle_principal = draw(st.sampled_from(subject_pool))
-    invert = draw(st.booleans())
-    is_grant = draw(st.booleans())
-    privs = draw(
-        st.lists(st.sampled_from(_ACL_PRIVILEGES), min_size=1, max_size=4, unique=True)
-    )
+    kind, href, prop_tag, oracle_principal = draw(_GROUP_SUBJECT_ST)
+    invert = draw(_BOOL)
+    is_grant = draw(_BOOL)
+    privs = draw(_ACL_PRIV_LIST_ST)
     priv_tags = tuple(PropertyTag(ns, local) for ns, local in privs)
     engine_ace = AccessControlEntry(
         principal_kind=kind,
@@ -753,46 +759,43 @@ _IF_TOKENS_POOL = (
     "data:,sync-b-1",
 )
 _IF_ETAGS_POOL = ('"e1"', '"e2"', 'W/"e1"')
-
-
-@st.composite
-def _if_spec_strategy(draw: st.DrawFn) -> IfSpec:
-    tagged = draw(st.booleans())
-    cond_strat = st.one_of(
-        st.builds(
-            IfCond,
-            negated=st.booleans(),
-            kind=st.sampled_from(("lock", "sync")),
-            ref=st.sampled_from(_IF_TOKENS_POOL),
-        ),
-        st.builds(
-            IfCond,
-            negated=st.booleans(),
-            kind=st.just("etag"),
-            ref=st.sampled_from(_IF_ETAGS_POOL),
-        ),
-    )
-    list_strat = st.lists(cond_strat, min_size=1, max_size=3).map(tuple)
-    if tagged:
-        clause_strat = st.builds(
-            IfClause,
-            resource_tag=st.sampled_from(_IF_PATHS),
-            lists=st.lists(list_strat, min_size=1, max_size=2).map(tuple),
-        )
-        clauses = tuple(draw(st.lists(clause_strat, min_size=1, max_size=3)))
-    else:
-        clauses = (
-            IfClause(
-                resource_tag=None,
-                lists=tuple(draw(st.lists(list_strat, min_size=1, max_size=3))),
-            ),
-        )
-    return IfSpec(clauses=clauses)
+_IF_COND_ST = st.one_of(
+    st.builds(
+        IfCond,
+        negated=_BOOL,
+        kind=st.sampled_from(("lock", "sync")),
+        ref=st.sampled_from(_IF_TOKENS_POOL),
+    ),
+    st.builds(
+        IfCond,
+        negated=_BOOL,
+        kind=st.just("etag"),
+        ref=st.sampled_from(_IF_ETAGS_POOL),
+    ),
+)
+_IF_LIST_ST = st.lists(_IF_COND_ST, min_size=1, max_size=3).map(tuple)
+_IF_TAGGED_CLAUSES_ST = st.lists(
+    st.builds(
+        IfClause,
+        resource_tag=st.sampled_from(_IF_PATHS),
+        lists=st.lists(_IF_LIST_ST, min_size=1, max_size=2).map(tuple),
+    ),
+    min_size=1,
+    max_size=3,
+).map(tuple)
+_IF_UNTAGGED_LISTS_ST = st.lists(_IF_LIST_ST, min_size=1, max_size=3).map(tuple)
+_IF_SPEC_ST: st.SearchStrategy[IfSpec] = st.one_of(
+    st.builds(
+        lambda lists: IfSpec(clauses=(IfClause(resource_tag=None, lists=lists),)),
+        _IF_UNTAGGED_LISTS_ST,
+    ),
+    st.builds(IfSpec, clauses=_IF_TAGGED_CLAUSES_ST),
+)
 
 
 @pytest.mark.spec_invariant("I-LOCK-003", "I-SYNC-006")
 @given(
-    spec=_if_spec_strategy(),
+    spec=_IF_SPEC_ST,
     request_path=st.sampled_from(_IF_PATHS),
     active_tokens=st.dictionaries(
         st.sampled_from(("/a/", "/a/1.ics", "/b/")),

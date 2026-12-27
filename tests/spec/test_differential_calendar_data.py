@@ -290,32 +290,60 @@ def _live_report_roundtrip(
     return _LIVE_BRIDGE.run("memory", _run)
 
 
+_BOOL = st.booleans()
+_COMP_MODE_ST = st.sampled_from(["empty", "allprop", "props"])
+_CHILD_MODE_ST = st.sampled_from(["none", "allcomp", "subset"])
+_DAY_CHOICES_ST = st.sampled_from(
+    [
+        (2026, 1, 10),
+        (2026, 3, 7),
+        (2026, 3, 28),
+        (2026, 10, 24),
+        (2026, 10, 31),
+    ]
+)
+_START_HOUR_ST = st.sampled_from([0, 9, 12, 22])
+_FREQ_ST = st.sampled_from(["DAILY", "WEEKLY"])
+_INTERVAL_ST = st.integers(min_value=1, max_value=2)
+_COUNT_ST = st.integers(min_value=2, max_value=5)
+_DATE_DUR_ST = st.sampled_from(["P1D", "P2D"])
+_DT_DUR_ST = st.sampled_from(["PT1H", "PT2H", "P1D", "PT24H"])
+_WIN_HOUR_ST = st.sampled_from([0, 1, 4, 5, 12, 23])
+_WIN_MIN_ST = st.sampled_from([0, 30])
+_WIN_SPAN_H_ST = st.sampled_from([1, 6, 24, 72])
+_FB_WIN_S_ST = st.integers(min_value=0, max_value=48)
+_FB_WIN_SPAN_ST = st.integers(min_value=1, max_value=48)
+_FB_LINE_CNT_ST = st.integers(min_value=1, max_value=4)
+_FB_TOK_CNT_ST = st.integers(min_value=1, max_value=3)
+_FB_START_H_ST = st.integers(min_value=0, max_value=96)
+_FB_TYPE_ST = st.sampled_from(_FB_TYPES)
+_EX_IDX_BY_COUNT = {c: st.integers(min_value=0, max_value=c - 1) for c in (2, 3, 4, 5)}
+
+
 def _comp_rule_strategy(
     name: str,
     prop_pool: list[str],
     child_strategies: list[st.SearchStrategy[OracleCompRule]],
 ) -> st.SearchStrategy[OracleCompRule]:
+    prop_list_st = st.lists(
+        st.sampled_from(prop_pool), max_size=len(prop_pool), unique=True
+    )
+
     @st.composite
     def _build(draw: st.DrawFn) -> OracleCompRule:
-        mode = draw(st.sampled_from(["empty", "allprop", "props"]))
+        mode = draw(_COMP_MODE_ST)
         props: tuple[OraclePropRule, ...] = ()
         if mode == "props":
-            chosen = draw(
-                st.lists(
-                    st.sampled_from(prop_pool), max_size=len(prop_pool), unique=True
-                )
-            )
-            props = tuple(
-                OraclePropRule(name=p, novalue=draw(st.booleans())) for p in chosen
-            )
+            chosen = draw(prop_list_st)
+            props = tuple(OraclePropRule(name=p, novalue=draw(_BOOL)) for p in chosen)
         all_comp = False
         comps: tuple[OracleCompRule, ...] = ()
         if child_strategies and mode != "empty":
-            c_mode = draw(st.sampled_from(["none", "allcomp", "subset"]))
+            c_mode = draw(_CHILD_MODE_ST)
             if c_mode == "allcomp":
                 all_comp = True
             elif c_mode == "subset":
-                comps = tuple(draw(s) for s in child_strategies if draw(st.booleans()))
+                comps = tuple(draw(s) for s in child_strategies if draw(_BOOL))
         return OracleCompRule(
             name=name,
             all_prop=(mode == "allprop"),
@@ -349,20 +377,21 @@ _ROOT_PROJECTION_RULE = st.one_of(_VCAL_RULE, st.just(OracleCompRule(name="VTODO
 def _projection_payload_strategy(
     *, include_xml_special: bool = False, allow_top_level_x: bool = False
 ) -> st.SearchStrategy[str]:
+    safe_text = st.text(
+        alphabet=st.characters(
+            whitelist_categories=("L", "N"),
+            whitelist_characters=" -_:&<>éΩ" if include_xml_special else " -_:",
+        ),
+        min_size=1,
+        max_size=12,
+    )
+
     @st.composite
     def _build(draw: st.DrawFn) -> str:
-        safe_text = st.text(
-            alphabet=st.characters(
-                whitelist_categories=("L", "N"),
-                whitelist_characters=" -_:&<>éΩ" if include_xml_special else " -_:",
-            ),
-            min_size=1,
-            max_size=12,
-        )
         summary = draw(safe_text)
         x_val = draw(safe_text)
         x_param = draw(safe_text)
-        if allow_top_level_x and draw(st.booleans()):
+        if allow_top_level_x and draw(_BOOL):
             return _vcal(
                 f"X-CAL-TAG:{x_val}",
                 "BEGIN:X-CUSTOM",
@@ -640,55 +669,46 @@ def _recurring_vevent_case_strategy(
     allow_orphan: bool = False,
     modes: tuple[str, ...] = ("utc", "floating", "ny", "berlin", "custom", "date"),
 ) -> st.SearchStrategy[tuple[str, OracleTimeRange, tzinfo]]:
+    mode_st = st.sampled_from(modes)
+
     @st.composite
     def _build(draw: st.DrawFn) -> tuple[str, OracleTimeRange, tzinfo]:
-        mode = draw(st.sampled_from(modes))
+        mode = draw(mode_st)
         default_tz = _NY if mode in ("floating", "date") else UTC
         zone = _mode_tz(mode)
-        day_choices = [
-            (2026, 1, 10),
-            (2026, 3, 7),
-            (2026, 3, 28),
-            (2026, 10, 24),
-            (2026, 10, 31),
-        ]
-        base_day = draw(st.sampled_from(day_choices))
-        start_hour = 0 if mode == "date" else draw(st.sampled_from([0, 9, 12, 22]))
+        base_day = draw(_DAY_CHOICES_ST)
+        start_hour = 0 if mode == "date" else draw(_START_HOUR_ST)
         base_local = datetime(
             base_day[0], base_day[1], base_day[2], start_hour, 0, tzinfo=zone
         )
         param, start_tok = _format_local_or_utc(base_local, mode)
-        freq = draw(st.sampled_from(["DAILY", "WEEKLY"]))
-        interval = draw(st.integers(min_value=1, max_value=2))
-        count = draw(st.integers(min_value=2, max_value=5))
+        freq = draw(_FREQ_ST)
+        interval = draw(_INTERVAL_ST)
+        count = draw(_COUNT_ST)
         step_days = interval * (7 if freq == "WEEKLY" else 1)
-        dur_str = (
-            draw(st.sampled_from(["P1D", "P2D"]))
-            if mode == "date"
-            else draw(st.sampled_from(["PT1H", "PT2H", "P1D", "PT24H"]))
-        )
+        dur_str = draw(_DATE_DUR_ST if mode == "date" else _DT_DUR_ST)
         end_line = _build_master_end_line(
             base_local,
             dur_str,
             mode,
             zone,
-            draw(st.booleans()),
+            draw(_BOOL),
         )
         master_extra = [
             f"DTSTART{param}:{start_tok}",
             end_line,
             f"RRULE:FREQ={freq};INTERVAL={interval};COUNT={count}",
         ]
-        if draw(st.booleans()):
+        if draw(_BOOL):
             ex_day = base_local.date() + timedelta(
-                days=draw(st.integers(min_value=0, max_value=count - 1)) * step_days
+                days=draw(_EX_IDX_BY_COUNT[count]) * step_days
             )
             ex_dt = base_local.replace(
                 year=ex_day.year, month=ex_day.month, day=ex_day.day
             )
             ex_param, ex_tok = _format_local_or_utc(ex_dt, mode)
             master_extra.append(f"EXDATE{ex_param}:{ex_tok}")
-        if draw(st.booleans()):
+        if draw(_BOOL):
             master_extra.append(
                 _draw_rdate_line(
                     draw, base_local, count * step_days + 1, start_hour, mode, zone
@@ -708,7 +728,7 @@ def _recurring_vevent_case_strategy(
                 allow_this_and_future=allow_this_and_future,
             ),
         ]
-        if allow_orphan and draw(st.booleans()):
+        if allow_orphan and draw(_BOOL):
             orph_day = base_local.date() + timedelta(days=1)
             orph_dt = datetime(
                 orph_day.year, orph_day.month, orph_day.day, start_hour, 0, tzinfo=zone
@@ -733,13 +753,13 @@ def _recurring_vevent_case_strategy(
             win_day.year,
             win_day.month,
             win_day.day,
-            draw(st.sampled_from([0, 1, 4, 5, 12, 23])),
-            draw(st.sampled_from([0, 30])),
+            draw(_WIN_HOUR_ST),
+            draw(_WIN_MIN_ST),
             tzinfo=UTC,
         )
         window = OracleTimeRange(
             start=win_start,
-            end=win_start + timedelta(hours=draw(st.sampled_from([1, 6, 24, 72]))),
+            end=win_start + timedelta(hours=draw(_WIN_SPAN_H_ST)),
         )
         return _vcal(*lines), window, default_tz
 
@@ -749,17 +769,21 @@ def _recurring_vevent_case_strategy(
 def _freebusy_case_strategy(
     *, allow_zero_duration: bool = True, allow_huge_duration: bool = True
 ) -> st.SearchStrategy[tuple[str, OracleTimeRange]]:
+    dur_choices = ["PT1H", "PT6H", "P1D"]
+    if allow_zero_duration:
+        dur_choices.append("PT0S")
+    if allow_huge_duration:
+        dur_choices.append("P3650000D")
+    dur_st = st.sampled_from(dur_choices)
+    len_st = st.sampled_from(
+        [0, 1, 4, 12, 24] if allow_zero_duration else [1, 4, 12, 24]
+    )
+
     @st.composite
     def _build(draw: st.DrawFn) -> tuple[str, OracleTimeRange]:
         base = datetime(2026, 7, 10, 0, 0, tzinfo=UTC)
-        win_s = base + timedelta(hours=draw(st.integers(min_value=0, max_value=48)))
-        win_e = win_s + timedelta(hours=draw(st.integers(min_value=1, max_value=48)))
-        dur_choices = ["PT1H", "PT6H", "P1D"]
-        if allow_zero_duration:
-            dur_choices.append("PT0S")
-        if allow_huge_duration:
-            dur_choices.append("P3650000D")
-        len_choices = [0, 1, 4, 12, 24] if allow_zero_duration else [1, 4, 12, 24]
+        win_s = base + timedelta(hours=draw(_FB_WIN_S_ST))
+        win_e = win_s + timedelta(hours=draw(_FB_WIN_SPAN_ST))
         fb_lines: list[str] = [
             "BEGIN:VFREEBUSY",
             "UID:fb-pbt-1",
@@ -768,24 +792,18 @@ def _freebusy_case_strategy(
             f"DTSTART:{format_utc(base)}",
             f"DTEND:{format_utc(base + timedelta(days=5))}",
         ]
-        for _ in range(draw(st.integers(min_value=1, max_value=4))):
-            fbtype = draw(st.sampled_from(_FB_TYPES))
+        for _ in range(draw(_FB_LINE_CNT_ST)):
+            fbtype = draw(_FB_TYPE_ST)
             tokens: list[str] = []
-            for _ in range(draw(st.integers(min_value=1, max_value=3))):
-                p_start = base + timedelta(
-                    hours=draw(st.integers(min_value=0, max_value=96))
-                )
+            for _ in range(draw(_FB_TOK_CNT_ST)):
+                p_start = base + timedelta(hours=draw(_FB_START_H_ST))
                 rhs = (
-                    draw(st.sampled_from(dur_choices))
-                    if draw(st.booleans())
-                    else format_utc(
-                        p_start + timedelta(hours=draw(st.sampled_from(len_choices)))
-                    )
+                    draw(dur_st)
+                    if draw(_BOOL)
+                    else format_utc(p_start + timedelta(hours=draw(len_st)))
                 )
                 tokens.append(f"{format_utc(p_start)}/{rhs}")
-            param = (
-                "" if fbtype == "BUSY" and draw(st.booleans()) else f";FBTYPE={fbtype}"
-            )
+            param = "" if fbtype == "BUSY" and draw(_BOOL) else f";FBTYPE={fbtype}"
             fb_lines.append(f"FREEBUSY{param}:{','.join(tokens)}")
         fb_lines.append("END:VFREEBUSY")
         return _vcal(*fb_lines), OracleTimeRange(start=win_s, end=win_e)

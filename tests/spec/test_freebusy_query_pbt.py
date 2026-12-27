@@ -297,13 +297,68 @@ def _needed_tzids(specs: list[TimeSpec]) -> tuple[str, ...]:
     )
 
 
+_BOOL = st.booleans()
+_BASE_DATE_ST = st.sampled_from(_BASE_DATES)
+_MINUTES_ST = st.sampled_from(_MINUTES)
+_WIN_START_OFFSET_H_ST = st.integers(min_value=-6, max_value=12)
+_WIN_SPAN_H_ST = st.integers(min_value=1, max_value=96)
+_ALL_KINDS_ST = st.sampled_from(("utc", "tzid", "floating", "date"))
+_SAFE_HOURS_ST = st.sampled_from(_SAFE_HOURS)
+_SAFE_FLOATING_HOURS_ST = st.sampled_from(_SAFE_FLOATING_HOURS)
+_NON_UTC_TZ_ST = st.sampled_from(_NON_UTC_TZ_NAMES)
+_OTHER_TZ_ST_BY_NAME = {
+    name: st.sampled_from(tuple(z for z in _NON_UTC_TZ_NAMES if z != name))
+    for name in _NON_UTC_TZ_NAMES
+}
+_DAY_OFFSET_M1_4_ST = st.integers(min_value=-1, max_value=4)
+_DAY_OFFSET_M3_1_ST = st.integers(min_value=-3, max_value=1)
+_DAY_OFFSET_0_2_ST = st.integers(min_value=0, max_value=2)
+_FLOAT_DELTA_M_ST = st.sampled_from((15, 30, 60, 90, 120))
+_DT_DELTA_M_ST = st.sampled_from((15, 30, 60, 90, 120, 240))
+_TZID_END_MODE_ST = st.sampled_from(("same_tzid", "other_tzid", "utc"))
+_SINGLE_END_MODE_ST = st.sampled_from(("dtend", "duration", "omitted"))
+_INT_1_3_ST = st.integers(min_value=1, max_value=3)
+_INT_1_2_ST = st.integers(min_value=1, max_value=2)
+_INT_1_4_ST = st.integers(min_value=1, max_value=4)
+_INT_1_6_ST = st.integers(min_value=1, max_value=6)
+_INT_0_4_ST = st.integers(min_value=0, max_value=4)
+_INT_0_5_ST = st.integers(min_value=0, max_value=5)
+_SINGLE_DUR_DAYS_ST = st.sampled_from((0, 0, 1))
+_SINGLE_DUR_SECS_ST = st.sampled_from((900, 1800, 3600, 5400, 7200, 86400))
+_TRANSP_ST = st.sampled_from(_TRANSP_CHOICES)
+_STATUS_ST = st.sampled_from(_STATUS_CHOICES)
+_FREQ_ST = st.sampled_from(("DAILY", "WEEKLY"))
+_WEEKDAY_EXTRAS_ST = st.lists(st.sampled_from(WEEKDAYS), max_size=2, unique=True)
+_BOUND_KIND_ST = st.sampled_from(("count", "until", "unbounded"))
+_OV_DATE_DUR_DAYS_ST = st.sampled_from((1, 2))
+_OV_SHIFT_H_ST = st.sampled_from((-2, 0, 2, 4))
+_OV_DUR_SECS_ST = st.sampled_from((1800, 3600, 7200))
+_REC_DATE_DUR_DAYS_ST = st.sampled_from((None, 1, 2))
+_REC_DUR_SECS_ST = st.sampled_from((1800, 3600, 5400, 7200))
+_RDATE_HOUR_SHIFT_ST = st.sampled_from((0, 3, 6))
+_RDATE_OFFSETS_OPT_ST = st.lists(
+    st.integers(min_value=0, max_value=6), min_size=0, max_size=2, unique=True
+)
+_RDATE_OFFSETS_REQ_ST = st.lists(
+    st.integers(min_value=0, max_value=6), min_size=1, max_size=2, unique=True
+)
+_EXDATE_OFFSETS_ST = st.lists(
+    st.integers(min_value=0, max_value=5), max_size=2, unique=True
+)
+_INPUT_FBTYPE_ST = st.sampled_from(_INPUT_FBTYPE_CHOICES)
+_FB_DUR_SECS_ST = st.sampled_from((900, 1800, 3600, 7200))
+_FB_DELTA_M_ST = st.sampled_from((15, 30, 60, 120))
+_NOISE_KIND_ST = st.sampled_from(("VTODO", "VJOURNAL"))
+_RES_CHOICE_ST = st.sampled_from(("single", "recurring", "vfreebusy", "noise"))
+
+
 @st.composite
 def _window_strategy(draw: st.DrawFn) -> tuple[date, datetime, datetime]:
-    base = draw(st.sampled_from(_BASE_DATES))
-    start_offset_h = draw(st.integers(min_value=-6, max_value=12))
-    start_offset_m = draw(st.sampled_from(_MINUTES))
-    span_hours = draw(st.integers(min_value=1, max_value=96))
-    span_m = draw(st.sampled_from(_MINUTES))
+    base = draw(_BASE_DATE_ST)
+    start_offset_h = draw(_WIN_START_OFFSET_H_ST)
+    start_offset_m = draw(_MINUTES_ST)
+    span_hours = draw(_WIN_SPAN_H_ST)
+    span_m = draw(_MINUTES_ST)
     win_start = datetime(base.year, base.month, base.day, tzinfo=UTC) + timedelta(
         hours=start_offset_h, minutes=start_offset_m
     )
@@ -311,55 +366,44 @@ def _window_strategy(draw: st.DrawFn) -> tuple[date, datetime, datetime]:
     return base, win_start, win_end
 
 
-@st.composite
-def _timespec_on(
+def _draw_timespec_on(
     draw: st.DrawFn,
     base: date,
     *,
-    allowed_kinds: tuple[TimeKind, ...] = ("utc", "tzid", "floating", "date"),
-    day_offsets: tuple[int, int] = (-1, 4),
+    kind: TimeKind | None = None,
+    day_offset_st: st.SearchStrategy[int] = _DAY_OFFSET_M1_4_ST,
 ) -> TimeSpec:
-    kind = draw(st.sampled_from(allowed_kinds))
-    day = base + timedelta(
-        days=draw(st.integers(min_value=day_offsets[0], max_value=day_offsets[1]))
-    )
-    if kind == "date":
+    resolved_kind: TimeKind = draw(_ALL_KINDS_ST) if kind is None else kind
+    day = base + timedelta(days=draw(day_offset_st))
+    if resolved_kind == "date":
         return TimeSpec(kind="date", value=day)
-    hours = _SAFE_FLOATING_HOURS if kind == "floating" else _SAFE_HOURS
-    hour = draw(st.sampled_from(hours))
-    minute = draw(st.sampled_from(_MINUTES))
+    hour = draw(
+        _SAFE_FLOATING_HOURS_ST if resolved_kind == "floating" else _SAFE_HOURS_ST
+    )
+    minute = draw(_MINUTES_ST)
     dt = _wall_dt(day, hour, minute)
-    if kind == "tzid":
+    if resolved_kind == "tzid":
         return TimeSpec(
             kind="tzid",
             value=dt,
-            tz_name=draw(st.sampled_from(_NON_UTC_TZ_NAMES)),
+            tz_name=draw(_NON_UTC_TZ_ST),
         )
-    return TimeSpec(kind=kind, value=dt)
+    return TimeSpec(kind=resolved_kind, value=dt)
 
 
 def _draw_dtend_for_datetime(draw: st.DrawFn, start: TimeSpec) -> TimeSpec:
     assert isinstance(start.value, datetime)
     # Cap floating spans at 2h so 04:00..20:45 + delta never crosses a DST transition.
-    deltas = (
-        (15, 30, 60, 90, 120)
-        if start.kind == "floating"
-        else (15, 30, 60, 90, 120, 240)
-    )
-    delta_m = draw(st.sampled_from(deltas))
+    delta_m = draw(_FLOAT_DELTA_M_ST if start.kind == "floating" else _DT_DELTA_M_ST)
     raw_end = start.value + timedelta(minutes=delta_m)
     end_local = _safe_local_dt(raw_end, "tzid") if start.kind == "tzid" else raw_end
     if start.kind == "tzid":
-        end_mode = draw(st.sampled_from(("same_tzid", "other_tzid", "utc")))
+        end_mode = draw(_TZID_END_MODE_ST)
         end_utc = end_local.replace(
             tzinfo=resolve_tz(start.tz_name or "UTC")
         ).astimezone(UTC)
-        if end_mode == "other_tzid":
-            other_tz = draw(
-                st.sampled_from(
-                    tuple(z for z in _NON_UTC_TZ_NAMES if z != start.tz_name)
-                )
-            )
+        if end_mode == "other_tzid" and start.tz_name is not None:
+            other_tz = draw(_OTHER_TZ_ST_BY_NAME[start.tz_name])
             other_local = end_utc.astimezone(resolve_tz(other_tz)).replace(tzinfo=None)
             if other_local.hour not in (1, 2, 3):
                 return TimeSpec(kind="tzid", value=other_local, tz_name=other_tz)
@@ -369,31 +413,26 @@ def _draw_dtend_for_datetime(draw: st.DrawFn, start: TimeSpec) -> TimeSpec:
     return TimeSpec(kind=start.kind, value=end_local, tz_name=start.tz_name)
 
 
-@st.composite
-def _single_event_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
-    start = draw(_timespec_on(base))
-    end_mode = draw(st.sampled_from(("dtend", "duration", "omitted")))
+def _draw_single_event_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
+    start = _draw_timespec_on(draw, base)
+    end_mode = draw(_SINGLE_END_MODE_ST)
     dtend: TimeSpec | None = None
     dur_days: int | None = None
     dur_secs: int | None = None
 
     if start.kind == "date":
         if end_mode == "dtend":
-            span_d = draw(st.integers(min_value=1, max_value=3))
+            span_d = draw(_INT_1_3_ST)
             assert isinstance(start.value, date)
             dtend = TimeSpec(kind="date", value=start.value + timedelta(days=span_d))
         elif end_mode == "duration":
-            dur_days = draw(st.integers(min_value=1, max_value=2))
+            dur_days = draw(_INT_1_2_ST)
             dur_secs = 0
     elif end_mode == "dtend":
         dtend = _draw_dtend_for_datetime(draw, start)
     elif end_mode == "duration":
-        dur_days = draw(st.sampled_from((0, 0, 1)))
-        dur_secs = (
-            0
-            if dur_days
-            else draw(st.sampled_from((900, 1800, 3600, 5400, 7200, 86400)))
-        )
+        dur_days = draw(_SINGLE_DUR_DAYS_ST)
+        dur_secs = 0 if dur_days else draw(_SINGLE_DUR_SECS_ST)
 
     ev = EventSpec(
         uid=uid,
@@ -401,8 +440,8 @@ def _single_event_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpe
         dtend=dtend,
         duration_days=dur_days,
         duration_seconds=dur_secs,
-        transp=draw(st.sampled_from(_TRANSP_CHOICES)),
-        status=draw(st.sampled_from(_STATUS_CHOICES)),
+        transp=draw(_TRANSP_ST),
+        status=draw(_STATUS_ST),
     )
     tz_refs = [start] + ([dtend] if dtend is not None else [])
     return ResourceSpec(events=(ev,), include_vtimezone_for=_needed_tzids(tz_refs))
@@ -413,35 +452,33 @@ def _draw_rrule(
     base: date,
     anchor_start: TimeSpec,
 ) -> RRuleSpec:
-    freq = draw(st.sampled_from(("DAILY", "WEEKLY")))
-    interval = draw(st.integers(min_value=1, max_value=2))
+    freq = draw(_FREQ_ST)
+    interval = draw(_INT_1_2_ST)
     anchor_date = anchor_start.local_anchor_date()
-    if freq == "WEEKLY" and draw(st.booleans()):
+    if freq == "WEEKLY" and draw(_BOOL):
         # Include DTSTART's weekday per RFC 5545 §3.8.5.3 so the first instance is well-defined.
         anchor_day = WEEKDAYS[anchor_date.weekday()]
-        extras = draw(st.lists(st.sampled_from(WEEKDAYS), max_size=2, unique=True))
+        extras = draw(_WEEKDAY_EXTRAS_ST)
         byday = tuple(sorted({anchor_day, *extras}, key=WEEKDAYS.index))
     else:
         byday = ()
-    bound_kind = draw(st.sampled_from(("count", "until", "unbounded")))
+    bound_kind = draw(_BOUND_KIND_ST)
     if bound_kind == "count":
         return RRuleSpec(
             freq=freq,
             interval=interval,
             byday=byday,
-            count=draw(st.integers(min_value=1, max_value=6)),
+            count=draw(_INT_1_6_ST),
         )
     if bound_kind == "unbounded":
         return RRuleSpec(freq=freq, interval=interval, byday=byday)
 
-    end_day = max(base, anchor_date) + timedelta(
-        days=draw(st.integers(min_value=0, max_value=4))
-    )
+    end_day = max(base, anchor_date) + timedelta(days=draw(_INT_0_4_ST))
     if anchor_start.kind == "date":
         return RRuleSpec(freq=freq, interval=interval, byday=byday, until_date=end_day)
     assert isinstance(anchor_start.value, datetime)
     if anchor_start.kind == "floating":
-        use_exact = draw(st.booleans())
+        use_exact = draw(_BOOL)
         until_local = max(
             _wall_dt(
                 end_day,
@@ -459,7 +496,7 @@ def _draw_rrule(
         else UTC
     )
     anchor_utc = anchor_start.to_utc(tz)
-    if draw(st.booleans()):
+    if draw(_BOOL):
         until_utc = (
             _wall_dt(end_day, anchor_start.value.hour, anchor_start.value.minute)
             .replace(tzinfo=tz)
@@ -501,19 +538,19 @@ def _offset_timespec(
 def _draw_override(draw: st.DrawFn, uid: str, anchor_start: TimeSpec) -> EventSpec:
     rid = _offset_timespec(
         anchor_start,
-        draw(st.integers(min_value=0, max_value=5)),
-        cross_tz_utc=draw(st.booleans()),
+        draw(_INT_0_5_ST),
+        cross_tz_utc=draw(_BOOL),
     )
-    shift_days = draw(st.integers(min_value=0, max_value=2))
+    shift_days = draw(_DAY_OFFSET_0_2_ST)
     if anchor_start.kind == "date":
         ov_start = TimeSpec(
             kind="date", value=rid.local_anchor_date() + timedelta(days=shift_days)
         )
-        ov_dur_days = draw(st.sampled_from((1, 2)))
+        ov_dur_days = draw(_OV_DATE_DUR_DAYS_ST)
         ov_dur_secs = 0
     else:
         assert isinstance(anchor_start.value, datetime)
-        shift_hours = draw(st.sampled_from((-2, 0, 2, 4)))
+        shift_hours = draw(_OV_SHIFT_H_ST)
         base_ov = _safe_local_dt(
             _wall_dt(
                 rid.local_anchor_date(),
@@ -527,56 +564,49 @@ def _draw_override(draw: st.DrawFn, uid: str, anchor_start: TimeSpec) -> EventSp
             kind=anchor_start.kind, value=base_ov, tz_name=anchor_start.tz_name
         )
         ov_dur_days = 0
-        ov_dur_secs = draw(st.sampled_from((1800, 3600, 7200)))
+        ov_dur_secs = draw(_OV_DUR_SECS_ST)
     return EventSpec(
         uid=uid,
         dtstart=ov_start,
         duration_days=ov_dur_days,
         duration_seconds=ov_dur_secs,
-        transp=draw(st.sampled_from(_TRANSP_CHOICES)),
-        status=draw(st.sampled_from(_STATUS_CHOICES)),
+        transp=draw(_TRANSP_ST),
+        status=draw(_STATUS_ST),
         recurrence_id=rid,
     )
 
 
-@st.composite
-def _recurring_event_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
+def _draw_recurring_event_resource(
+    draw: st.DrawFn, base: date, uid: str
+) -> ResourceSpec:
     # Start a few days before `base` so RRULE expands into and across the window.
-    anchor_kind = draw(st.sampled_from(("utc", "tzid", "floating", "date")))
-    anchor_start = draw(
-        _timespec_on(base, allowed_kinds=(anchor_kind,), day_offsets=(-3, 1))
+    anchor_kind: TimeKind = draw(_ALL_KINDS_ST)
+    anchor_start = _draw_timespec_on(
+        draw, base, kind=anchor_kind, day_offset_st=_DAY_OFFSET_M3_1_ST
     )
     dtend: TimeSpec | None = None
     dur_days: int | None = None
     dur_secs: int | None = None
     if anchor_kind == "date":
-        dur_days = draw(st.sampled_from((None, 1, 2)))
+        dur_days = draw(_REC_DATE_DUR_DAYS_ST)
         dur_secs = 0 if dur_days is not None else None
-    elif draw(st.booleans()):
+    elif draw(_BOOL):
         dtend = _draw_dtend_for_datetime(draw, anchor_start)
     else:
         dur_days = 0
-        dur_secs = draw(st.sampled_from((1800, 3600, 5400, 7200)))
+        dur_secs = draw(_REC_DUR_SECS_ST)
 
     # Exercise both RRULE-based and RDATE-only recurring masters.
-    use_rrule = draw(st.booleans()) or draw(st.booleans())
+    use_rrule = draw(_BOOL) or draw(_BOOL)
     rrule = _draw_rrule(draw, base, anchor_start) if use_rrule else None
+    rdate_st = _RDATE_OFFSETS_OPT_ST if use_rrule else _RDATE_OFFSETS_REQ_ST
     rdates = tuple(
-        _offset_timespec(anchor_start, off, hour_shift=draw(st.sampled_from((0, 3, 6))))
-        for off in draw(
-            st.lists(
-                st.integers(min_value=0, max_value=6),
-                min_size=0 if use_rrule else 1,
-                max_size=2,
-                unique=True,
-            )
-        )
+        _offset_timespec(anchor_start, off, hour_shift=draw(_RDATE_HOUR_SHIFT_ST))
+        for off in draw(rdate_st)
     )
     exdates = tuple(
-        _offset_timespec(anchor_start, off, cross_tz_utc=draw(st.booleans()))
-        for off in draw(
-            st.lists(st.integers(min_value=0, max_value=5), max_size=2, unique=True)
-        )
+        _offset_timespec(anchor_start, off, cross_tz_utc=draw(_BOOL))
+        for off in draw(_EXDATE_OFFSETS_ST)
     )
     master = EventSpec(
         uid=uid,
@@ -584,8 +614,8 @@ def _recurring_event_resource(draw: st.DrawFn, base: date, uid: str) -> Resource
         dtend=dtend,
         duration_days=dur_days,
         duration_seconds=dur_secs,
-        transp=draw(st.sampled_from(_TRANSP_CHOICES)),
-        status=draw(st.sampled_from(_STATUS_CHOICES)),
+        transp=draw(_TRANSP_ST),
+        status=draw(_STATUS_ST),
         rrule=rrule,
         rdates=rdates,
         exdates=exdates,
@@ -598,7 +628,7 @@ def _recurring_event_resource(draw: st.DrawFn, base: date, uid: str) -> Resource
         *rdates,
         *exdates,
     ]
-    if draw(st.booleans()):
+    if draw(_BOOL):
         override = _draw_override(draw, uid, anchor_start)
         events.append(override)
         assert override.recurrence_id is not None
@@ -609,24 +639,25 @@ def _recurring_event_resource(draw: st.DrawFn, base: date, uid: str) -> Resource
     )
 
 
-@st.composite
-def _vfreebusy_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
-    count = draw(st.integers(min_value=1, max_value=4))
+def _draw_vfreebusy_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
+    count = draw(_INT_1_4_ST)
     periods: list[FreeBusyPeriodSpec] = []
     for _ in range(count):
-        start = draw(_timespec_on(base, allowed_kinds=("utc",), day_offsets=(-1, 4)))
+        start = _draw_timespec_on(
+            draw, base, kind="utc", day_offset_st=_DAY_OFFSET_M1_4_ST
+        )
         assert isinstance(start.value, datetime)
-        fbtype = draw(st.sampled_from(_INPUT_FBTYPE_CHOICES))
-        if draw(st.booleans()):
+        fbtype = draw(_INPUT_FBTYPE_ST)
+        if draw(_BOOL):
             periods.append(
                 FreeBusyPeriodSpec(
                     start=start,
-                    duration_seconds=draw(st.sampled_from((900, 1800, 3600, 7200))),
+                    duration_seconds=draw(_FB_DUR_SECS_ST),
                     fbtype=fbtype,
                 )
             )
         else:
-            delta_m = draw(st.sampled_from((15, 30, 60, 120)))
+            delta_m = draw(_FB_DELTA_M_ST)
             periods.append(
                 FreeBusyPeriodSpec(
                     start=start,
@@ -638,7 +669,7 @@ def _vfreebusy_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
             )
     dtstart = None
     dtend = None
-    if draw(st.booleans()):
+    if draw(_BOOL):
         dtstart = TimeSpec(kind="utc", value=_wall_dt(base, 0))
         dtend = TimeSpec(kind="utc", value=_wall_dt(base, 23))
     return ResourceSpec(
@@ -650,10 +681,9 @@ def _vfreebusy_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
     )
 
 
-@st.composite
-def _noise_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
-    kind = draw(st.sampled_from(("VTODO", "VJOURNAL")))
-    start = draw(_timespec_on(base, allowed_kinds=("utc",), day_offsets=(0, 2)))
+def _draw_noise_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpec:
+    kind = draw(_NOISE_KIND_ST)
+    start = _draw_timespec_on(draw, base, kind="utc", day_offset_st=_DAY_OFFSET_0_2_ST)
     assert isinstance(start.value, datetime)
     end = (
         TimeSpec(kind="utc", value=start.value + timedelta(hours=1))
@@ -673,15 +703,15 @@ def _resource_list_strategy(
     items: list[ResourceSpec] = []
     for idx in range(n):
         uid = f"pbt-{idx}"
-        choice = draw(st.sampled_from(("single", "recurring", "vfreebusy", "noise")))
+        choice = draw(_RES_CHOICE_ST)
         if choice == "single":
-            items.append(draw(_single_event_resource(base, uid)))
+            items.append(_draw_single_event_resource(draw, base, uid))
         elif choice == "recurring":
-            items.append(draw(_recurring_event_resource(base, uid)))
+            items.append(_draw_recurring_event_resource(draw, base, uid))
         elif choice == "vfreebusy":
-            items.append(draw(_vfreebusy_resource(base, uid)))
+            items.append(_draw_vfreebusy_resource(draw, base, uid))
         else:
-            items.append(draw(_noise_resource(base, uid)))
+            items.append(_draw_noise_resource(draw, base, uid))
     return tuple(items)
 
 
