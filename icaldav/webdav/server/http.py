@@ -281,7 +281,6 @@ def create_path_validation_middleware(
     *,
     base_path: str = "",
     options_handler: Handler,
-    method_not_allowed_handler: Middleware | None = None,
 ) -> Middleware:
     """Validate, single-decode, and strip `base_path` from `request.raw_path`.
 
@@ -299,12 +298,7 @@ def create_path_validation_middleware(
         if request.method == HttpMethod.OPTIONS and request.raw_path == "*":
             request[REQUEST_SEGMENTS_KEY] = ()
             return await options_handler(request)
-        exc = request.match_info.http_exception
-        if isinstance(exc, web.HTTPException):
-            if method_not_allowed_handler is not None and isinstance(
-                exc, web.HTTPMethodNotAllowed
-            ):
-                return await method_not_allowed_handler(request, handler)
+        if isinstance(request.match_info.http_exception, web.HTTPException):
             return await handler(request)
         segments = decode_wire_path_segments(request.raw_path)
         if segments is None:

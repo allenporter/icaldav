@@ -1,4 +1,4 @@
-"""Shared server collection hierarchy, ACL bind, and descendant lookup helpers."""
+"""Shared server collection hierarchy, target snapshot, and descendant lookup helpers."""
 
 from __future__ import annotations
 
@@ -16,17 +16,13 @@ from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError
 from icaldav.webdav.server.access import (
-    check_privileges,
     collection_href,
     filter_hrefs_by_privileges,
-    has_any_privilege,
 )
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, RequestTarget
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
-from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
-
-_BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
+from icaldav.webdav.xml.namespaces import DAV
 
 
 async def has_calendar_ancestor(store: CalendarStore, coll: CollectionPath) -> bool:
@@ -74,43 +70,6 @@ async def filter_collection_resources(
         require_all=require_all,
     )
     return [res for res in resources if res.href in allowed]
-
-
-async def check_bind_on_parent(
-    request: web.Request,
-    ctx: ServerContext,
-    webdav_ctx: WebDavContext,
-    parent: CollectionPath,
-) -> CollectionKind | None:
-    """Enforce `DAV:bind` on `parent` without leaking private parent existence.
-
-    Callers with delegated `DAV:bind` on an existing ordinary parent succeed even
-    without `DAV:bind` on `/`; callers lacking it are checked against `/` first
-    so unauthorized probes match missing-parent `403 <D:href>/</D:href>` responses.
-    """
-    if parent.canonical == "/":
-        await check_privileges(request, webdav_ctx, [("/", _BIND_PRIV)])
-        return CollectionKind.COLLECTION
-    parent_kind = await ctx.store.get_collection_kind(parent)
-    if parent_kind is None:
-        await check_privileges(request, webdav_ctx, [("/", _BIND_PRIV)])
-        return None
-    parent_href = collection_href(parent)
-    if parent_kind == CollectionKind.COLLECTION and await has_any_privilege(
-        request, webdav_ctx, parent_href, (_BIND_PRIV,)
-    ):
-        return parent_kind
-    await check_privileges(
-        request, webdav_ctx, [("/", _BIND_PRIV), (parent_href, _BIND_PRIV)]
-    )
-    return parent_kind
-
-
-def mkcol_if_auth_paths(
-    target_path: str, parent: CollectionPath, parent_kind: CollectionKind | None
-) -> tuple[str, str]:
-    """Return `If`-header authorized paths using `/` when `parent` does not exist."""
-    return (target_path, collection_href(parent) if parent_kind is not None else "/")
 
 
 async def snapshot_report_targets(
