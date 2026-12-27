@@ -130,7 +130,8 @@ async def _snapshot_collection_members(
 ) -> list[tuple[sqlite3.Row, list[sqlite3.Row], sqlite3.Row | None]]:
     """Snapshot member rows, dead properties, and optional ACL rows in set-based queries."""
     async with conn.execute(
-        "SELECT path, etag, ics_data, body, uid, content_type, created_at FROM resources "
+        "SELECT path, etag, ics_data, body, body_sha256, uid, content_type, "
+        "content_length, created_at FROM resources "
         "WHERE collection_path = ? ORDER BY path ASC",
         (coll_str,),
     ) as cursor:
@@ -238,6 +239,14 @@ def _prepare_resource_transfer_payload(
     dst_kind: CollectionKind,
 ) -> tuple[str, bytes | None, str | None, str]:
     """Normalize `(ics_data, body, uid, content_type)` for the destination collection kind."""
+    if s_row["body_sha256"] is not None:
+        uid = None if dst_kind == CollectionKind.COLLECTION else s_row["uid"]
+        content_type = (
+            s_row["content_type"]
+            if dst_kind == CollectionKind.COLLECTION
+            else normalize_calendar_content_type(s_row["content_type"], dst_kind)
+        )
+        return "", None, uid, content_type
     raw_body = s_row["body"]
     if dst_kind == CollectionKind.COLLECTION:
         payload = (
@@ -293,7 +302,8 @@ async def _validate_resource_transfer(
     overwrite: bool,
 ) -> tuple[sqlite3.Row, CollectionKind | None, bool]:
     async with conn.execute(
-        "SELECT etag, ics_data, body, uid, content_type, created_at FROM resources WHERE path = ?",
+        "SELECT etag, ics_data, body, body_sha256, uid, content_type, content_length, "
+        "created_at FROM resources WHERE path = ?",
         (src_str,),
     ) as cursor:
         s_row = await cursor.fetchone()
@@ -343,6 +353,8 @@ async def copy_resource_in_tx(
         uid,
         content_type,
         body=body,
+        content_length=s_row["content_length"],
+        body_sha256=s_row["body_sha256"],
     )
     await conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
     await conn.execute(
@@ -426,6 +438,8 @@ async def move_resource_in_tx(
         uid,
         content_type,
         body=body,
+        content_length=s_row["content_length"],
+        body_sha256=s_row["body_sha256"],
     )
     # RFC 4918 §15.1: MOVE preserves source creationdate (including NULL on legacy rows).
     await conn.execute(
@@ -555,6 +569,8 @@ async def transfer_collection_in_tx(
             row["uid"],
             row["content_type"],
             body=row["body"],
+            content_length=row["content_length"],
+            body_sha256=row["body_sha256"],
         )
         if is_move:
             await conn.execute(

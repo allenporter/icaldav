@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import sqlite3
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,7 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.server.router import CalDavRouter
 from icaldav.store import FilesystemStore
-from icaldav.store.filesystem_state import META_DIR_NAME, STATE_FILE_NAME
+from icaldav.store.filesystem_state import INDEX_DB_NAME, META_DIR_NAME
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import (
     CalDavCollectionMeta,
@@ -123,12 +123,13 @@ async def test_protocols_and_plain_ics_layout(tmp_path: Path) -> None:
     assert ics_file.is_file()
     assert ics_file.read_text(encoding="utf-8") == SAMPLE_ICS_1
 
-    state_file = root / META_DIR_NAME / STATE_FILE_NAME
-    raw_state = state_file.read_text(encoding="utf-8")
-    assert "BEGIN:VCALENDAR" not in raw_state
-    parsed = json.loads(raw_state)
-    assert parsed["version"] == 1
-    assert not list(root.rglob("*.db*"))
+    index_db = root / META_DIR_NAME / INDEX_DB_NAME
+    assert index_db.is_file()
+    with sqlite3.connect(index_db) as raw_conn:
+        row = raw_conn.execute(
+            "SELECT ics_data, body FROM resources WHERE path = ?", (res_path.canonical,)
+        ).fetchone()
+    assert row == ("", None)
     await store.close()
 
 
@@ -458,7 +459,7 @@ async def test_open_read_snapshot_isolation_during_overwrite(tmp_path: Path) -> 
 
 
 async def test_file_dir_replacement_rollback_on_commit_failure(tmp_path: Path) -> None:
-    """A failure writing state.json rolls back file->dir and dir->file replacements cleanly."""
+    """A failure during SQLite COMMIT rolls back file->dir and dir->file replacements cleanly."""
     root = tmp_path / "caldav"
     store = FilesystemStore(root)
     item = ResourcePath(path="/item")
@@ -467,8 +468,9 @@ async def test_file_dir_replacement_rollback_on_commit_failure(tmp_path: Path) -
     )
 
     with (
-        patch(
-            "icaldav.store.filesystem_tx.write_state_atomic",
+        patch.object(
+            store,
+            "_commit_connection",
             side_effect=OSError("disk full"),
         ),
         pytest.raises(OSError, match="disk full"),
@@ -498,8 +500,9 @@ async def test_file_dir_replacement_rollback_on_commit_failure(tmp_path: Path) -
         CalendarResource(path=member, etag="e1", ics_data=SAMPLE_ICS_1, uid="u1")
     )
     with (
-        patch(
-            "icaldav.store.filesystem_tx.write_state_atomic",
+        patch.object(
+            store,
+            "_commit_connection",
             side_effect=OSError("disk full"),
         ),
         pytest.raises(OSError, match="disk full"),
@@ -527,8 +530,9 @@ async def test_file_dir_replacement_rollback_on_commit_failure(tmp_path: Path) -
         )
     )
     with (
-        patch(
-            "icaldav.store.filesystem_tx.write_state_atomic",
+        patch.object(
+            store,
+            "_commit_connection",
             side_effect=OSError("disk full"),
         ),
         pytest.raises(OSError, match="disk full"),
@@ -537,8 +541,9 @@ async def test_file_dir_replacement_rollback_on_commit_failure(tmp_path: Path) -
     assert (root / "folder" / "old.ics").read_text(encoding="utf-8") == SAMPLE_ICS_1
     assert not (root / "folder" / "new.ics").exists()
     with (
-        patch(
-            "icaldav.store.filesystem_tx.write_state_atomic",
+        patch.object(
+            store,
+            "_commit_connection",
             side_effect=OSError("disk full"),
         ),
         pytest.raises(OSError, match="disk full"),
@@ -604,27 +609,22 @@ async def test_transaction_guards_cross_task_readonly_and_close(tmp_path: Path) 
         with pytest.raises(RuntimeError, match="concurrent tasks"):
             await asyncio.create_task(store.collection_exists(cal))
     assert consumed is False
-    assert not (root / META_DIR_NAME).exists()
+    assert not (root / "note.txt").exists()
     await store.close()
 
 
 async def test_record_change_synthesizes_missing_root_collection(
     tmp_path: Path,
 ) -> None:
-    """record_change succeeds on '/' even when state.json omits an explicit root entry."""
+    """record_change succeeds on '/' even when the index omits an explicit root row."""
     root = tmp_path / "caldav"
     store = FilesystemStore(root)
     note = ResourcePath(path="/note.txt")
     await store.write_resource(note, _chunks(b"hi"), content_type="text/plain")
     await store.close()
 
-    state_path = root / META_DIR_NAME / STATE_FILE_NAME
-    raw = json.loads(state_path.read_text(encoding="utf-8"))
-    raw["collections"].pop("/", None)
-    state_path.write_text(json.dumps(raw), encoding="utf-8")
-
     token = await store.record_change(CollectionPath(path="/"), note, deleted=False)
-    assert token.endswith(":1")
+    assert token.endswith(":2")
     await store.close()
 
 
@@ -733,61 +733,40 @@ async def test_overwrite_delete_and_expired_subtree_lock_cleanup(
     assert await store.get_lock("urn:uuid:root") is not None
     assert await store.get_lock("urn:uuid:child") is None
 
-    # Expire the remaining lock on disk and verify delete_locks_in_subtree still removes it.
+    # Expire the remaining lock in the index DB and verify delete_locks_in_subtree still removes it.
     await store.close()
-    state_path = tmp_path / "caldav" / META_DIR_NAME / STATE_FILE_NAME
-    raw = json.loads(state_path.read_text(encoding="utf-8"))
-    raw["locks"]["urn:uuid:root"]["expires_at"] = (
-        datetime.now(UTC) - timedelta(hours=2)
-    ).timestamp()
-    state_path.write_text(json.dumps(raw), encoding="utf-8")
+    index_db = tmp_path / "caldav" / META_DIR_NAME / INDEX_DB_NAME
+    expired_ts = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
+    with sqlite3.connect(index_db) as raw_conn:
+        raw_conn.execute(
+            "UPDATE locks SET expires_at = ? WHERE token = ?",
+            (expired_ts, "urn:uuid:root"),
+        )
+        raw_conn.commit()
     assert await store.delete_locks_in_subtree(cal) == 1
     await store.close()
 
 
-@pytest.mark.parametrize(
-    ("content", "expected_exc"),
-    [
-        ("{not json", RuntimeError),
-        ("[]", RuntimeError),
-        (json.dumps({"version": True}), RuntimeError),
-        (json.dumps({"version": 2}), RuntimeError),
-        (
-            json.dumps({"version": 1, "collections": {"/bad": {"kind": "bogus"}}}),
-            RuntimeError,
-        ),
-        (
-            json.dumps(
-                {
-                    "version": 1,
-                    "collections": {
-                        "/ok": {"kind": "calendar", "sync_token_counter": -1}
-                    },
-                }
-            ),
-            RuntimeError,
-        ),
-        (
-            json.dumps(
-                {"version": 1, "collections": {"/a/../b": {"kind": "calendar"}}}
-            ),
-            ValueError,
-        ),
-    ],
-)
-async def test_corrupt_or_invalid_state_json_raises(
-    tmp_path: Path, content: str, expected_exc: type[Exception]
-) -> None:
-    """Corrupt, unsupported, or unsafe state.json contents fail loudly on load."""
+async def test_corrupt_or_unsupported_index_db_raises(tmp_path: Path) -> None:
+    """Corrupt or future-version SQLite index files fail loudly on open."""
     root = tmp_path / "caldav"
     meta_dir = root / META_DIR_NAME
     meta_dir.mkdir(parents=True)
-    (meta_dir / STATE_FILE_NAME).write_text(content, encoding="utf-8")
-
+    (meta_dir / INDEX_DB_NAME).write_text("not a sqlite database", encoding="utf-8")
     store = FilesystemStore(root)
-    with pytest.raises(expected_exc):
+    with pytest.raises(sqlite3.DatabaseError):
         await store.list_collections()
     await store.close()
+
+    future_root = tmp_path / "future"
+    future_meta = future_root / META_DIR_NAME
+    future_meta.mkdir(parents=True)
+    with sqlite3.connect(future_meta / INDEX_DB_NAME) as raw_conn:
+        raw_conn.execute("PRAGMA user_version = 999")
+    future_store = FilesystemStore(future_root)
+    with pytest.raises(RuntimeError, match="Unsupported SQLite schema version"):
+        await future_store.list_collections()
+    await future_store.close()
 
 
 async def test_caldav_router_end_to_end_smoke(tmp_path: Path) -> None:

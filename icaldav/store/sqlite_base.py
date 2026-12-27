@@ -34,7 +34,7 @@ from icaldav.webdav.store.sqlite_base import (
 )
 from icaldav.webdav.store.types import ResourcePath
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 
 
 @functools.lru_cache(maxsize=1)
@@ -156,11 +156,17 @@ async def _migrate_to_v4(conn: aiosqlite.Connection) -> None:
     await conn.execute("ALTER TABLE resources ADD COLUMN body BLOB")
 
 
+async def _migrate_to_v5(conn: aiosqlite.Connection) -> None:
+    """Add nullable `body_sha256 TEXT` for external-body stores (e.g. `FilesystemStore`)."""
+    await conn.execute("ALTER TABLE resources ADD COLUMN body_sha256 TEXT")
+
+
 _MIGRATIONS: dict[int, MigrationFn] = {
     1: _migrate_to_v1,
     2: _migrate_to_v2,
     3: _migrate_to_v3,
     4: _migrate_to_v4,
+    5: _migrate_to_v5,
 }
 
 

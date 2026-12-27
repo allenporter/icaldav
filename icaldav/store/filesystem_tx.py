@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import codecs
 import contextlib
 import hashlib
@@ -11,14 +10,11 @@ import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from icaldav.store.filesystem_state import (
-    StoreState,
     ensure_meta_dirs,
     fsync_dir,
     validate_storage_path,
-    write_state_atomic,
 )
 
 
@@ -27,16 +23,26 @@ def _path_depth(canonical: str) -> int:
 
 
 @dataclass
-class FsTx:
-    """Per-task ambient transaction state holding working metadata and staged files."""
+class FsUndoLog:
+    """Undo log captured by `apply_fs_diff` so a subsequent SQLite COMMIT failure can roll back."""
 
-    state: StoreState
-    write: bool
-    owner_task: asyncio.Task[Any] | None
-    closed: bool = False
-    dirty: bool = False
+    backup_dir: Path
+    placed_files: list[Path] = field(default_factory=list)
+    created_dirs_done: list[Path] = field(default_factory=list)
+    removed_dirs_done: list[Path] = field(default_factory=list)
+    backed_up: list[tuple[Path, Path]] = field(default_factory=list)
+    touched_dirs: set[Path] = field(default_factory=set)
+
+
+@dataclass
+class FsTxState:
+    """Per-transaction staged file writes and pre-transaction path snapshot."""
+
+    old_res: set[str]
+    old_colls: set[str]
     staged_writes: dict[str, Path] = field(default_factory=dict)
     all_temp_files: list[Path] = field(default_factory=list)
+    undo_log: FsUndoLog | None = None
 
 
 def cleanup_temp_files(paths: list[Path]) -> None:
@@ -46,21 +52,41 @@ def cleanup_temp_files(paths: list[Path]) -> None:
             tmp_path.unlink(missing_ok=True)
 
 
-def _cleanup_backup_dir(backup_dir: Path, backed_up: list[tuple[Path, Path]]) -> None:
-    for _orig, bak in backed_up:
+def cleanup_backup_dir(undo: FsUndoLog) -> None:
+    """Remove backed-up pre-commit files after SQLite COMMIT succeeds."""
+    for _orig, bak in undo.backed_up:
         with contextlib.suppress(OSError):
             bak.unlink(missing_ok=True)
     with contextlib.suppress(OSError):
-        backup_dir.rmdir()
+        undo.backup_dir.rmdir()
 
 
-def _create_dir_chain(
-    root: Path,
-    target: Path,
-    created_dirs_done: list[Path],
-    touched_dirs: set[Path],
-) -> None:
-    """Create `target` and any missing intermediate directories beneath `root`."""
+def rollback_fs_changes(undo: FsUndoLog) -> None:
+    """Undo applied filesystem mutations in strict reverse dependency order."""
+    # File<->dir replacements require unlinking new files and removing new dirs
+    # before recreating removed dirs and restoring backed-up files.
+    for target in reversed(undo.placed_files):
+        with contextlib.suppress(OSError):
+            target.unlink(missing_ok=True)
+    for directory in sorted(
+        undo.created_dirs_done, key=lambda p: len(p.parts), reverse=True
+    ):
+        with contextlib.suppress(OSError):
+            directory.rmdir()
+    for directory in sorted(undo.removed_dirs_done, key=lambda p: len(p.parts)):
+        with contextlib.suppress(OSError):
+            directory.mkdir(exist_ok=True)
+    for orig, bak in reversed(undo.backed_up):
+        with contextlib.suppress(OSError):
+            if bak.exists():
+                os.replace(bak, orig)
+    for directory in undo.touched_dirs:
+        fsync_dir(directory)
+    with contextlib.suppress(OSError):
+        undo.backup_dir.rmdir()
+
+
+def _create_dir_chain(root: Path, target: Path, undo: FsUndoLog) -> None:
     missing: list[Path] = []
     cur = target
     while cur != root and not cur.exists():
@@ -70,90 +96,41 @@ def _create_dir_chain(
         cur = cur.parent
     for directory in reversed(missing):
         directory.mkdir()
-        created_dirs_done.append(directory)
-        touched_dirs.add(directory.parent)
+        undo.created_dirs_done.append(directory)
+        undo.touched_dirs.add(directory.parent)
 
 
-def _rollback_fs_changes(
-    placed_files: list[Path],
-    created_dirs_done: list[Path],
-    removed_dirs_done: list[Path],
-    backed_up: list[tuple[Path, Path]],
-    touched_dirs: set[Path],
-) -> None:
-    """Undo applied filesystem mutations in strict reverse dependency order."""
-    # File<->dir replacements require unlinking new files and removing new dirs
-    # before recreating removed dirs and restoring backed-up files.
-    for target in reversed(placed_files):
-        with contextlib.suppress(OSError):
-            target.unlink(missing_ok=True)
-    for directory in sorted(
-        created_dirs_done, key=lambda p: len(p.parts), reverse=True
-    ):
-        with contextlib.suppress(OSError):
-            directory.rmdir()
-    for directory in sorted(removed_dirs_done, key=lambda p: len(p.parts)):
-        with contextlib.suppress(OSError):
-            directory.mkdir(exist_ok=True)
-    for orig, bak in reversed(backed_up):
-        with contextlib.suppress(OSError):
-            if bak.exists():
-                os.replace(bak, orig)
-    for directory in touched_dirs:
-        fsync_dir(directory)
-
-
-def _backup_files(
-    root: Path,
-    backup_dir: Path,
-    files_to_backup: list[str],
-    backed_up: list[tuple[Path, Path]],
-    touched_dirs: set[Path],
-) -> None:
+def _backup_files(root: Path, files_to_backup: list[str], undo: FsUndoLog) -> None:
     for idx, res_str in enumerate(files_to_backup):
         orig = validate_storage_path(root, res_str)
         if not orig.exists():
             continue
         if not orig.is_file():
             raise IsADirectoryError(f"Expected file at {orig}")
-        bak = backup_dir / f"backup_{idx}"
+        bak = undo.backup_dir / f"backup_{idx}"
         os.replace(orig, bak)
-        backed_up.append((orig, bak))
-        touched_dirs.add(orig.parent)
+        undo.backed_up.append((orig, bak))
+        undo.touched_dirs.add(orig.parent)
 
 
-def _remove_deleted_dirs(
-    root: Path,
-    removed_dirs: list[str],
-    removed_dirs_done: list[Path],
-    touched_dirs: set[Path],
-) -> None:
+def _remove_deleted_dirs(root: Path, removed_dirs: list[str], undo: FsUndoLog) -> None:
     for coll_str in removed_dirs:
         directory = validate_storage_path(root, coll_str)
         if directory.exists():
             directory.rmdir()
-            removed_dirs_done.append(directory)
-            touched_dirs.add(directory.parent)
+            undo.removed_dirs_done.append(directory)
+            undo.touched_dirs.add(directory.parent)
 
 
-def _create_added_dirs(
-    root: Path,
-    created_dirs: list[str],
-    created_dirs_done: list[Path],
-    touched_dirs: set[Path],
-) -> None:
+def _create_added_dirs(root: Path, created_dirs: list[str], undo: FsUndoLog) -> None:
     for coll_str in created_dirs:
         directory = validate_storage_path(root, coll_str)
         if not directory.exists():
-            _create_dir_chain(root, directory, created_dirs_done, touched_dirs)
+            _create_dir_chain(root, directory, undo)
 
 
 def _place_staged_files(
-    root: Path,
-    active_writes: dict[str, Path],
-    created_dirs_done: list[Path],
-    placed_files: list[Path],
-    touched_dirs: set[Path],
+    root: Path, active_writes: dict[str, Path], undo: FsUndoLog
 ) -> None:
     for res_str, tmp_path in sorted(active_writes.items()):
         target = validate_storage_path(root, res_str)
@@ -162,66 +139,47 @@ def _place_staged_files(
                 f"Refusing to overwrite untracked filesystem entry: {res_str}"
             )
         if not target.parent.exists():
-            _create_dir_chain(root, target.parent, created_dirs_done, touched_dirs)
+            _create_dir_chain(root, target.parent, undo)
         os.replace(tmp_path, target)
-        placed_files.append(target)
-        touched_dirs.add(target.parent)
+        undo.placed_files.append(target)
+        undo.touched_dirs.add(target.parent)
 
 
-def commit_fs_transaction(
+def apply_fs_diff(
     root: Path,
-    base_state: StoreState,
-    new_state: StoreState,
+    old_res: set[str],
+    new_res: set[str],
+    old_colls: set[str],
+    new_colls: set[str],
     staged_writes: dict[str, Path],
-) -> None:
-    """Synchronously apply the diff `(base_state -> new_state)` and write `state.json`.
+) -> FsUndoLog:
+    """Synchronously apply the filesystem diff `(old -> new)` and return an undo log.
 
     Runs with zero `await` points so `asyncio.CancelledError` cannot interrupt
-    commit mid-flight. Any OS error rolls back all applied filesystem mutations
-    using an explicit undo log before re-raising.
+    application mid-flight. Any OS error immediately rolls back applied mutations
+    before re-raising.
     """
-    _meta_dir, _state_path, _tmp_dir, backup_dir = ensure_meta_dirs(root)
-    old_res = set(base_state.resources)
-    new_res = set(new_state.resources)
+    _meta_dir, _db_path, _tmp_dir, backup_dir = ensure_meta_dirs(root)
     active_writes = {
         path: tmp for path, tmp in staged_writes.items() if path in new_res
     }
     files_to_backup = sorted((old_res - new_res) | (set(active_writes) & old_res))
-
-    old_colls = {c for c in base_state.collections if c != "/"}
-    new_colls = {c for c in new_state.collections if c != "/"}
     removed_dirs = sorted(old_colls - new_colls, key=_path_depth, reverse=True)
     created_dirs = sorted(new_colls - old_colls, key=_path_depth)
 
-    backed_up: list[tuple[Path, Path]] = []
-    removed_dirs_done: list[Path] = []
-    created_dirs_done: list[Path] = []
-    placed_files: list[Path] = []
-    touched_dirs: set[Path] = set()
-    committed = False
-
+    tx_backup_dir = Path(tempfile.mkdtemp(prefix=".tx-", dir=backup_dir))
+    undo = FsUndoLog(backup_dir=tx_backup_dir)
     try:
-        _backup_files(root, backup_dir, files_to_backup, backed_up, touched_dirs)
-        _remove_deleted_dirs(root, removed_dirs, removed_dirs_done, touched_dirs)
-        _create_added_dirs(root, created_dirs, created_dirs_done, touched_dirs)
-        _place_staged_files(
-            root, active_writes, created_dirs_done, placed_files, touched_dirs
-        )
-        for directory in touched_dirs:
+        _backup_files(root, files_to_backup, undo)
+        _remove_deleted_dirs(root, removed_dirs, undo)
+        _create_added_dirs(root, created_dirs, undo)
+        _place_staged_files(root, active_writes, undo)
+        for directory in undo.touched_dirs:
             fsync_dir(directory)
-        write_state_atomic(root, new_state)
-        committed = True
     except BaseException:
-        _rollback_fs_changes(
-            placed_files,
-            created_dirs_done,
-            removed_dirs_done,
-            backed_up,
-            touched_dirs,
-        )
+        rollback_fs_changes(undo)
         raise
-    finally:
-        _cleanup_backup_dir(backup_dir, backed_up if committed else [])
+    return undo
 
 
 def _write_all(fd: int, data: bytes) -> None:
