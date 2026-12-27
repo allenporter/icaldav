@@ -8,13 +8,12 @@ from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.sync import (
-    parse_sync_collection_page as parse_webdav_sync_collection_page,
+    WebDavSyncPage,
+    parse_sync_collection_page,
 )
 from icaldav.xml.report import (
-    SyncCollectionPage,
     build_report_response,
     parse_report_response,
-    parse_sync_collection_page,
 )
 
 
@@ -190,7 +189,7 @@ def test_parse_sync_collection_page_empty_and_malformed() -> None:
     <d:multistatus xmlns:d="DAV:">
         <d:sync-token>   </d:sync-token>
     </d:multistatus>"""
-    assert parse_sync_collection_page(whitespace_tok) == SyncCollectionPage(
+    assert parse_sync_collection_page(whitespace_tok) == WebDavSyncPage(
         resources=[], sync_token=None, has_more=False
     )
 
@@ -206,7 +205,7 @@ def test_parse_webdav_sync_collection_page_preserves_null_namespace_props() -> N
         b"</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
         b"</d:multistatus>"
     )
-    page = parse_webdav_sync_collection_page(xml_bytes, collection_url="/work/")
+    page = parse_sync_collection_page(xml_bytes, collection_url="/work/")
     assert len(page.resources) == 1
     assert page.resources[0].etag == "real-etag"
     assert page.resources[0].properties == {

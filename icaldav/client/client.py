@@ -23,7 +23,7 @@ from typing import Self
 
 import aiohttp
 
-from icaldav.client import discovery as _discovery
+from icaldav.client import discovery
 from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CALDAV_ERROR_CLASSES, CalDavError
 from icaldav.client.resources import format_query_timestamp
@@ -246,19 +246,19 @@ class CalDavClient:
 
     async def discover_principal(self, url: str) -> str:
         """Discover the authenticated user's principal URL (RFC 6764 §5–§6, RFC 5397 §3)."""
-        return await _discovery.discover_principal(self.webdav, url)
+        return await discovery.discover_principal(self.webdav, url)
 
     async def discover_calendar_homes(self, principal_url: str) -> list[str]:
         """Discover a principal's calendar home collection URLs (RFC 4791 §6.2.1)."""
-        return await _discovery.discover_calendar_homes(self.webdav, principal_url)
+        return await discovery.discover_calendar_homes(self.webdav, principal_url)
 
     async def list_calendars(self, calendar_home_url: str) -> list[CalendarInfo]:
         """List calendar collections inside a calendar home collection (RFC 4791 §4.2, §6.2.1)."""
-        return await _discovery.list_calendars(self.webdav, calendar_home_url)
+        return await discovery.list_calendars(self.webdav, calendar_home_url)
 
     async def discover_calendars(self, url: str) -> list[CalendarInfo]:
         """Run full HTTP CalDAV autodiscovery from a server URL to calendar listings."""
-        return await _discovery.discover_calendars(self.webdav, url)
+        return await discovery.discover_calendars(self.webdav, url)
 
     async def propfind(
         self,

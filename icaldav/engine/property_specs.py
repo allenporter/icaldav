@@ -8,7 +8,7 @@ RFC References:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
 from icaldav.engine.filter_spec import Collation
@@ -39,24 +39,7 @@ from icaldav.store.types import (
 )
 from icaldav.webdav.engine.acl import AccessControlEntry, deserialize_acl
 from icaldav.webdav.engine.expand import PrincipalReportConfig
-from icaldav.webdav.engine.models import (
-    PropertyValue,
-    PropfindRequest,
-    WebDavResourceStatus,
-)
 from icaldav.webdav.engine.principals import principal_display_name
-from icaldav.webdav.engine.prop_eval import (
-    evaluate_resource_properties as _webdav_evaluate_resource_properties,
-)
-from icaldav.webdav.engine.prop_eval import (
-    evaluate_target as _webdav_evaluate_target,
-)
-from icaldav.webdav.engine.prop_eval import (
-    required_privilege_for_prop as _webdav_required_privilege_for_prop,
-)
-from icaldav.webdav.engine.prop_eval import (
-    required_privileges_for_props as _webdav_required_privileges_for_props,
-)
 from icaldav.webdav.engine.property_specs import (
     PropertySpec,
     WebDavResourceKind,
@@ -280,54 +263,6 @@ def caldav_property_specs(
     if max_resource_size is None:
         return PROPERTY_SPECS
     return merge_property_specs(build_caldav_property_specs(max_resource_size))
-
-
-def required_privilege_for_prop(tag: PropertyTag) -> PropertyTag:
-    """Return the RFC 3744 Appendix B privilege required to read `tag`."""
-    return _webdav_required_privilege_for_prop(tag, PROPERTY_SPECS)
-
-
-def required_privileges_for_props(
-    tags: Sequence[PropertyTag],
-) -> tuple[PropertyTag, ...]:
-    """Return deduplicated required privileges for `tags`, defaulting to `(DAV:read,)`."""
-    return _webdav_required_privileges_for_props(tags, PROPERTY_SPECS)
-
-
-def evaluate_target(
-    ctx: WebDavResourceTarget,
-    request: PropfindRequest,
-    *,
-    caller_known: bool = True,
-    max_resource_size: int | None = None,
-) -> WebDavResourceStatus:
-    """Evaluate a `PropfindRequest` against a CalDAV `WebDavResourceTarget`."""
-    return _webdav_evaluate_target(
-        ctx,
-        request,
-        caldav_property_specs(max_resource_size),
-        caller_known=caller_known,
-    )
-
-
-def evaluate_resource_properties(
-    ctx: WebDavResourceTarget,
-    requested_props: Sequence[PropertyTag],
-    *,
-    granted: set[PropertyTag] | None = None,
-    overrides: Mapping[PropertyTag, PropertyValue] | None = None,
-    caller_known: bool | None = None,
-    max_resource_size: int | None = None,
-) -> WebDavResourceStatus:
-    """Evaluate explicit requested properties on a CalDAV `WebDavResourceTarget`."""
-    return _webdav_evaluate_resource_properties(
-        ctx,
-        requested_props,
-        caldav_property_specs(max_resource_size),
-        granted=granted,
-        overrides=overrides,
-        caller_known=caller_known,
-    )
 
 
 def parse_acl(raw: str | None) -> tuple[AccessControlEntry, ...] | None:

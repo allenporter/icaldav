@@ -30,10 +30,8 @@ from icaldav.engine.models import (
     SyncCollectionQuery,
 )
 from icaldav.engine.property_specs import (
-    evaluate_resource_properties,
-    evaluate_target,
+    PROPERTY_SPECS,
     load_calendar_resource_target,
-    required_privilege_for_prop,
 )
 from icaldav.engine.time_range import MAX_EXPANSION_RANGE, parse_time_range
 from icaldav.engine.validation import parse_calendar_timezone
@@ -58,6 +56,11 @@ from icaldav.webdav.engine.paths import (
     resolve_same_origin_split,
 )
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.prop_eval import (
+    evaluate_resource_properties,
+    evaluate_target,
+    required_privilege_for_prop,
+)
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import (
     DAV,
@@ -90,7 +93,8 @@ def calendar_query_metadata_flags(
     """Return `(include_props, include_acl, include_locks)` store reads needed for `requested_props`."""
     include_props = any(tag not in _FAST_REPORT_PROPS for tag in requested_props)
     include_acl = any(
-        required_privilege_for_prop(tag) != _READ_PRIV for tag in requested_props
+        required_privilege_for_prop(tag, PROPERTY_SPECS) != _READ_PRIV
+        for tag in requested_props
     )
     include_locks = _LOCKDISCOVERY_TAG in requested_props
     return include_props, include_acl, include_locks
@@ -259,6 +263,7 @@ async def project_calendar_resources(
                 evaluate_target(
                     target,
                     PropfindRequest(mode=prop_mode),
+                    PROPERTY_SPECS,
                     caller_known=bool(effective_known),
                 )
             )
@@ -281,6 +286,7 @@ async def project_calendar_resources(
             evaluate_resource_properties(
                 target,
                 requested_props,
+                PROPERTY_SPECS,
                 overrides=overrides,
                 caller_known=effective_known,
             )
