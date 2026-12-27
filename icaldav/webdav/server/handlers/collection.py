@@ -11,6 +11,7 @@ from typing import NoReturn
 
 from aiohttp import web
 
+from icaldav.webdav.engine.principals import principal_collection_exists
 from icaldav.webdav.protocol import Depth, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
     check_bind_on_parent,
@@ -74,17 +75,13 @@ async def reject_reserved_collection_create(
     await evaluate_if_header(request, ctx, p_path, authorized_paths=(p_path, "/"))
     if len(segments) == 1:
         raise mapped_error(allow, "Method Not Allowed: Collection already exists")
-    if (
-        ctx.principal_store is not None
-        and await ctx.principal_store.get_principal_by_path(p_path) is not None
-    ):
-        raise mapped_error(allow, "Method Not Allowed: Principal already exists")
+    if await principal_collection_exists(ctx.principal_store, p_path):
+        raise mapped_error(
+            allow, "Method Not Allowed: Principal or collection already exists"
+        )
     if missing_parent_error is not None and len(segments) >= 3:
         parent_path = f"/{'/'.join(segments[:-1])}/"
-        if (
-            ctx.principal_store is None
-            or await ctx.principal_store.get_principal_by_path(parent_path) is None
-        ):
+        if not await principal_collection_exists(ctx.principal_store, parent_path):
             raise missing_parent_error()
     raise forbidden_error()
 

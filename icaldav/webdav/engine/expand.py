@@ -447,7 +447,9 @@ async def _expand_depth_children(
     if target.kind != WebDavResourceKind.COLLECTION:
         return []
     target_coll = CollectionPath(path=canonical_href.rstrip("/") or "/")
-    if target_coll.canonical == "/principals":
+    if target_coll.canonical == "/principals" or target_coll.canonical.startswith(
+        "/principals/"
+    ):
         return []
     required_privs = required_privileges_for_props(
         [s.tag for s in specs], state.deps.specs

@@ -400,6 +400,7 @@ class HttpHeader(StrEnum):
     CONNECTION = "Connection"
     CONTENT_ENCODING = "Content-Encoding"
     CONTENT_LENGTH = "Content-Length"
+    CONTENT_LOCATION = "Content-Location"
     CONTENT_RANGE = "Content-Range"
     CONTENT_TYPE = "Content-Type"
     DAV = "DAV"

@@ -44,11 +44,13 @@ from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
     DomainErrorMapper,
     RequestTarget,
-    create_error_middleware,
-    create_path_validation_middleware,
     dav_error_response,
     get_request_segments,
     xml_response,
+)
+from icaldav.webdav.server.middleware import (
+    create_error_middleware,
+    create_path_validation_middleware,
 )
 from icaldav.webdav.server.observers import MutationObserver
 from icaldav.webdav.server.policy import (
@@ -303,11 +305,7 @@ class WebDavRouter:
         request[REQUEST_TARGET_KEY] = RequestTarget(
             segments=segments,
             is_collection=True,
-            has_trailing_slash=(
-                request.raw_path.split("?", 1)[0].endswith("/")
-                if is_principal
-                else True
-            ),
+            has_trailing_slash=request.raw_path.split("?", 1)[0].endswith("/"),
             is_principal=is_principal,
         )
         handlers = {

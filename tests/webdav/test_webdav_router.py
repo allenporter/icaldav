@@ -27,6 +27,10 @@ from icaldav.webdav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.webdav.engine.paths import strip_base_path
+from icaldav.webdav.engine.principals import (
+    collect_principal_collection_children,
+    is_principal_collection_prefix,
+)
 from icaldav.webdav.engine.property_specs import PropertySpec
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport, qname
 from icaldav.webdav.server import (
@@ -2179,3 +2183,258 @@ async def test_leaf_delete_copy_move_ignore_depth_header(
 
     del_resp = await client.delete("/src/c.txt", headers=depth_headers)
     assert del_resp.status == 204
+
+
+async def test_virtual_principal_collections_reports_acl_if_and_mkcol(
+    aiohttp_client,
+) -> None:
+    """Virtual intermediate principal collections stay consistent across REPORT, ACL, If, and MKCOL."""
+    alice = WebDavPrincipal(
+        user_id="alice",
+        principal_path="/principals/users/alice/",
+        display_name="Alice",
+    )
+    bob = WebDavPrincipal(
+        user_id="bob",
+        principal_path="/principals/groups/bob/",
+        display_name="Bob",
+    )
+    malformed = WebDavPrincipal(
+        user_id="bad",
+        principal_path="/principals/broken//path/",
+        display_name="Broken",
+    )
+    principals = _DictPrincipalStore((alice, bob, malformed))
+    acls = MemoryAclStore()
+    read_priv = PropertyTag(DAV, DavPrivilege.READ)
+    all_priv = PropertyTag(DAV, DavPrivilege.ALL)
+    await acls.set_acl(
+        "/principals/users/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/users/alice/",
+                    grant=(all_priv,),
+                    protected=True,
+                ),
+                AccessControlEntry(
+                    principal_kind=PrincipalMatchKind.SELF,
+                    deny=(read_priv,),
+                    protected=True,
+                ),
+            ]
+        ),
+    )
+    router = WebDavRouter(
+        MemoryWebDavStore(),
+        acl_store=acls,
+        principal_store=principals,
+        default_user="alice",
+        owner_href="/principals/users/alice/",
+    )
+    client: TestClient = await aiohttp_client(router.create_app())
+
+    # Malformed // path does not synthesize a prefix.
+    users_pf = await client.request(
+        "PROPFIND",
+        "/principals/users/",
+        headers={"Depth": "1"},
+        data=b'<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>',
+    )
+    assert users_pf.status == 207
+    users_text = await users_pf.text()
+    assert users_text.count("/principals/users/alice/") == 1
+    assert "Alice" in users_text
+    assert (
+        await client.request("PROPFIND", "/principals/broken/", headers={"Depth": "0"})
+    ).status == 404
+
+    # principal-match on /principals/users/ scopes strictly under /principals/users/.
+    pm_users = await client.request(
+        "REPORT",
+        "/principals/users",
+        data=b'<d:principal-match xmlns:d="DAV:"><d:self/></d:principal-match>',
+    )
+    assert pm_users.status == 207
+    assert pm_users.headers.get("Content-Location") == "/principals/users/"
+    assert b"/principals/users/alice/" in await pm_users.read()
+
+    pm_groups = await client.request(
+        "REPORT",
+        "/principals/groups/",
+        data=b'<d:principal-match xmlns:d="DAV:"><d:self/></d:principal-match>',
+    )
+    assert pm_groups.status == 207
+    assert b"/principals/users/alice/" not in await pm_groups.read()
+
+    # If header treats virtual intermediate principal collection as existing.
+    if_ok = await client.request(
+        "PROPFIND",
+        "/principals/users/",
+        headers={"Depth": "0", "If": '</principals/users/> (Not ["bogus"])'},
+    )
+    assert if_ok.status == 207
+
+    # ACL grant(DAV:all, read) must not conflict with protected deny(DAV:self, read) because
+    # /principals/users/ is a virtual collection, not a principal (resource_is_principal=False).
+    acl_body = (
+        b'<d:acl xmlns:d="DAV:">'
+        b"<d:ace><d:principal><d:all/></d:principal>"
+        b"<d:grant><d:privilege><d:read/></d:privilege></d:grant></d:ace>"
+        b"</d:acl>"
+    )
+    assert (
+        await client.request("ACL", "/principals/users/", data=acl_body)
+    ).status == 200
+
+    # COPY with Overwrite: F onto an existing virtual intermediate collection returns 412.
+    assert (await client.request("MKCOL", "/work/")).status == 201
+    copy_conflict = await client.request(
+        "COPY",
+        "/work/",
+        headers={"Destination": "/principals/users/", "Overwrite": "F"},
+    )
+    assert copy_conflict.status == 412
+
+    # MKCOL returns 405 on virtual intermediate collection and 403 (not 409) beneath it.
+    mk_existing = await client.request("MKCOL", "/principals/users/")
+    assert mk_existing.status == 405
+    assert "Allow" in mk_existing.headers
+    mk_child = await client.request("MKCOL", "/principals/users/ghost/")
+    assert mk_child.status == 403
+    mk_missing_parent = await client.request("MKCOL", "/principals/nobody/ghost/")
+    assert mk_missing_parent.status == 409
+
+
+async def test_content_location_methods_and_base_path(aiohttp_client) -> None:
+    """Content-Location emits on 200/207 PROPFIND/PROPPATCH/REPORT/LOCK and omits on non-representation methods."""
+    alice = WebDavPrincipal(
+        user_id="alice", principal_path="/principals/users/alice/", display_name="Alice"
+    )
+    router = WebDavRouter(
+        MemoryWebDavStore(),
+        property_store=MemoryPropertyStore(),
+        lock_store=MemoryLockStore(),
+        acl_store=MemoryAclStore(),
+        principal_store=_DictPrincipalStore((alice,)),
+        default_user="alice",
+        owner_href="/principals/users/alice/",
+        base_path="/dav",
+    )
+    parent = web.Application()
+    parent.add_subapp("/dav", router.create_app())
+    client: TestClient = await aiohttp_client(parent)
+
+    assert (await client.request("MKCOL", "/dav/work/")).status == 201
+    assert (await client.request("MKCOL", "/dav/my%20work/")).status == 201
+
+    # Slashless mount root and percent-encoded collection under base_path emit canonical Content-Location.
+    root_pf = await client.request("PROPFIND", "/dav", headers={"Depth": "0"})
+    assert root_pf.status == 207
+    assert root_pf.headers.get("Content-Location") == "/dav/"
+
+    encoded_pf = await client.request(
+        "PROPFIND", "/dav/my%20work", headers={"Depth": "0"}
+    )
+    assert encoded_pf.status == 207
+    assert encoded_pf.headers.get("Content-Location") == "/dav/my%20work/"
+
+    # PROPPATCH and LOCK on slashless collection emit Content-Location.
+    pp = await client.request(
+        "PROPPATCH",
+        "/dav/work",
+        data=(
+            b'<d:propertyupdate xmlns:d="DAV:"><d:set><d:prop>'
+            b"<d:displayname>Work</d:displayname></d:prop></d:set></d:propertyupdate>"
+        ),
+    )
+    assert pp.status == 207
+    assert pp.headers.get("Content-Location") == "/dav/work/"
+
+    lk = await client.request(
+        "LOCK",
+        "/dav/work",
+        headers={"Depth": "0"},
+        data=(
+            b'<d:lockinfo xmlns:d="DAV:"><d:lockscope><d:exclusive/></d:lockscope>'
+            b"<d:locktype><d:write/></d:locktype></d:lockinfo>"
+        ),
+    )
+    assert lk.status == 200
+    assert lk.headers.get("Content-Location") == "/dav/work/"
+    token = lk.headers["Lock-Token"]
+
+    # UNLOCK (204), ACL (200 empty), COPY (201), MOVE (201), DELETE (204) omit Content-Location.
+    ul = await client.request("UNLOCK", "/dav/work", headers={"Lock-Token": token})
+    assert ul.status == 204
+    assert "Content-Location" not in ul.headers
+
+    acl_resp = await client.request(
+        "ACL",
+        "/dav/work",
+        data=(
+            b'<d:acl xmlns:d="DAV:">'
+            b"<d:ace><d:principal><d:href>/dav/principals/users/alice/</d:href></d:principal>"
+            b"<d:grant><d:privilege><d:all/></d:privilege></d:grant></d:ace>"
+            b"</d:acl>"
+        ),
+    )
+    assert acl_resp.status == 200
+    assert "Content-Location" not in acl_resp.headers
+
+    cp = await client.request(
+        "COPY", "/dav/work", headers={"Destination": "/dav/copy/"}
+    )
+    assert cp.status == 201
+    assert "Content-Location" not in cp.headers
+
+    mv = await client.request(
+        "MOVE", "/dav/copy", headers={"Destination": "/dav/moved/"}
+    )
+    assert mv.status == 201
+    assert "Content-Location" not in mv.headers
+
+    dl = await client.delete("/dav/moved")
+    assert dl.status == 204
+    assert "Content-Location" not in dl.headers
+
+
+def test_principal_collection_hierarchy_helpers() -> None:
+    """Prefix and child helpers normalize slashes, skip malformed //, and deduplicate."""
+    alice_1 = WebDavPrincipal(
+        user_id="alice1", principal_path="/principals/users/alice/", display_name="A1"
+    )
+    alice_2 = WebDavPrincipal(
+        user_id="alice2", principal_path="/principals/users/alice", display_name="A2"
+    )
+    team = WebDavPrincipal(
+        user_id="team", principal_path="/principals/team/", display_name="Team"
+    )
+    sub = WebDavPrincipal(
+        user_id="sub", principal_path="/principals/team/sub/", display_name="Sub"
+    )
+    malformed = WebDavPrincipal(
+        user_id="bad", principal_path="/principals/broken//x/", display_name="Bad"
+    )
+    items = (alice_1, alice_2, team, sub, malformed)
+
+    assert is_principal_collection_prefix(items, "/principals/users/") is True
+    assert is_principal_collection_prefix(items, "/principals/user/") is False
+    assert is_principal_collection_prefix(items, "/principals/") is False
+    assert is_principal_collection_prefix(items, "/principals/broken/") is False
+    assert is_principal_collection_prefix(items, "/principals/users//") is False
+    assert is_principal_collection_prefix(items, "/other/") is False
+
+    assert collect_principal_collection_children(items, "/principals/") == [
+        (team, "/principals/team"),
+        (None, "/principals/users"),
+    ]
+    assert collect_principal_collection_children(items, "/principals/users/") == [
+        (alice_1, "/principals/users/alice")
+    ]
+    assert collect_principal_collection_children(items, "/principals/users//") == []
+    assert collect_principal_collection_children(items, "/principals/team") == [
+        (sub, "/principals/team/sub")
+    ]
+    assert collect_principal_collection_children(items, "/") == []
+    assert collect_principal_collection_children(items, "/other/") == []

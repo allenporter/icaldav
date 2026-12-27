@@ -10,6 +10,7 @@ from .common import InvariantPredicate, check_dav_error_body
 
 _XML_MEDIA_TYPES = frozenset({"application/xml", "text/xml"})
 _DAV_RESOURCETYPE = "{DAV:}resourcetype"
+_DAV_COLLECTION = "{DAV:}collection"
 _DAV_PRINCIPAL = "{DAV:}principal"
 _DAV_DISPLAYNAME = "{DAV:}displayname"
 _NEED_PRIVILEGES_TAG = "{DAV:}need-privileges"
@@ -90,12 +91,20 @@ def _check_member_core_props(
     href: str, check: dict[str, Any], ok_props: dict[str, dict[str, Any]]
 ) -> list[str]:
     violations: list[str] = []
-    if check.get("require_principal_resourcetype"):
-        rt = ok_props.get(_DAV_RESOURCETYPE)
-        if rt is None or _DAV_PRINCIPAL not in (rt.get("child_tags") or []):
-            violations.append(
-                f"RFC 3744 §4: {href!r} DAV:resourcetype must include DAV:principal"
-            )
+    rt = ok_props.get(_DAV_RESOURCETYPE)
+    rt_tags = rt.get("child_tags") or [] if rt is not None else []
+    if check.get("require_principal_resourcetype") and _DAV_PRINCIPAL not in rt_tags:
+        violations.append(
+            f"RFC 3744 §4: {href!r} DAV:resourcetype must include DAV:principal"
+        )
+    if check.get("require_collection_resourcetype") and _DAV_COLLECTION not in rt_tags:
+        violations.append(
+            f"RFC 4918 §5.2: {href!r} DAV:resourcetype must include DAV:collection"
+        )
+    if check.get("forbid_principal_resourcetype") and _DAV_PRINCIPAL in rt_tags:
+        violations.append(
+            f"RFC 4918 §5.2 / RFC 3744 §4: {href!r} virtual collection must not report DAV:principal"
+        )
     if "expected_displayname" in check:
         dn = ok_props.get(_DAV_DISPLAYNAME)
         dn_val = dn.get("text") if dn else None
@@ -132,6 +141,17 @@ def _check_member_props(
     return violations
 
 
+def _check_member_checks(
+    op: dict[str, Any], ok_by_href: dict[str, dict[str, dict[str, Any]]]
+) -> list[str]:
+    violations: list[str] = []
+    for check in op.get("member_checks") or ():
+        member_href = check["href"]
+        if member_href in ok_by_href:
+            violations.extend(_check_member_props(check, ok_by_href[member_href]))
+    return violations
+
+
 def _check_principals_depth1(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
     by_href, violations = _index_entries(resp)
     expected_hrefs = op["expected_hrefs"]
@@ -145,22 +165,24 @@ def _check_principals_depth1(op: dict[str, Any], resp: dict[str, Any]) -> list[s
         ok_props, ps_violations = _index_entry_propstats(href, entry)
         violations.extend(ps_violations)
         ok_by_href[href] = ok_props
-    for check in op.get("member_checks") or ():
-        member_href = check["href"]
-        if member_href in ok_by_href:
-            violations.extend(_check_member_props(check, ok_by_href[member_href]))
+    violations.extend(_check_member_checks(op, ok_by_href))
     return violations
 
 
-def _check_principals_depth0(resp: dict[str, Any]) -> list[str]:
+def _check_principals_depth0(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
     by_href, violations = _index_entries(resp)
-    if list(by_href) != ["/principals/"]:
+    expected_href = str(op.get("expected_href") or "/principals/")
+    if list(by_href) != [expected_href]:
         violations.append(
-            f"RFC 4918 §9.1: /principals/ Depth:0 must return only ['/principals/'], got {sorted(by_href)!r}"
+            f"RFC 4918 §9.1: {expected_href} Depth:0 must return only [{expected_href!r}], "
+            f"got {sorted(by_href)!r}"
         )
+    ok_by_href: dict[str, dict[str, dict[str, Any]]] = {}
     for href, entry in by_href.items():
-        _, ps_violations = _index_entry_propstats(href, entry)
+        ok_props, ps_violations = _index_entry_propstats(href, entry)
         violations.extend(ps_violations)
+        ok_by_href[href] = ok_props
+    violations.extend(_check_member_checks(op, ok_by_href))
     return violations
 
 
@@ -194,7 +216,7 @@ def check_propfind_principals_enumeration(
     if kind == "principals_depth1":
         return _check_principals_depth1(op, resp)
     if kind == "principals_depth0":
-        return _check_principals_depth0(resp)
+        return _check_principals_depth0(op, resp)
     if kind == "principals_access_denied":
         return _check_access_denied(op, resp)
     raise ValueError(

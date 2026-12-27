@@ -1377,3 +1377,513 @@ async def test_i_propfind_005_principals_unauthenticated_401(
             )
             == []
         )
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-005")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_propfind_005_virtual_intermediate_principal_collections(
+    backend: StoreBackend,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PROPFIND-005: virtual intermediate principal collections synthesize cleanly and honor prefix boundaries."""
+    store = _make_backend_store(backend)
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="user01",
+                principal_path="/principals/users/user01/",
+                display_name="User One",
+            ),
+            PrincipalInfo(
+                user_id="admin",
+                principal_path="/principals/groups/admins/",
+                display_name="Admins",
+            ),
+            PrincipalInfo(
+                user_id="deep",
+                principal_path="/principals/org/eng/alice/",
+                display_name="Deep Alice",
+            ),
+            PrincipalInfo(
+                user_id="spaced",
+                principal_path="/principals/my group/carol smith/",
+                display_name="Carol Smith",
+            ),
+            PrincipalInfo(
+                user_id="team",
+                principal_path="/principals/team/",
+                display_name="Team",
+            ),
+            PrincipalInfo(
+                user_id="nested",
+                principal_path="/principals/team/sub/",
+                display_name="Nested Sub",
+            ),
+            PrincipalInfo(
+                user_id="flat",
+                principal_path="/principals/user01/",
+                display_name="Flat User",
+            ),
+        ]
+    )
+    await store.set_properties(
+        "/principals/users/",
+        {
+            PropertyTag(DAV, "displayname"): "Users",
+            PropertyTag("urn:example", "dept"): "directory",
+        },
+    )
+    app = create_app(store, principal_store=p_store, default_user="user01")
+    async with CalDavWireBridge(app=app) as wire:
+        # /principals/ Depth: 1 lists virtual intermediate collections alongside direct/prefix principals.
+        root_d1 = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": [
+                        "/principals/",
+                        "/principals/groups/",
+                        "/principals/my%20group/",
+                        "/principals/org/",
+                        "/principals/team/",
+                        "/principals/user01/",
+                        "/principals/users/",
+                    ],
+                    "member_checks": [
+                        {
+                            "href": "/principals/users/",
+                            "require_collection_resourcetype": True,
+                            "forbid_principal_resourcetype": True,
+                        },
+                        {
+                            "href": "/principals/my%20group/",
+                            "require_collection_resourcetype": True,
+                            "forbid_principal_resourcetype": True,
+                        },
+                        {
+                            "href": "/principals/team/",
+                            "require_collection_resourcetype": True,
+                            "require_principal_resourcetype": True,
+                        },
+                    ],
+                },
+                response={
+                    "status": root_d1.status,
+                    "content_type": root_d1.header("Content-Type") or "",
+                    "entries": _entries_for_principals(root_d1.body),
+                },
+            )
+            == []
+        )
+
+        # /principals/users/ Depth: 0 returns only the virtual collection (non-principal).
+        users_d0 = await wire.request(
+            "PROPFIND",
+            "/principals/users/",
+            headers={**XML_HEADERS, "Depth": "0"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth0",
+                    "expected_href": "/principals/users/",
+                    "member_checks": [
+                        {
+                            "href": "/principals/users/",
+                            "require_collection_resourcetype": True,
+                            "forbid_principal_resourcetype": True,
+                            "expected_displayname": "Users",
+                            "expected_text_props": {"{urn:example}dept": "directory"},
+                        }
+                    ],
+                },
+                response={
+                    "status": users_d0.status,
+                    "content_type": users_d0.header("Content-Type") or "",
+                    "entries": _entries_for_principals(users_d0.body),
+                },
+            )
+            == []
+        )
+
+        # Arbitrarily nested prefix /principals/org/ Depth: 1 enumerates /principals/org/eng/.
+        org_d1 = await wire.request(
+            "PROPFIND",
+            "/principals/org/",
+            headers={**XML_HEADERS, "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": ["/principals/org/", "/principals/org/eng/"],
+                    "member_checks": [
+                        {
+                            "href": "/principals/org/eng/",
+                            "require_collection_resourcetype": True,
+                            "forbid_principal_resourcetype": True,
+                        }
+                    ],
+                },
+                response={
+                    "status": org_d1.status,
+                    "content_type": org_d1.header("Content-Type") or "",
+                    "entries": _entries_for_principals(org_d1.body),
+                },
+            )
+            == []
+        )
+
+        # Registered principal /principals/team/ with child /principals/team/sub/ enumerates on Depth: 1.
+        team_d1 = await wire.request(
+            "PROPFIND",
+            "/principals/team/",
+            headers={**XML_HEADERS, "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": ["/principals/team/", "/principals/team/sub/"],
+                    "member_checks": [
+                        {
+                            "href": "/principals/team/",
+                            "require_principal_resourcetype": True,
+                        },
+                        {
+                            "href": "/principals/team/sub/",
+                            "require_principal_resourcetype": True,
+                            "expected_displayname": "Nested Sub",
+                        },
+                    ],
+                },
+                response={
+                    "status": team_d1.status,
+                    "content_type": team_d1.header("Content-Type") or "",
+                    "entries": _entries_for_principals(team_d1.body),
+                },
+            )
+            == []
+        )
+
+        # Percent-encoded intermediate collection enumerates encoded member href.
+        spaced_d1 = await wire.request(
+            "PROPFIND",
+            "/principals/my%20group/",
+            headers={**XML_HEADERS, "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": [
+                        "/principals/my%20group/",
+                        "/principals/my%20group/carol%20smith/",
+                    ],
+                },
+                response={
+                    "status": spaced_d1.status,
+                    "content_type": spaced_d1.header("Content-Type") or "",
+                    "entries": _entries_for_principals(spaced_d1.body),
+                },
+            )
+            == []
+        )
+
+        # Prefix boundary (/principals/user/ vs /principals/user01/) and unmapped path return 404.
+        assert (
+            await wire.request(
+                "PROPFIND",
+                "/principals/user/",
+                headers={**XML_HEADERS, "Depth": "0"},
+                body=_PRINCIPALS_PROPFIND_BODY,
+            )
+        ).status == 404
+        assert (
+            await wire.request(
+                "PROPFIND",
+                "/principals/nope/",
+                headers={**XML_HEADERS, "Depth": "1"},
+                body=_PRINCIPALS_PROPFIND_BODY,
+            )
+        ).status == 404
+
+        # Depth: infinity on virtual intermediate collection returns 403 propfind-finite-depth.
+        inf_resp = await wire.request(
+            "PROPFIND",
+            "/principals/users/",
+            headers={**XML_HEADERS, "Depth": "infinity"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert inf_resp.status == 403
+        assert b"propfind-finite-depth" in inf_resp.body
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-005")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_propfind_005_virtual_principal_collections_acl_filtering(
+    backend: StoreBackend,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PROPFIND-005: virtual intermediate collections enforce ACL-before-existence and member filtering."""
+    store = _make_backend_store(backend)
+    read_priv = PropertyTag(DAV, DavPrivilege.READ)
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/users/alice/",
+                display_name="Alice",
+            ),
+            PrincipalInfo(
+                user_id="secret",
+                principal_path="/principals/users/secret/",
+                display_name="Secret",
+            ),
+            PrincipalInfo(
+                user_id="hidden",
+                principal_path="/principals/hidden/admin/",
+                display_name="Hidden Admin",
+            ),
+        ]
+    )
+    for path, allowed_hrefs in (
+        ("/principals/", ["/principals/users/alice/"]),
+        ("/principals/users/", ["/principals/users/alice/"]),
+        ("/principals/users/alice/", ["/principals/users/alice/"]),
+        ("/principals/users/secret/", ["/principals/users/secret/"]),
+        ("/principals/hidden/", ["/principals/hidden/admin/"]),
+    ):
+        await store.set_acl(
+            path,
+            serialize_acl(
+                [
+                    AccessControlEntry(principal_href=h, grant=(read_priv,))
+                    for h in allowed_hrefs
+                ]
+            ),
+        )
+    app = create_app(
+        store,
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href="/principals/hidden/admin/",
+    )
+    app.middlewares.insert(0, user_header_middleware)
+    async with CalDavWireBridge(app=app) as wire:
+        # Alice sees /principals/users/ but not unreadable /principals/hidden/.
+        root_d1 = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("alice"), "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": ["/principals/", "/principals/users/"],
+                },
+                response={
+                    "status": root_d1.status,
+                    "content_type": root_d1.header("Content-Type") or "",
+                    "entries": _entries_for_principals(root_d1.body),
+                },
+            )
+            == []
+        )
+
+        # Alice sees only herself inside /principals/users/ (secret omitted).
+        users_d1 = await wire.request(
+            "PROPFIND",
+            "/principals/users/",
+            headers={**XML_HEADERS, **user_headers("alice"), "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": [
+                        "/principals/users/",
+                        "/principals/users/alice/",
+                    ],
+                },
+                response={
+                    "status": users_d1.status,
+                    "content_type": users_d1.header("Content-Type") or "",
+                    "entries": _entries_for_principals(users_d1.body),
+                },
+            )
+            == []
+        )
+
+        # Unreadable virtual collection and unmapped sibling both return 403 without leaking.
+        for path, depth in (
+            ("/principals/hidden/", "1"),
+            ("/principals/hidden/", "0"),
+            ("/principals/nonexistent/", "1"),
+        ):
+            denied = await wire.request(
+                "PROPFIND",
+                path,
+                headers={**XML_HEADERS, **user_headers("alice"), "Depth": depth},
+                body=_PRINCIPALS_PROPFIND_BODY,
+            )
+            assert (
+                evaluate_raw(
+                    "propfind_principals_enumeration",
+                    policy=spec_policy,
+                    operation={
+                        "kind": "principals_access_denied",
+                        "expected_status": 403,
+                        "forbidden_tokens": [
+                            "/principals/hidden/admin/",
+                            "Hidden Admin",
+                        ],
+                    },
+                    response={
+                        "status": denied.status,
+                        "body": denied.body.decode("utf-8"),
+                    },
+                )
+                == []
+            )
+
+        # Slashless unauthorized virtual collection omits Content-Location (no existence oracle).
+        denied_slashless = await wire.request(
+            "PROPFIND",
+            "/principals/hidden",
+            headers={**XML_HEADERS, **user_headers("alice"), "Depth": "0"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert denied_slashless.status == 403
+        assert denied_slashless.header("Content-Location") is None
+
+    # Unauthenticated request on virtual intermediate collection returns 401 with challenge.
+    store_auth = _make_backend_store(backend)
+    app_auth = create_app(
+        store_auth,
+        principal_store=InMemoryPrincipalStore(
+            principals=[
+                PrincipalInfo(
+                    user_id="secret",
+                    principal_path="/principals/users/secret/",
+                    display_name="Secret",
+                )
+            ]
+        ),
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"secret": "pw"}),
+            allow_anonymous=False,
+        ),
+        owner_href="/principals/users/secret/",
+    )
+    async with CalDavWireBridge(app=app_auth) as wire_auth:
+        unauth = await wire_auth.request(
+            "PROPFIND",
+            "/principals/users/",
+            headers={**XML_HEADERS, "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_access_denied",
+                    "expected_status": 401,
+                    "forbidden_tokens": ["/principals/users/secret/", "Secret"],
+                },
+                response={
+                    "status": unauth.status,
+                    "www_authenticate": unauth.header("WWW-Authenticate") or "",
+                    "body": unauth.body.decode("utf-8"),
+                },
+            )
+            == []
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_slashless_collection_content_location_header(
+    backend: StoreBackend,
+) -> None:
+    """RFC 4918 §5.2 SHOULD: emit canonical trailing-slash Content-Location on slashless collections."""
+    store = _make_backend_store(backend)
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/users/alice/",
+                display_name="Alice",
+            ),
+        ]
+    )
+    app = create_app(store, principal_store=p_store, default_user="alice")
+    async with CalDavWireBridge(app=app) as wire:
+        assert (await wire.request("MKCOL", "/my%20work/")).status == 201
+        assert (
+            await wire.request(
+                "PUT",
+                "/my%20work/note.txt",
+                headers={"Content-Type": "text/plain"},
+                body=b"hello",
+            )
+        ).status == 201
+
+        for path, expected in (
+            ("/my%20work", "/my%20work/"),
+            ("/my%20work?foo=1", "/my%20work/"),
+            ("/principals", "/principals/"),
+            ("/principals/users", "/principals/users/"),
+            ("/principals/users/alice", "/principals/users/alice/"),
+        ):
+            resp = await wire.request(
+                "PROPFIND",
+                path,
+                headers={**XML_HEADERS, "Depth": "0"},
+                body=_ALLPROP_BODY,
+            )
+            assert resp.status == 207
+            assert resp.header("Content-Location") == expected
+
+        # Trailing-slash collections, leaf resources, and 404/OPTIONS omit Content-Location.
+        for method, path, body in (
+            ("PROPFIND", "/my%20work/", _ALLPROP_BODY),
+            ("PROPFIND", "/principals/users/", _ALLPROP_BODY),
+            ("PROPFIND", "/my%20work/note.txt", _ALLPROP_BODY),
+            ("PROPFIND", "/missing", _ALLPROP_BODY),
+            ("OPTIONS", "/my%20work", b""),
+        ):
+            resp = await wire.request(
+                method,
+                path,
+                headers={**XML_HEADERS, "Depth": "0"},
+                body=body,
+            )
+            assert resp.header("Content-Location") is None
