@@ -1869,3 +1869,36 @@ async def test_caldav_client_propfind_lock_properties_loopback() -> None:
         await client.webdav.unlock(url, created.token)
         after = await client.propfind(url, depth=0, props=[DavProp.LOCKDISCOVERY])
         assert after[0].lockdiscovery == []
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        b"",
+        b"<d:multistatus",
+        b'<e:multistatus xmlns:e="urn:evil"/>',
+        b'<!DOCTYPE d><d:multistatus xmlns:d="DAV:"/>',
+    ],
+    ids=["empty", "malformed", "wrong-root", "doctype"],
+)
+async def test_client_reports_raise_caldav_error_on_invalid_multistatus_xml(
+    bad_body: bytes,
+) -> None:
+    """RFC 4918 §8.2: CalDavClient raises CalDavError on invalid REPORT 207 XML."""
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        return web.Response(status=207, body=bad_body, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/cal/", handle_report)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/cal/"))
+        with pytest.raises(CalDavError, match="Invalid Multi-Status response XML"):
+            await client.calendar_query(url)
+        with pytest.raises(CalDavError, match="Invalid Multi-Status response XML"):
+            await client.calendar_multiget(url, ["/cal/a.ics"])

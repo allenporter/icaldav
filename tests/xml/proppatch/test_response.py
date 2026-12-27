@@ -50,14 +50,28 @@ def test_build_and_parse_failed_proppatch_response() -> None:
 
 
 @pytest.mark.parametrize(
-    "xml_bytes",
+    ("xml_bytes", "match"),
     [
-        b'<e:multistatus xmlns:e="urn:evil"><e:response><e:href>/a</e:href></e:response></e:multistatus>',
+        (b"", "Empty XML"),
+        (b"<broken", "Invalid XML"),
+        (
+            b'<e:multistatus xmlns:e="urn:evil"><e:response><e:href>/a</e:href></e:response></e:multistatus>',
+            "Expected root tag",
+        ),
+        (b'<d:multistatus xmlns:d="DAV:"/>', "exactly one DAV:response"),
         (
             b'<d:multistatus xmlns:d="DAV:">'
             b"<d:response><d:propstat><d:prop><d:displayname/></d:prop>"
             b"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
-            b"</d:multistatus>"
+            b"</d:multistatus>",
+            "exactly one DAV:href",
+        ),
+        (
+            b'<d:multistatus xmlns:d="DAV:">'
+            b"<d:response><d:href>/a</d:href><d:href>/b</d:href><d:propstat><d:prop><d:displayname/></d:prop>"
+            b"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            b"</d:multistatus>",
+            "exactly one DAV:href",
         ),
         (
             b'<d:multistatus xmlns:d="DAV:">'
@@ -65,20 +79,31 @@ def test_build_and_parse_failed_proppatch_response() -> None:
             b"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
             b"<d:response><d:href>/b</d:href><d:propstat><d:prop><d:displayname/></d:prop>"
             b"<d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat></d:response>"
-            b"</d:multistatus>"
+            b"</d:multistatus>",
+            "exactly one DAV:response",
         ),
     ],
-    ids=["spoofed-multistatus-ns", "missing-href", "multiple-responses"],
+    ids=[
+        "empty",
+        "malformed",
+        "spoofed-multistatus-ns",
+        "empty-multistatus",
+        "missing-href",
+        "multiple-hrefs",
+        "multiple-responses",
+    ],
 )
-def test_parse_proppatch_response_rejects_spoofed_root_and_multi_response(
+def test_parse_proppatch_response_rejects_invalid_envelopes(
     xml_bytes: bytes,
+    match: str,
 ) -> None:
-    """Spoofed root namespaces, missing href, and ambiguous multi-response bodies return empty dicts."""
-    assert parse_proppatch_response(xml_bytes) == {}
+    """Empty, malformed, spoofed-root, missing/multiple-href, and multi-response bodies raise ValueError."""
+    with pytest.raises(ValueError, match=match):
+        parse_proppatch_response(xml_bytes)
 
 
-def test_parse_proppatch_response_no_default_200_and_skips_unqualified() -> None:
-    """Missing/invalid/duplicate `<DAV:status>` yields 0 (not 200) and unqualified props are skipped."""
+def test_parse_proppatch_response_no_default_200_and_preserves_null_namespace() -> None:
+    """Missing/invalid/duplicate `<DAV:status>` yields 0 (not 200) and preserves `xmlns=""` properties."""
     xml_bytes = (
         b'<d:multistatus xmlns:d="DAV:">'
         b"<d:response><d:href>/a</d:href>"
@@ -90,6 +115,7 @@ def test_parse_proppatch_response_no_default_200_and_skips_unqualified() -> None
     )
     assert parse_proppatch_response(xml_bytes) == {
         PropertyTag(DAV, "displayname"): 0,
+        PropertyTag("", "foo"): 0,
         PropertyTag(DAV, "getetag"): 0,
         PropertyTag(DAV, "owner"): 0,
     }

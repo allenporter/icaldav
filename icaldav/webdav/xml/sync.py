@@ -17,9 +17,9 @@ from icaldav.webdav.protocol import SyncLevel
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import (
     append_prop_elements,
-    parse_clark_tag,
     parse_http_status,
     parse_prop_tag_list,
+    parse_property_tag,
     parse_xml,
     serialize_xml,
     unquote_etag,
@@ -48,7 +48,13 @@ _ALLOWED_SYNC_CHILDREN = frozenset(
 
 @dataclass(frozen=True)
 class WebDavSyncItem:
-    """A changed resource entry returned by an RFC 6578 sync-collection REPORT."""
+    """A changed resource entry returned by an RFC 6578 sync-collection REPORT.
+
+    `etag` holds the unquoted `DAV:getetag` value (preserving weak `W/"..."` form).
+    `properties` excludes `DAV:getetag` and maps other property tags (including
+    null-namespace dead properties) to their direct character data without stripping
+    whitespace.
+    """
 
     href: str
     etag: str
@@ -166,13 +172,14 @@ def is_truncated_response(
 def _extract_sync_props(
     prop_elem: ET.Element, etag: str, properties: dict[PropertyTag, str]
 ) -> str:
+    """Extract `DAV:getetag` and raw text values for other properties (including null-namespace)."""
     for child in prop_elem:
         if child.tag == _DAV_GETETAG:
             if child.text:
                 etag = unquote_etag(child.text)
             continue
         try:
-            tag = parse_clark_tag(child.tag)
+            tag = parse_property_tag(child.tag)
         except ValueError:
             continue
         properties[tag] = child.text or ""
@@ -200,7 +207,16 @@ def _parse_sync_item(resp: RawMultiStatusResponse) -> WebDavSyncItem | None:
 def parse_sync_collection_page(
     xml_bytes: bytes, *, collection_url: str | None = None
 ) -> WebDavSyncPage:
-    """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT."""
+    """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT.
+
+    Direct 404 `<DAV:response>` entries without `<DAV:propstat>` are collected
+    in `deleted_hrefs`; `<DAV:propstat>` 404s indicate missing properties and
+    are never treated as deletions (RFC 6578 §3.2). Property text values other
+    than `DAV:getetag` are preserved verbatim without stripping whitespace.
+
+    Raises:
+        ValueError: If the XML is empty, malformed, unsafe, or non-`DAV:multistatus`.
+    """
     multistatus = parse_multistatus(xml_bytes)
     expected_target = (
         parse_href_target(collection_url) if collection_url is not None else None

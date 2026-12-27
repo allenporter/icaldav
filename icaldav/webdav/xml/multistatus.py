@@ -12,7 +12,6 @@ from icaldav.webdav.xml.codec import (
     format_http_status,
     parse_http_status,
     parse_xml,
-    parse_xml_tolerant,
     serialize_xml,
 )
 from icaldav.webdav.xml.namespaces import (
@@ -115,20 +114,15 @@ def _parse_raw_response(
     )
 
 
-def parse_multistatus(xml_bytes: bytes, *, strict: bool = False) -> RawMultiStatus:
+def parse_multistatus(xml_bytes: bytes) -> RawMultiStatus:
     """Parse a `<DAV:multistatus>` XML response body strictly by Clark-notation tags.
 
-    When `strict` is `False` (default), returns an empty `RawMultiStatus` for
-    empty, malformed, unsafe, or wrong-root input; when `strict` is `True`,
-    raises `ValueError` via `parse_xml`.
+    Raises:
+        ValueError: If input is empty, malformed, unsafe (e.g., DTD/entities or
+            excessive nesting depth), or has a root element other than
+            `<DAV:multistatus>` (RFC 4918 §8.2).
     """
-    root = (
-        parse_xml(xml_bytes, expected_root=DAV_MULTISTATUS)
-        if strict
-        else parse_xml_tolerant(xml_bytes, expected_root=DAV_MULTISTATUS)
-    )
-    if root is None:
-        return RawMultiStatus(responses=())
+    root = parse_xml(xml_bytes, expected_root=DAV_MULTISTATUS)
 
     root_lang = effective_xml_lang(root, None)
     responses: list[RawMultiStatusResponse] = []

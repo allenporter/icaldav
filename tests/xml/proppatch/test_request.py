@@ -108,19 +108,36 @@ def test_parse_proppatch_infoset_xml_lang_and_literal_angle_brackets() -> None:
 
 
 def test_parse_proppatch_remove_rejects_non_empty_property() -> None:
-    """RFC 4918 §14.23: properties inside DAV:remove MUST be empty."""
-    with pytest.raises(ValueError, match="must be empty"):
+    """RFC 4918 §14.23: properties inside DAV:remove MUST be empty (rejecting text, children, and U+00A0)."""
+    with pytest.raises(ValueError, match="must be an empty element"):
         parse_proppatch_request(
             b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
             b"<D:remove><D:prop><X:a>value</X:a></D:prop></D:remove>"
             b"</D:propertyupdate>"
         )
-    with pytest.raises(ValueError, match="must be empty"):
+    with pytest.raises(ValueError, match="must be an empty element"):
         parse_proppatch_request(
             b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
             b"<D:remove><D:prop><X:a><X:child/></X:a></D:prop></D:remove>"
             b"</D:propertyupdate>"
         )
+    with pytest.raises(ValueError, match="must be an empty element"):
+        parse_proppatch_request(
+            '<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+            "<D:remove><D:prop><X:a>\u00a0</X:a></D:prop></D:remove>"
+            "</D:propertyupdate>".encode()
+        )
+
+
+def test_parse_proppatch_remove_allows_xml_whitespace() -> None:
+    """DAV:remove accepts XML 1.0 S whitespace inside property tags, matching PROPFIND."""
+    set_props, remove_props = parse_proppatch_request(
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+        b"<D:remove><D:prop><X:a> \t\r\n </X:a></D:prop></D:remove>"
+        b"</D:propertyupdate>"
+    )
+    assert set_props == {}
+    assert remove_props == [PropertyTag("urn:x", "a")]
 
 
 @pytest.mark.parametrize(
@@ -234,30 +251,44 @@ def test_parse_and_encode_supported_calendar_component_set() -> None:
     "xml_str",
     [
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" xml:lang="en"/>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:x="urn:ext"><x:ext/></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" extra="1"><C:comp name="VEVENT"/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" C:extra="1"><C:comp name="VEVENT"/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:" D:extra="1"><C:comp name="VEVENT"/></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav">stray<C:comp name="VEVENT"/></C:supported-calendar-component-set>',
         '<C:other xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT"/></C:other>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:comp name="VEVENT"/></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT"><C:comp name="VALARM"/></C:comp></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><C:comp name="VEVENT"><D:foo/></C:comp></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT">text</C:comp></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT">\u00a0</C:comp></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:x="urn:ext"><C:comp name="VEVENT"><x:ext/>tail</C:comp></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp/></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name=""/></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name=" VEVENT "/></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT" extra="1"/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT" C:extra="1"/></C:supported-calendar-component-set>',
         '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VFREEBU\u017fY"/></C:supported-calendar-component-set>',
     ],
     ids=[
         "empty-with-xml-lang",
+        "only-foreign-ext-child",
         "unexpected-root-attr",
+        "reserved-caldav-root-attr",
+        "reserved-dav-root-attr",
         "mixed-text",
         "wrong-root",
         "wrong-child-ns",
         "nested-comp",
+        "reserved-dav-comp-child",
         "text-in-comp",
+        "nbsp-in-comp",
+        "foreign-child-tail-text",
         "missing-name",
         "blank-name",
         "padded-name",
         "extra-comp-attr",
+        "reserved-caldav-comp-attr",
         "non-ascii-lookalike",
     ],
 )
@@ -267,6 +298,23 @@ def test_parse_supported_calendar_component_set_rejects_invalid_xml(
     """RFC 4791 §5.2.3: malformed supported-calendar-component-set XML raises ValueError."""
     with pytest.raises(ValueError):
         parse_supported_calendar_component_set(encode_infoset(ET.fromstring(xml_str)))
+
+
+def test_parse_supported_calendar_component_set_ignores_foreign_extensions() -> None:
+    """RFC 4918 §17: foreign-namespace children and attributes are ignored on component-set and comp."""
+    xml_str = (
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" '
+        'xmlns:x="urn:ext" xml:lang="en" x:note="v1">'
+        "<x:ignored><x:nested>data</x:nested></x:ignored>"
+        '<C:comp name="vevent" x:flag="1" xml:lang="en">'
+        " \t\r\n <x:meta><x:detail>ok</x:detail></x:meta> "
+        "</C:comp>"
+        '<C:comp name="VTODO"/>'
+        "</C:supported-calendar-component-set>"
+    )
+    assert parse_supported_calendar_component_set(
+        encode_infoset(ET.fromstring(xml_str))
+    ) == ("VEVENT", "VTODO")
 
 
 @pytest.mark.parametrize("raw_value", ["", "VEVENT"], ids=["empty", "plain-text"])

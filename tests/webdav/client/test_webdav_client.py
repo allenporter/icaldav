@@ -1858,3 +1858,38 @@ async def test_propfind_raises_webdav_error_on_malformed_lock_properties(
             )
         with pytest.raises(WebDavError, match="Invalid Multi-Status response XML"):
             await client.principal_property_search(url, match="doc")
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        b"",
+        b"<d:multistatus",
+        b'<e:multistatus xmlns:e="urn:evil"/>',
+        b'<!DOCTYPE d><d:multistatus xmlns:d="DAV:"/>',
+    ],
+    ids=["empty", "malformed", "wrong-root", "doctype"],
+)
+async def test_webdav_client_raises_webdav_error_on_invalid_multistatus_xml(
+    bad_body: bytes,
+) -> None:
+    """RFC 4918 §8.2: WebDavClient raises WebDavError on invalid Multi-Status 207 bodies."""
+
+    async def handle_xml(_request: web.Request) -> web.Response:
+        return web.Response(status=207, body=bad_body, content_type="application/xml")
+
+    async with _webdav_client(handle_xml, method="*", path="/doc") as (
+        client,
+        url,
+        _session,
+    ):
+        with pytest.raises(WebDavError, match="Invalid Multi-Status response XML"):
+            await client.propfind(url, depth=0)
+        with pytest.raises(WebDavError, match="Invalid Multi-Status response XML"):
+            await client.proppatch(
+                url, set_props={PropertyTag(DAV, "displayname"): "x"}
+            )
+        with pytest.raises(WebDavError, match="Invalid Multi-Status response XML"):
+            await client.sync_collection(url)
+        with pytest.raises(WebDavError, match="Invalid Multi-Status response XML"):
+            await client.principal_property_search(url, match="doc")

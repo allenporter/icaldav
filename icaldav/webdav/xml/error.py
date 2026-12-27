@@ -209,8 +209,14 @@ def parse_error_multistatus(xml_bytes: bytes) -> tuple[MultiStatusErrorItem, ...
     """Parse per-href error entries from a 207 Multi-Status `<DAV:multistatus>` body."""
     if not _looks_like_xml(xml_bytes):
         return ()
+    # HTTP 207 on COPY/MOVE already signals failure, so preserve WebDavMultiStatusError
+    # even when the error body itself cannot be parsed as `<DAV:multistatus>`.
+    try:
+        multistatus = parse_multistatus(xml_bytes)
+    except ValueError:
+        return ()
     items: list[MultiStatusErrorItem] = []
-    for resp in parse_multistatus(xml_bytes).responses:
+    for resp in multistatus.responses:
         status = (
             parse_http_status(resp.status_texts[0], default=0)
             if len(resp.status_texts) == 1

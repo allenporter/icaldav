@@ -794,3 +794,56 @@ async def test_i_proppatch_002_mkcalendar_rejects_mixed_text_in_prop(
     assert (
         await bridge.request("PROPFIND", "/bad-cal/", headers={"Depth": "0"})
     ).status == 404
+
+
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
+@pytest.mark.parametrize(
+    "target", ["/work/", "/work/ev.ics"], ids=["collection", "member"]
+)
+async def test_i_proppatch_001_remove_xml_whitespace_handling(
+    bridge: CalDavWireBridge,
+    target: str,
+) -> None:
+    """DAV:remove treats XML 1.0 S whitespace as empty (matching PROPFIND) and rejects U+00A0."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-ws", "WS")
+        )
+    ).status == 201
+    seed = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
+        f"<D:set><D:prop><X:note>hello</X:note></D:prop></D:set>"
+        f"</D:propertyupdate>"
+    ).encode()
+    assert (
+        await bridge.request("PROPPATCH", target, headers=XML_HEADERS, body=seed)
+    ).status == 207
+
+    nbsp_remove = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
+        f"<D:remove><D:prop><X:note>\u00a0</X:note></D:prop></D:remove>"
+        f"</D:propertyupdate>"
+    ).encode()
+    nbsp_resp = await bridge.request(
+        "PROPPATCH", target, headers=XML_HEADERS, body=nbsp_remove
+    )
+    assert nbsp_resp.status == 400
+    assert await _propfind_dead_props(bridge, target, ["note"]) == {
+        f"{{{NS_X}}}note": "hello"
+    }
+
+    ws_remove = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
+        f"<D:remove><D:prop><X:note> \t\r\n </X:note></D:prop></D:remove>"
+        f"</D:propertyupdate>"
+    ).encode()
+    ws_resp = await bridge.request(
+        "PROPPATCH", target, headers=XML_HEADERS, body=ws_remove
+    )
+    assert ws_resp.status == 207
+    assert _extract_prop_statuses(ws_resp.body) == {f"{{{NS_X}}}note": 200}
+    assert await _propfind_dead_props(bridge, target, ["note"]) == {}
