@@ -14,12 +14,12 @@ from icaldav.engine.calendar_expand import (
     MAX_EXPAND_INSTANCES,
     ExpansionBudget,
     apply_expand,
-    parse_ical_temporal,
 )
 from icaldav.engine.recurrence_limit import apply_limit_recurrence_set
 from icaldav.engine.time_range import (
     MAX_EXPANSION_RANGE,
     TimeRange,
+    parse_ical_temporal,
     parse_time_range,
     to_micros,
     to_utc,

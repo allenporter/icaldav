@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 
 from ical.event import Event
 from ical.journal import Journal
@@ -12,6 +12,7 @@ from icaldav.engine.duration import add_duration_utc
 from icaldav.engine.time_range import (
     MAX_DT,
     MIN_DT,
+    date_day_bounds_utc,
     journal_overlaps,
     to_micros,
     to_utc,
@@ -27,20 +28,6 @@ def to_utc_clamped(val: date | datetime, default_tz: tzinfo) -> datetime:
         return to_utc(val, default_tz)
     except OverflowError:
         return MIN_DT if val.year < 5000 else MAX_DT
-
-
-def date_day_bounds_utc(d: date, default_tz: tzinfo) -> tuple[datetime, datetime]:
-    """Return clamped UTC `(start, end)` bounds for a local calendar day."""
-    local_start = datetime(d.year, d.month, d.day, tzinfo=default_tz)
-    try:
-        start_utc = local_start.astimezone(UTC)
-    except OverflowError:
-        start_utc = MIN_DT
-    try:
-        end_utc = (local_start + timedelta(days=1)).astimezone(UTC)
-    except OverflowError:
-        end_utc = MAX_DT
-    return start_utc, end_utc
 
 
 def _event_instant_overlaps(
@@ -99,31 +86,6 @@ def event_overlaps_window(
     )
 
 
-def todo_overlaps_safe(
-    todo: Todo,
-    start_dt: datetime,
-    end_dt: datetime,
-    default_tz: tzinfo,
-) -> bool:
-    """Evaluate RFC 4791 §9.9 VTODO overlap guarding huge positive durations from overflow."""
-    if todo.dtstart is not None and todo.due is None and todo.duration is not None:
-        dtstart_utc = to_utc_clamped(todo.dtstart, default_tz)
-        try:
-            eff_end_utc = add_duration_utc(todo.dtstart, todo.duration, default_tz)
-        except OverflowError:
-            dur_us = to_micros(todo.duration)
-            return to_micros(start_dt - dtstart_utc) <= dur_us and (
-                end_dt > dtstart_utc or to_micros(end_dt - dtstart_utc) >= dur_us
-            )
-        return start_dt <= eff_end_utc and (
-            end_dt > dtstart_utc or end_dt >= eff_end_utc
-        )
-    try:
-        return todo_overlaps(todo, start_dt, end_dt, default_tz)
-    except OverflowError:
-        return False
-
-
 def item_overlaps_window(
     item: RecurringItem,
     start_dt: datetime,
@@ -135,7 +97,7 @@ def item_overlaps_window(
         if isinstance(item, Event):
             return event_overlaps_window(item, start_dt, end_dt, default_tz)
         if isinstance(item, Todo):
-            return todo_overlaps_safe(item, start_dt, end_dt, default_tz)
+            return todo_overlaps(item, start_dt, end_dt, default_tz)
         return journal_overlaps(item, start_dt, end_dt, default_tz)
     except OverflowError:
         return False
