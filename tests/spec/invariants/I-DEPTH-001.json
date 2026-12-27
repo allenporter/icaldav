@@ -1,0 +1,74 @@
+{
+  "id": "I-DEPTH-001",
+  "title": "Non-Collection Leaf Resource Depth Header Ignore",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "10.2",
+      "line_start": 3955,
+      "line_end": 3957,
+      "quote": "The Depth header only specifies the behavior of the method with regards to internal members.  If a resource does not have internal members, then the Depth header MUST be ignored."
+    }
+  ],
+  "statement": "For any method that does not explicitly override RFC 4918 §10.2 (PROPFIND, DELETE, COPY, MOVE, calendar-query, calendar-multiget, free-busy-query, and expand-property), a request targeting a non-collection leaf resource MUST ignore the Depth header and match its omitted-Depth baseline status and hrefs.",
+  "rationale": "Rejecting Depth headers on leaf resources breaks WebDAV and CalDAV clients that send Depth uniformly.",
+  "check": "leaf_depth_ignore",
+  "positive_examples": [
+    {
+      "name": "leaf-delete-matches-baseline-on-depth-0",
+      "operation": {
+        "kind": "leaf_ignore",
+        "method": "DELETE",
+        "depth": "0",
+        "baseline_status": 204
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "leaf-propfind-matches-baseline-hrefs-on-depth-infinity",
+      "operation": {
+        "kind": "leaf_ignore",
+        "method": "PROPFIND",
+        "depth": "infinity",
+        "baseline_status": 207,
+        "baseline_hrefs": ["/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/cal/ev.ics"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "leaf-delete-rejects-depth-1-instead-of-baseline",
+      "operation": {
+        "kind": "leaf_ignore",
+        "method": "DELETE",
+        "depth": "1",
+        "baseline_status": 204
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "leaf-propfind-returns-sibling-href",
+      "operation": {
+        "kind": "leaf_ignore",
+        "method": "PROPFIND",
+        "depth": "1",
+        "baseline_status": 207,
+        "baseline_hrefs": ["/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": ["/cal/ev.ics", "/cal/other.ics"]
+      }
+    }
+  ]
+}

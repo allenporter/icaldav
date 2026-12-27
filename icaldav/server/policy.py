@@ -66,11 +66,6 @@ class CalDavPolicy(WebDavPolicy):
         self._store = store
         self._max_resource_size = max_resource_size
 
-    @property
-    def allow_propfind_infinity(self) -> bool:
-        """Clamp `PROPFIND Depth: infinity` to depth 1 per CalDAV convention."""
-        return True
-
     async def _get_supported_components(
         self, coll_path: CollectionPath
     ) -> tuple[str, ...]:

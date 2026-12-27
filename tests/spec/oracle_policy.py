@@ -13,6 +13,16 @@ from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Any
 
+from .oracle_policy_propfind import (
+    PropfindInfinityMode as PropfindInfinityMode,
+)
+from .oracle_policy_propfind import (
+    PropfindOmittedDepthMode as PropfindOmittedDepthMode,
+)
+from .oracle_policy_propfind import (
+    PropnameRestrictedPropMode as PropnameRestrictedPropMode,
+)
+
 
 class IdenticalPutEtagMode(StrEnum):
     """RFC 4918 §8.6 (SHOULD NOT): whether an in-place identical-byte PUT keeps ETag stable."""
@@ -489,27 +499,9 @@ class FreeBusyOpenTimeRangeMode(StrEnum):
     REJECT_UNBOUNDED_POSTCONDITION = "REJECT_UNBOUNDED_POSTCONDITION"
 
 
-class PropnameRestrictedPropMode(StrEnum):
-    """RFC 4918 §9.1 (MAY): handling restricted properties in `DAV:propname`.
-
-    RFC 4918 §9.1 states that in `allprop` and `propname` requests, if a principal
-    does not have the right to know whether a property exists, it MAY be silently
-    excluded from the response.
-    - `OMIT_RESTRICTED`: Restricted properties MUST be omitted from all propstats.
-    - `MAY_RETURN_403`: Restricted properties MUST NOT appear in `200`, and may be
-      omitted or returned in a `403` propstat with an empty element.
-    """
-
-    OMIT_RESTRICTED = "OMIT_RESTRICTED"
-    MAY_RETURN_403 = "MAY_RETURN_403"
-
-
 class CopyCreationdateMode(StrEnum):
     """RFC 4918 §15.1: whether unmapped COPY (201) re-initializes `DAV:creationdate`.
 
-    RFC 4918 §15.1 states `DAV:creationdate` is normally re-initialized when a
-    resource is created with a COPY (scoped to unmapped 201 because §9.8.4 permits
-    either delete-then-create or in-place overwrite on `Overwrite: T`).
     - `REINITIALIZE`: Destination `DAV:creationdate` MUST be strictly newer than source.
     - `MAY_PRESERVE_SOURCE`: Permits either re-initializing or copying source `DAV:creationdate`.
     """
@@ -751,6 +743,12 @@ class PolicyConfig:
     )
     propname_restricted_prop_mode: PropnameRestrictedPropMode = (
         PropnameRestrictedPropMode.OMIT_RESTRICTED
+    )
+    propfind_infinity_mode: PropfindInfinityMode = (
+        PropfindInfinityMode.REJECT_403_FINITE_DEPTH
+    )
+    propfind_omitted_depth_mode: PropfindOmittedDepthMode = (
+        PropfindOmittedDepthMode.MAY_DEFAULT_FINITE
     )
     copy_creationdate_mode: CopyCreationdateMode = CopyCreationdateMode.REINITIALIZE
     move_creationdate_mode: MoveCreationdateMode = MoveCreationdateMode.PRESERVE

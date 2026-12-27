@@ -1,0 +1,229 @@
+{
+  "id": "I-MULTISTATUS-001",
+  "title": "Multi-Status Response Formats, Grouped Propstats, and Unique <DAV:href> Entries",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "13",
+      "line_start": 4447,
+      "line_end": 4467,
+      "quote": "The 'multistatus' root element holds zero or more 'response' elements in any order, each with information about an individual resource.  Each 'response' element MUST have an 'href' element to identify the resource.\n\nA Multi-Status response uses one out of two distinct formats for representing the status:\n\n1.  A 'status' element as child of the 'response' element indicates the status of the message execution for the identified resource as a whole (for instance, see Section 9.6.2).  Some method definitions provide information about specific status codes clients should be prepared to see in a response.  However, clients MUST be able to handle other status codes, using the generic rules defined in Section 10 of [RFC2616].\n\n2.  For PROPFIND and PROPPATCH, the format has been extended using the 'propstat' element instead of 'status', providing information about individual properties of a resource.  This format is specific to PROPFIND and PROPPATCH, and is described in detail in Sections 9.1 and 9.2."
+    },
+    {
+      "rfc": 4918,
+      "section": "14.24",
+      "line_start": 4886,
+      "line_end": 4890,
+      "quote": "Description:   The 'href' element contains an HTTP URL pointing to a WebDAV resource when used in the 'response' container.  A particular 'href' value MUST NOT appear more than once as the child of a 'response' XML element under a 'multistatus' XML element."
+    }
+  ],
+  "statement": "Every 207 Multi-Status response MUST use an XML Content-Type and a {DAV:}multistatus root element, contain non-blank <DAV:href> values that appear at most once across all <DAV:response> elements (inspecting every href child), and format each <DAV:response> using either a single valid HTTP <DAV:status> or grouped <DAV:propstat> blocks (distinct HTTP status codes per response, single <DAV:href>, one <DAV:prop>, and one valid HTTP <DAV:status>), never both or neither.",
+  "rationale": "Duplicate <DAV:href> entries break linear-time Multi-Status indexing, wrong roots or ungrouped propstats corrupt response parsing, and mixing <DAV:status> with <DAV:propstat> produces invalid WebDAV XML.",
+  "check": "multistatus_unique_hrefs",
+  "positive_examples": [
+    {
+      "name": "valid-propstat-multistatus",
+      "operation": {
+        "kind": "multistatus_shape",
+        "expected_hrefs": ["/cal/", "/cal/a.ics"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {
+            "hrefs": ["/cal/"],
+            "statuses": [],
+            "propstats": [{"prop_count": 1, "statuses": ["HTTP/1.1 200 OK"]}]
+          },
+          {
+            "hrefs": ["/cal/a.ics"],
+            "statuses": [],
+            "propstats": [
+              {"prop_count": 1, "statuses": ["HTTP/1.1 200 OK"]},
+              {"prop_count": 1, "statuses": ["HTTP/1.1 404 Not Found"]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "valid-status-multistatus-with-multiple-hrefs",
+      "operation": {
+        "kind": "multistatus_shape",
+        "expected_hrefs": ["/cal/a.ics", "/cal/b.ics", "/cal/"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "text/xml; charset=utf-8",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {
+            "hrefs": ["/cal/a.ics", "/cal/b.ics"],
+            "statuses": ["HTTP/1.1 423 Locked"],
+            "propstats": []
+          },
+          {
+            "hrefs": ["/cal/"],
+            "statuses": ["HTTP/1.1 424 Failed Dependency"],
+            "propstats": []
+          }
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "non-207-status",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 200,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": []
+      }
+    },
+    {
+      "name": "non-xml-content-type",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "text/plain",
+        "root_tag": "{DAV:}multistatus",
+        "entries": []
+      }
+    },
+    {
+      "name": "wrong-root-tag",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}error",
+        "entries": []
+      }
+    },
+    {
+      "name": "response-whitespace-only-href",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {"hrefs": ["   "], "statuses": ["HTTP/1.1 404 Not Found"], "propstats": []}
+        ]
+      }
+    },
+    {
+      "name": "duplicate-href-across-responses",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {"hrefs": ["/cal/a.ics"], "statuses": ["HTTP/1.1 404 Not Found"], "propstats": []},
+          {"hrefs": ["/cal/a.ics"], "statuses": ["HTTP/1.1 404 Not Found"], "propstats": []}
+        ]
+      }
+    },
+    {
+      "name": "response-has-both-status-and-propstat",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {
+            "hrefs": ["/cal/a.ics"],
+            "statuses": ["HTTP/1.1 200 OK"],
+            "propstats": [{"prop_count": 1, "statuses": ["HTTP/1.1 200 OK"]}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "status-response-invalid-http-status-line",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {"hrefs": ["/cal/a.ics"], "statuses": ["404 Not Found"], "propstats": []}
+        ]
+      }
+    },
+    {
+      "name": "propstat-response-multiple-hrefs",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {
+            "hrefs": ["/cal/a.ics", "/cal/b.ics"],
+            "statuses": [],
+            "propstats": [{"prop_count": 1, "statuses": ["HTTP/1.1 200 OK"]}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propstat-missing-prop-element",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {
+            "hrefs": ["/cal/a.ics"],
+            "statuses": [],
+            "propstats": [{"prop_count": 0, "statuses": ["HTTP/1.1 200 OK"]}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propstat-ungrouped-duplicate-status-code",
+      "operation": {"kind": "multistatus_shape"},
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {
+            "hrefs": ["/cal/a.ics"],
+            "statuses": [],
+            "propstats": [
+              {"prop_count": 1, "statuses": ["HTTP/1.1 200 OK"]},
+              {"prop_count": 1, "statuses": ["HTTP/1.1 200 OK"]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "expected-hrefs-mismatch",
+      "operation": {
+        "kind": "multistatus_shape",
+        "expected_hrefs": ["/cal/a.ics", "/cal/b.ics"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "root_tag": "{DAV:}multistatus",
+        "entries": [
+          {"hrefs": ["/cal/a.ics"], "statuses": ["HTTP/1.1 404 Not Found"], "propstats": []}
+        ]
+      }
+    }
+  ]
+}

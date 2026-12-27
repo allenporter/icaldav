@@ -909,3 +909,35 @@ async def test_propfind_leaf_ignores_depth_header(
             "PROPFIND", "/work/", headers={"Depth": "garbage"}
         )
         assert coll_resp.status == 400
+
+
+async def test_caldav_propfind_depth_infinity_rejected_after_acl_check() -> None:
+    """CalDavRouter rejects PROPFIND Depth: infinity with 403 propfind-finite-depth after ACL checks."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    auth_app = create_app(
+        store,
+        principal_store=InMemoryPrincipalStore(),
+        auth=ANON_AUTH,
+        owner_href="/principals/user/",
+    )
+    async with TestClient(TestServer(auth_app)) as client:
+        denied = await client.request(
+            "PROPFIND", "/work/", data=_ALLPROP_BODY, headers={"Depth": "infinity"}
+        )
+        assert denied.status == 403
+        denied_xml = ET.fromstring(await denied.read())
+        assert denied_xml.tag == qname(DAV, "error")
+        assert denied_xml.find(qname(DAV, "need-privileges")) is not None
+        assert denied_xml.find(qname(DAV, "propfind-finite-depth")) is None
+
+    owner_app = create_app(store, default_user="user")
+    async with TestClient(TestServer(owner_app)) as client:
+        for depth_val in ("infinity", "INFINITY"):
+            resp = await client.request(
+                "PROPFIND", "/work/", data=_ALLPROP_BODY, headers={"Depth": depth_val}
+            )
+            assert resp.status == 403
+            err_xml = ET.fromstring(await resp.read())
+            assert err_xml.tag == qname(DAV, "error")
+            assert err_xml.find(qname(DAV, "propfind-finite-depth")) is not None

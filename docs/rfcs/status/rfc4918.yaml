@@ -46,6 +46,8 @@ sections:
         summary: "Must emit valid 207 Multi-Status responses with unique <DAV:href> entries per <DAV:response> and grouped <DAV:propstat> elements."
         status: "implemented"
         maturity: "prototype"
+        invariants: ["I-MULTISTATUS-001"]
+        diff_pbt_not_applicable: "Static Multi-Status envelope shape and href uniqueness; deterministic compliance matrix suffices."
         details: "Multi-Status formatting emits canonical <DAV:response>, percent-encoded <DAV:href>, and grouped <DAV:propstat> blocks (200/403/404); collection calendar-multiget (fetch_multiget_resources) deduplicates canonicalized request <DAV:href> values preserving first-seen order (including same-origin absolute, percent-encoded, missing, and out-of-scope duplicates) while leaf calendar-multiget keeps duplicate-href rejection per RFC 4791 §7.9 / I-QUERY-014; litmus/caldavtester parity remains pending."
 
   - id: "14.3"
@@ -66,7 +68,7 @@ sections:
         summary: "Must maintain consistent collection URL namespaces and enumerate internal members on PROPFIND Depth: 1."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "SQLite primary keys enforce unique segment names and PROPFIND / Depth: 1 enumerates direct child collections plus /principals/ (unmapped collections return 404); deferred follow-ups: members of /principals/ and Depth: infinity clamping to depth 1 (instead of 403 propfind-finite-depth)."
+        details: "SQLite primary keys enforce unique segment names and PROPFIND / Depth: 1 enumerates direct child collections plus /principals/ (unmapped collections return 404); deferred follow-up: members of /principals/."
 
   - id: "8.1"
     covers: ["8.4", "12", "12.1"]
@@ -79,14 +81,25 @@ sections:
         details: "Auth/conditional ordering and 412/no-3xx-on-create status handling are implemented; lock/collection existence checks currently run before check_privileges (§8.1) and DELETE/COPY/MOVE/UNLOCK ignore unexpected bodies (§8.4)."
 
   - id: "8.5"
-    covers: ["8.8", "10.2"]
-    title: "WebDAV Headers, Cache Validators & Depth Header (§8.5, §8.8, §10.2)"
+    covers: ["8.8"]
+    title: "WebDAV Headers & Cache Validators (§8.5, §8.8)"
     requirements:
       - id: "REQ-4918-8.5-1"
-        summary: "Must update cache validators on namespace operations (§8.8) and ignore Depth on non-collection resources (§10.2)."
+        summary: "Must apply authorization before conditional headers (§8.5) and update cache validators on namespace operations (§8.8)."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "ETag and Last-Modified validator recalculation on mutations are implemented (§8.8); dedicated §8.5/§8.8 spec invariants and litmus/caldavtester parity remain pending."
+
+  - id: "10.2"
+    title: "Depth Header (§10.2)"
+    requirements:
+      - id: "REQ-4918-10.2-1"
+        summary: "Must ignore Depth on non-collection resources without internal members unless overridden by a method definition (§10.2)."
         status: "implemented"
         maturity: "prototype"
-        details: "ETag and Last-Modified validator recalculation on mutations are implemented (§8.8). Non-collection leaf resources ignore Depth across PROPFIND, DELETE, COPY, MOVE, calendar-query, calendar-multiget, expand-property, free-busy-query, and LOCK refresh (§10.2, §9.10.2); LOCK creation keeps §9.10.3 Depth 0/infinity validation, and RFC 3744 §9.2-§9.5 / RFC 6578 §3.2 keep their explicit Depth: 0 overrides. Remains prototype pending litmus/caldavtester parity."
+        invariants: ["I-DEPTH-001"]
+        diff_pbt_not_applicable: "Cross-method Depth header compliance matrix (parse_depth_header is also property-fuzzed); deterministic matrix suffices."
+        details: "Non-collection leaf resources ignore Depth across PROPFIND, DELETE, COPY, MOVE, calendar-query, calendar-multiget, expand-property, free-busy-query, and LOCK refresh (§10.2, §9.10.2); LOCK creation keeps §9.10.3 Depth 0/infinity validation, and RFC 3744 §9.2-§9.5 / RFC 6578 §3.2 keep their explicit Depth: 0 overrides (verified by I-DEPTH-001). Remains prototype pending litmus/caldavtester parity."
 
   - id: "10.1"
     covers: ["18"]
@@ -116,7 +129,8 @@ sections:
         summary: "Must support PROPFIND requests for allprop and explicit prop elements with Depth 0 and 1."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "PropfindHandler and evaluate_propfind parse Depth: 0 and Depth: 1, DAV:allprop, and explicit DAV:prop on calendars, ordinary collections, leaf resources, and '/' (enumerating direct child collections plus /principals/, and returning 404 for unmapped collections); deferred follow-ups: members of /principals/ and Depth: infinity clamping to depth 1 (instead of 403 propfind-finite-depth)."
+        invariants: ["I-PROPFIND-004"]
+        details: "PropfindHandler and evaluate_propfind parse Depth: 0 and Depth: 1, reject Depth: infinity on collections (and unmapped collection URLs, avoiding an existence oracle) with 403 <DAV:propfind-finite-depth/> after ACL checks (preserving §10.2 leaf ignore), and handle DAV:allprop and explicit DAV:prop on calendars, ordinary collections, leaf resources, and '/' (enumerating direct child collections plus /principals/, and returning 404 for unmapped collections; verified by I-PROPFIND-004); deferred follow-ups: members of /principals/ and RFC 4918 §9.1 SHOULD default for omitted Depth (currently 0 on root/principals and 1 on collections per PropfindOmittedDepthMode.MAY_DEFAULT_FINITE)."
 
       - id: "REQ-4918-9.1-2"
         summary: "Must return 207 Multi-Status response with 200 (Found) and 404 (Not Found) propstat blocks."
@@ -184,6 +198,7 @@ sections:
         summary: "Must delete specified calendar resource or collection."
         status: "partially_implemented"
         maturity: "prototype"
+        invariants: ["I-DEPTH-002"]
         details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); subsequent PROPFIND on deleted collections returns 404 Not Found."
 
   - id: "9.7"
