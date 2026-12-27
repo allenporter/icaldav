@@ -51,13 +51,18 @@ from icaldav.webdav.client.exceptions import (
 )
 from icaldav.webdav.client.lock import LockResult, validate_lock_timeout
 from icaldav.webdav.client.transport import DEFAULT_HTTP_TIMEOUT, parse_retry_after
+from icaldav.webdav.protocol import LockScope, LockType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import (
     build_dav_error_xml,
     build_need_privileges_xml,
 )
-from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
-from icaldav.webdav.xml.namespaces import DAV
+from icaldav.webdav.xml.lock import (
+    LockEntry,
+    build_lock_request_xml,
+    parse_lock_response_xml,
+)
+from icaldav.webdav.xml.namespaces import DAV, DavProp
 
 _SAMPLE_LOCK_PROP_XML = (
     b'<?xml version="1.0" encoding="utf-8"?>'
@@ -1458,3 +1463,216 @@ async def test_redirect_helpers_reject_downgrade_userinfo_and_streaming_body() -
 
     with pytest.raises(WebDavError, match="non-replayable"):
         _prepare_redirect_hop(307, "PUT", {}, _gen(), cross_origin=False)
+
+
+async def test_propfind_parses_supportedlock_and_lockdiscovery() -> None:
+    """WebDavClient.propfind parses supportedlock, lockdiscovery, empty, and non-200 states."""
+    body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<d:multistatus xmlns:d="DAV:">'
+        b"  <d:response><d:href>/locked.txt</d:href>"
+        b"    <d:propstat>"
+        b"      <d:prop>"
+        b"        <d:supportedlock>"
+        b"          <d:lockentry><d:lockscope><d:exclusive/></d:lockscope>"
+        b"            <d:locktype><d:write/></d:locktype></d:lockentry>"
+        b"          <d:lockentry><d:lockscope><d:shared/></d:lockscope>"
+        b"            <d:locktype><d:write/></d:locktype></d:lockentry>"
+        b"        </d:supportedlock>"
+        b"        <d:lockdiscovery>"
+        b"          <d:activelock>"
+        b"            <d:lockscope><d:exclusive/></d:lockscope>"
+        b"            <d:locktype><d:write/></d:locktype>"
+        b"            <d:depth>0</d:depth>"
+        b"            <d:owner><d:href>mailto:alice@example.com</d:href></d:owner>"
+        b"            <d:timeout>Second-120</d:timeout>"
+        b"            <d:locktoken><d:href>urn:uuid:11111111-1111-1111-1111-111111111111</d:href></d:locktoken>"
+        b"            <d:lockroot><d:href>/locked.txt</d:href></d:lockroot>"
+        b"          </d:activelock>"
+        b"        </d:lockdiscovery>"
+        b"      </d:prop>"
+        b"      <d:status>HTTP/1.1 200 OK</d:status>"
+        b"    </d:propstat>"
+        b"  </d:response>"
+        b"  <d:response><d:href>/unlocked.txt</d:href>"
+        b"    <d:propstat>"
+        b"      <d:prop><d:lockdiscovery/></d:prop>"
+        b"      <d:status>HTTP/1.1 200 OK</d:status>"
+        b"    </d:propstat>"
+        b"    <d:propstat>"
+        b"      <d:prop><d:supportedlock><d:bad/></d:supportedlock></d:prop>"
+        b"      <d:status>HTTP/1.1 404 Not Found</d:status>"
+        b"    </d:propstat>"
+        b"  </d:response>"
+        b"</d:multistatus>"
+    )
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async with _webdav_client(handle_propfind, method="PROPFIND", path="/") as (
+        client,
+        url,
+        _session,
+    ):
+        items = await client.propfind(
+            url, depth=1, props=[DavProp.SUPPORTEDLOCK, DavProp.LOCKDISCOVERY]
+        )
+
+    assert len(items) == 2
+    locked, unlocked = items
+    expected_supported = [
+        LockEntry(scope=LockScope.EXCLUSIVE, lock_type=LockType.WRITE),
+        LockEntry(scope=LockScope.SHARED, lock_type=LockType.WRITE),
+    ]
+    assert locked.supportedlock == expected_supported
+    assert (
+        locked.propstats[0].properties[PropertyTag(DAV, DavProp.SUPPORTEDLOCK)]
+        == expected_supported
+    )
+    assert locked.lockdiscovery is not None
+    assert len(locked.lockdiscovery) == 1
+    active = locked.lockdiscovery[0]
+    assert active.scope is LockScope.EXCLUSIVE
+    assert active.lock_type is LockType.WRITE
+    assert active.depth == "0"
+    assert active.timeout == "Second-120"
+    assert active.token == "urn:uuid:11111111-1111-1111-1111-111111111111"
+    assert active.lock_root == "/locked.txt"
+    assert active.owner_xml == (
+        '<d:owner xmlns:d="DAV:"><d:href>mailto:alice@example.com</d:href></d:owner>'
+    )
+    assert unlocked.lockdiscovery == []
+    assert unlocked.supportedlock is None
+    assert (
+        unlocked.propstats[1].properties[PropertyTag(DAV, DavProp.SUPPORTEDLOCK)] == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("ms_attr", "resp_attr", "ps_attr", "prop_attr", "expected_owner_xml"),
+    [
+        (
+            ' xml:lang="en"',
+            "",
+            "",
+            "",
+            '<d:owner xmlns:d="DAV:" xml:lang="en">Alice</d:owner>',
+        ),
+        (
+            ' xml:lang="en"',
+            ' xml:lang="fr"',
+            "",
+            "",
+            '<d:owner xmlns:d="DAV:" xml:lang="fr">Alice</d:owner>',
+        ),
+        (
+            ' xml:lang="en"',
+            ' xml:lang="fr"',
+            ' xml:lang="de"',
+            "",
+            '<d:owner xmlns:d="DAV:" xml:lang="de">Alice</d:owner>',
+        ),
+        (
+            ' xml:lang="en"',
+            "",
+            ' xml:lang=""',
+            "",
+            '<d:owner xmlns:d="DAV:">Alice</d:owner>',
+        ),
+        (
+            ' xml:lang="en"',
+            "",
+            "",
+            ' xml:lang="es"',
+            '<d:owner xmlns:d="DAV:" xml:lang="es">Alice</d:owner>',
+        ),
+    ],
+    ids=[
+        "multistatus",
+        "response-override",
+        "propstat-override",
+        "propstat-reset",
+        "prop-override",
+    ],
+)
+async def test_propfind_lockdiscovery_inherits_xml_lang(
+    ms_attr: str,
+    resp_attr: str,
+    ps_attr: str,
+    prop_attr: str,
+    expected_owner_xml: str,
+) -> None:
+    """ActiveLock.owner_xml inherits and resets xml:lang across enclosing Multi-Status elements."""
+    body = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<d:multistatus xmlns:d="DAV:"{ms_attr}>'
+        f"<d:response{resp_attr}><d:href>/doc</d:href>"
+        f"<d:propstat{ps_attr}><d:prop{prop_attr}>"
+        f"<d:lockdiscovery><d:activelock>"
+        f"<d:lockscope><d:exclusive/></d:lockscope>"
+        f"<d:locktype><d:write/></d:locktype>"
+        f"<d:depth>0</d:depth><d:owner>Alice</d:owner>"
+        f"</d:activelock></d:lockdiscovery>"
+        f"</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+        f"</d:response></d:multistatus>"
+    ).encode()
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async with _webdav_client(handle_propfind, method="PROPFIND", path="/doc") as (
+        client,
+        url,
+        _session,
+    ):
+        items = await client.propfind(url, depth=0, props=[DavProp.LOCKDISCOVERY])
+
+    assert items[0].lockdiscovery is not None
+    assert items[0].lockdiscovery[0].owner_xml == expected_owner_xml
+
+
+@pytest.mark.parametrize(
+    "bad_prop_xml",
+    [
+        (
+            b"<d:lockdiscovery><d:activelock>"
+            b"<d:lockscope><d:exclusive/></d:lockscope>"
+            b"<d:locktype><d:write/></d:locktype>"
+            b"</d:activelock></d:lockdiscovery>"
+        ),
+        (
+            b"<d:supportedlock><d:lockentry>"
+            b"<d:lockscope><d:exclusive/></d:lockscope>"
+            b"</d:lockentry></d:supportedlock>"
+        ),
+    ],
+    ids=["lockdiscovery-missing-depth", "supportedlock-missing-locktype"],
+)
+async def test_propfind_raises_webdav_error_on_malformed_lock_properties(
+    bad_prop_xml: bytes,
+) -> None:
+    """WebDavClient.propfind and principal_property_search wrap malformed 200 lock XML in WebDavError."""
+    body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<d:multistatus xmlns:d="DAV:"><d:response><d:href>/doc</d:href>'
+        b"<d:propstat><d:prop>"
+        + bad_prop_xml
+        + b"</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+        b"</d:response></d:multistatus>"
+    )
+
+    async def handle_xml(_request: web.Request) -> web.Response:
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async with _webdav_client(handle_xml, method="*", path="/doc") as (
+        client,
+        url,
+        _session,
+    ):
+        with pytest.raises(WebDavError, match="Invalid Multi-Status response XML"):
+            await client.propfind(
+                url, depth=0, props=[DavProp.SUPPORTEDLOCK, DavProp.LOCKDISCOVERY]
+            )
+        with pytest.raises(WebDavError, match="Invalid Multi-Status response XML"):
+            await client.principal_property_search(url, match="doc")

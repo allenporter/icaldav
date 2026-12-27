@@ -20,6 +20,7 @@ from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from icaldav.webdav.client.exceptions import WebDavError
 from icaldav.webdav.client.lock import (
     LockResult,
     lock_resource,
@@ -143,6 +144,16 @@ def _format_range_header(byte_range: tuple[int, int | None]) -> str | None:
     return f"bytes={start}-" if end is None else f"bytes={start}-{end - 1}"
 
 
+def _parse_multistatus_or_raise(
+    content: bytes, extra_href_set_props: AbstractSet[str]
+) -> list[PropfindItem]:
+    """Parse a Multi-Status response body or raise `WebDavError` on malformed lock XML."""
+    try:
+        return parse_multistatus_xml(content, extra_href_set_props=extra_href_set_props)
+    except ValueError as err:
+        raise WebDavError(f"Invalid Multi-Status response XML: {err}") from err
+
+
 class WebDavClient(WebDavTransport):
     """Asynchronous WebDAV client supporting streaming I/O, locking, and RFC 6578 sync."""
 
@@ -177,7 +188,7 @@ class WebDavClient(WebDavTransport):
         content, _ = await self.xml_request(
             HttpMethod.PROPFIND, url, body, headers={HttpHeader.DEPTH: str(depth)}
         )
-        return parse_multistatus_xml(content, extra_href_set_props=extra_href_set_props)
+        return _parse_multistatus_or_raise(content, extra_href_set_props)
 
     async def proppatch(
         self,
@@ -443,7 +454,7 @@ class WebDavClient(WebDavTransport):
         content, _ = await self.xml_request(
             HttpMethod.REPORT, url, body, headers={HttpHeader.DEPTH: Depth.ZERO}
         )
-        return parse_multistatus_xml(content, extra_href_set_props=extra_href_set_props)
+        return _parse_multistatus_or_raise(content, extra_href_set_props)
 
     async def _sync_collection_page(
         self,

@@ -81,6 +81,8 @@ _ALLOWED_ACTIVELOCK_CHILDREN = frozenset(
     }
 )
 _ALLOWED_LOCKDISCOVERY_CHILDREN = frozenset({_DAV_ACTIVELOCK})
+_ALLOWED_LOCKENTRY_CHILDREN = frozenset({_DAV_LOCKSCOPE, _DAV_LOCKTYPE})
+_ALLOWED_SUPPORTEDLOCK_CHILDREN = frozenset({_DAV_LOCKENTRY})
 
 
 def _parse_lockscope(elem: ET.Element) -> LockScope:
@@ -227,15 +229,23 @@ def build_dav_lock_property(
 
 
 @dataclass(frozen=True)
+class LockEntry:
+    """Parsed RFC 4918 §14.10 `<DAV:lockentry>` supported lock capability pair."""
+
+    scope: LockScope
+    lock_type: LockType
+
+
+@dataclass(frozen=True)
 class ActiveLock:
-    """Parsed RFC 4918 §14.1 `<DAV:activelock>` entry from a LOCK response.
+    """Parsed RFC 4918 §14.1 `<DAV:activelock>` entry from a LOCK or PROPFIND response.
 
     `owner_xml`, when present, is a serialized `<DAV:owner>` XML string (without
     any internal storage prefix).
     """
 
-    scope: str
-    lock_type: str
+    scope: LockScope
+    lock_type: LockType
     depth: str
     timeout: str | None = None
     token: str | None = None
@@ -327,6 +337,54 @@ def _parse_activelock(elem: ET.Element, root_lang: str | None) -> ActiveLock:
     )
 
 
+def _parse_lockentry(elem: ET.Element) -> LockEntry:
+    """Parse one RFC 4918 §14.10 `<DAV:lockentry>` element."""
+    assert_allowed_children(elem, "DAV:lockentry", (DAV,), _ALLOWED_LOCKENTRY_CHILDREN)
+    scope_el = require_single_child(
+        elem, _DAV_LOCKSCOPE, "DAV:lockscope", parent_label="DAV:lockentry"
+    )
+    type_el = require_single_child(
+        elem, _DAV_LOCKTYPE, "DAV:locktype", parent_label="DAV:lockentry"
+    )
+    return LockEntry(
+        scope=_parse_lockscope(scope_el), lock_type=_parse_locktype(type_el)
+    )
+
+
+def parse_supportedlock_element(elem: ET.Element) -> list[LockEntry]:
+    """Parse an RFC 4918 §15.10 `<DAV:supportedlock>` element into `LockEntry` pairs.
+
+    Accepts RFC 4918 `DAV:exclusive`/`DAV:shared` `DAV:write` lock entries and
+    ignores foreign-namespace extension elements per RFC 4918 §17.
+
+    Raises:
+        ValueError: If a `DAV:` child element is unexpected, missing, or malformed.
+    """
+    assert_allowed_children(
+        elem, "DAV:supportedlock", (DAV,), _ALLOWED_SUPPORTEDLOCK_CHILDREN
+    )
+    return [_parse_lockentry(child) for child in elem if child.tag == _DAV_LOCKENTRY]
+
+
+def parse_lockdiscovery_element(
+    elem: ET.Element, *, root_lang: str | None = None
+) -> list[ActiveLock]:
+    """Parse an RFC 4918 §15.8 `<DAV:lockdiscovery>` element into `ActiveLock` entries.
+
+    Raises:
+        ValueError: If a `DAV:` child element is unexpected, missing, or malformed.
+    """
+    assert_allowed_children(
+        elem, "DAV:lockdiscovery", (DAV,), _ALLOWED_LOCKDISCOVERY_CHILDREN
+    )
+    disc_lang = effective_xml_lang(elem, root_lang)
+    return [
+        _parse_activelock(child, disc_lang)
+        for child in elem
+        if child.tag == _DAV_ACTIVELOCK
+    ]
+
+
 def parse_lock_response_xml(xml_bytes: bytes) -> list[ActiveLock]:
     """Parse an RFC 4918 §9.10.6 `<DAV:prop><DAV:lockdiscovery>` LOCK response body.
 
@@ -338,16 +396,9 @@ def parse_lock_response_xml(xml_bytes: bytes) -> list[ActiveLock]:
     discovery = require_single_child(
         prop, _DAV_LOCKDISCOVERY, "DAV:lockdiscovery", parent_label="DAV:prop"
     )
-    assert_allowed_children(
-        discovery, "DAV:lockdiscovery", (DAV,), _ALLOWED_LOCKDISCOVERY_CHILDREN
+    return parse_lockdiscovery_element(
+        discovery, root_lang=effective_xml_lang(prop, None)
     )
-    root_lang = effective_xml_lang(prop, None)
-    disc_lang = effective_xml_lang(discovery, root_lang)
-    return [
-        _parse_activelock(child, disc_lang)
-        for child in discovery
-        if child.tag == _DAV_ACTIVELOCK
-    ]
 
 
 def build_lock_prop_response_xml(
