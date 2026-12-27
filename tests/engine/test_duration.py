@@ -7,11 +7,13 @@ from zoneinfo import ZoneInfo
 
 from ical.event import Event
 from ical.types.duration import Duration
+from ical.types.recur import Frequency, Recur
 
 from icaldav.engine.duration import (
     MAX_DT,
     MIN_DT,
     add_duration_utc,
+    index_masters_by_uid,
     pad_time_window,
     with_override_exdates,
 )
@@ -68,3 +70,23 @@ def test_with_override_exdates_anchors_floating_rid_to_fold_zero() -> None:
     assert updated.exdate == [datetime(2026, 11, 1, 1, 30, tzinfo=NY_TZ, fold=0)]
     assert isinstance(updated.exdate[0], datetime)
     assert updated.exdate[0].fold == 0
+
+
+def test_index_masters_by_uid_preserves_empty_string_uid() -> None:
+    """index_masters_by_uid indexes uid='' matching ical.recur_adapter.items_by_uid, skipping uid=None."""
+    empty_uid_master = Event(
+        uid="",
+        dtstart=datetime(2026, 3, 1, 9, 0, tzinfo=UTC),
+        rrule=Recur(freq=Frequency.DAILY, count=2),
+    )
+    no_uid_master = Event.model_construct(
+        uid=None, dtstart=datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+    )
+    non_recurring = Event(uid="plain", dtstart=datetime(2026, 3, 3, 9, 0, tzinfo=UTC))
+
+    all_masters = index_masters_by_uid([empty_uid_master, no_uid_master, non_recurring])
+    assert all_masters == {"": empty_uid_master, "plain": non_recurring}
+    recurring_masters = index_masters_by_uid(
+        [empty_uid_master, no_uid_master, non_recurring], recurring_only=True
+    )
+    assert recurring_masters == {"": empty_uid_master}

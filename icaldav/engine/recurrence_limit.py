@@ -20,6 +20,7 @@ from icaldav.engine.duration import (
     ExpansionLimitError,
     RecurringItem,
     bounded_overlapping,
+    index_masters_by_uid,
     is_this_and_future,
     pad_time_window,
     to_utc_clamped,
@@ -202,6 +203,29 @@ def _override_impacts_range(
     return False
 
 
+def _collect_kept_component_ids(
+    raw_comps: Sequence[ParsedComponent],
+    models: Sequence[RecurringItem],
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+    budget: ExpansionBudget,
+) -> set[int]:
+    """Return `id(raw_comp)` values for masters and overrides impacting `[start_dt, end_dt)`."""
+    if len(raw_comps) != len(models):
+        return {id(c) for c in raw_comps}
+    masters_by_uid = index_masters_by_uid(models)
+    kept: set[int] = set()
+    for raw_comp, item in zip(raw_comps, models, strict=True):
+        if item.recurrence_id is None:
+            kept.add(id(raw_comp))
+            continue
+        master = masters_by_uid.get(item.uid) if item.uid is not None else None
+        if _override_impacts_range(master, item, start_dt, end_dt, default_tz, budget):
+            kept.add(id(raw_comp))
+    return kept
+
+
 def apply_limit_recurrence_set(
     ics_data: str,
     root_comp: ParsedComponent,
@@ -222,28 +246,11 @@ def apply_limit_recurrence_set(
     for comp_name, attr in COMP_LIST_ATTRS.items():
         raw_comps = [c for c in root_comp.components if c.name.upper() == comp_name]
         models: Sequence[RecurringItem] = getattr(calendar, attr)
-        if len(raw_comps) != len(models):
-            keep_ids.update(id(c) for c in raw_comps)
-            continue
-        masters_by_uid: dict[str, RecurringItem] = {
-            item.uid: item
-            for item in models
-            if item.recurrence_id is None and item.uid is not None
-        }
-        for raw_comp, item in zip(raw_comps, models, strict=True):
-            if item.recurrence_id is None:
-                keep_ids.add(id(raw_comp))
-                continue
-            master = masters_by_uid.get(item.uid) if item.uid is not None else None
-            if _override_impacts_range(
-                master,
-                item,
-                start_dt,
-                end_dt,
-                default_tz,
-                budget,
-            ):
-                keep_ids.add(id(raw_comp))
+        keep_ids.update(
+            _collect_kept_component_ids(
+                raw_comps, models, start_dt, end_dt, default_tz, budget
+            )
+        )
 
     kept_components = [
         comp
