@@ -6,7 +6,7 @@ import base64
 import contextlib
 import os
 import uuid
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Sequence
 
 import pytest
 from aiohttp import web
@@ -116,21 +116,23 @@ async def bridge(request: pytest.FixtureRequest) -> AsyncGenerator[CalDavWireBri
         yield wire_bridge
 
 
-@pytest.fixture(params=BACKENDS)
-async def multi_user_bridge(
-    request: pytest.FixtureRequest,
+@contextlib.asynccontextmanager
+async def open_multi_user_bridge(
+    backend: StoreBackend,
+    principals: Sequence[PrincipalInfo],
+    *,
+    owner_href: str,
 ) -> AsyncGenerator[CalDavWireBridge]:
-    """Yield a `CalDavWireBridge` with `alice` and `bob` principals and user middleware."""
-    backend: StoreBackend = request.param
+    """Open a `CalDavWireBridge` seeded with `principals` and `X-Test-User` middleware."""
     store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
-    principal_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    principal_store = InMemoryPrincipalStore(principals=list(principals))
     app = create_app(
         store,
         principal_store=principal_store,
         auth=ANON_AUTH,
-        owner_href=_ALICE.principal_path,
+        owner_href=owner_href,
     )
     app.middlewares.insert(0, user_header_middleware)
     try:
@@ -139,6 +141,17 @@ async def multi_user_bridge(
     finally:
         await principal_store.close()
         await store.close()
+
+
+@pytest.fixture(params=BACKENDS)
+async def multi_user_bridge(
+    request: pytest.FixtureRequest,
+) -> AsyncGenerator[CalDavWireBridge]:
+    """Yield a `CalDavWireBridge` with `alice` and `bob` principals and user middleware."""
+    async with open_multi_user_bridge(
+        request.param, (_ALICE, _BOB), owner_href=_ALICE.principal_path
+    ) as wire_bridge:
+        yield wire_bridge
 
 
 def _resolve_live_spec_policy() -> PolicyConfig:

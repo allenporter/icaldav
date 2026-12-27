@@ -11,18 +11,11 @@ from collections.abc import AsyncGenerator
 from unittest.mock import patch
 
 import pytest
-from aiohttp import web
-from aiohttp.typedefs import Handler
 
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarStore, PrincipalInfo
-from icaldav.webdav.server.access import USER_REQUEST_KEY
+from icaldav.store.types import PrincipalInfo
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend, parse_multistatus_verbatim
-from .conftest import ANON_AUTH
+from .conftest import open_multi_user_bridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import PolicyConfig
 from .wire_helpers import (
@@ -32,6 +25,7 @@ from .wire_helpers import (
     require_http_status_code,
     user_headers,
 )
+from .wire_helpers import set_acl_xml as _set_acl
 
 _ALICE = PrincipalInfo(
     user_id="alice",
@@ -98,47 +92,15 @@ _SEARCH_PROP_SET_BODY = (
 )
 
 
-@web.middleware
-async def _user_middleware(
-    request: web.Request, handler: Handler
-) -> web.StreamResponse:
-    user = request.headers.get("X-Test-User")
-    if user:
-        request[USER_REQUEST_KEY] = user
-    return await handler(request)
-
-
-async def _make_principal_bridge(
-    backend: StoreBackend, *, owner_href: str
-) -> tuple[CalDavWireBridge, CalendarStore, InMemoryPrincipalStore]:
-    store: CalendarStore = (
-        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
-    )
-    principal_store = InMemoryPrincipalStore(principals=list(_ALL_PRINCIPALS))
-    app = create_app(
-        store,
-        principal_store=principal_store,
-        auth=ANON_AUTH,
-        owner_href=owner_href,
-    )
-    app.middlewares.append(_user_middleware)
-    return CalDavWireBridge(app=app), store, principal_store
-
-
 @pytest.fixture(params=("memory", "sqlite"))
 async def report_bridge(
     request: pytest.FixtureRequest,
 ) -> AsyncGenerator[CalDavWireBridge]:
     """Yield a `CalDavWireBridge` owned by Alice across memory and sqlite backends."""
-    bridge, store, principal_store = await _make_principal_bridge(
-        request.param, owner_href=_ALICE.principal_path
-    )
-    try:
-        async with bridge as wire_bridge:
-            yield wire_bridge
-    finally:
-        await principal_store.close()
-        await store.close()
+    async with open_multi_user_bridge(
+        request.param, _ALL_PRINCIPALS, owner_href=_ALICE.principal_path
+    ) as wire_bridge:
+        yield wire_bridge
 
 
 @pytest.fixture(params=("memory", "sqlite"))
@@ -146,24 +108,10 @@ async def team_owner_bridge(
     request: pytest.FixtureRequest,
 ) -> AsyncGenerator[CalDavWireBridge]:
     """Yield a `CalDavWireBridge` whose default owner is `/principals/team/`."""
-    bridge, store, principal_store = await _make_principal_bridge(
-        request.param, owner_href=_TEAM.principal_path
-    )
-    try:
-        async with bridge as wire_bridge:
-            yield wire_bridge
-    finally:
-        await principal_store.close()
-        await store.close()
-
-
-async def _set_acl(
-    bridge: CalDavWireBridge, target: str, acl_xml: bytes, *, as_user: str = "alice"
-) -> None:
-    resp = await bridge.request(
-        "ACL", target, headers={**XML_HEADERS, **user_headers(as_user)}, body=acl_xml
-    )
-    assert resp.status == 200
+    async with open_multi_user_bridge(
+        request.param, _ALL_PRINCIPALS, owner_href=_TEAM.principal_path
+    ) as wire_bridge:
+        yield wire_bridge
 
 
 def _summarize_multistatus(body: bytes) -> list[dict[str, object]]:
@@ -1263,144 +1211,131 @@ async def test_i_acl_012_matching_unicode_logical_and_prop_projection(
         email="mailto:elodie@example.com",
         display_name="Élodie Martin",
     )
-    store: CalendarStore = (
-        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
-    )
-    principal_store = InMemoryPrincipalStore(principals=[*_ALL_PRINCIPALS, elodie])
-    app = create_app(
-        store,
-        principal_store=principal_store,
-        auth=ANON_AUTH,
-        owner_href=_ALICE.principal_path,
-    )
-    app.middlewares.append(_user_middleware)
-    try:
-        async with CalDavWireBridge(app=app) as bridge:
-            # Grant Carol DAV:read on /principals/ and /principals/alice/ (no read-acl on /principals/alice/).
-            read_only_acl = (
-                b'<D:acl xmlns:D="DAV:">'
-                b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
-                b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
-                b"<D:ace><D:principal><D:href>/principals/carol/</D:href></D:principal>"
-                b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
-                b"</D:acl>"
-            )
-            await _set_acl(bridge, "/principals/", read_only_acl)
-            await _set_acl(bridge, "/principals/alice/", read_only_acl)
+    async with open_multi_user_bridge(
+        backend, (*_ALL_PRINCIPALS, elodie), owner_href=_ALICE.principal_path
+    ) as bridge:
+        # Grant Carol DAV:read on /principals/ and /principals/alice/ (no read-acl on /principals/alice/).
+        read_only_acl = (
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            b"<D:ace><D:principal><D:href>/principals/carol/</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+            b"</D:acl>"
+        )
+        await _set_acl(bridge, "/principals/", read_only_acl)
+        await _set_acl(bridge, "/principals/alice/", read_only_acl)
 
-            # 1. Non-ASCII Unicode caseless match + foreign extension element (§10) + 200/403/404 propstats.
-            unicode_body = (
-                b'<?xml version="1.0" encoding="utf-8"?>'
-                b'<D:principal-property-search xmlns:D="DAV:" xmlns:X="urn:example">'
-                b"<X:hint>ignored</X:hint>"
-                b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>\xc3\xa9lodie</D:match></D:property-search>"
-                b"<D:prop><D:displayname/></D:prop>"
-                b"</D:principal-property-search>"
-            )
-            u_resp = await bridge.request(
-                "REPORT",
-                "/principals/",
-                headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
-                body=unicode_body,
-            )
-            assert (
-                evaluate_raw(
-                    "principal_property_search_query",
-                    policy=spec_policy,
-                    operation={
-                        "kind": "search_query",
-                        "expected_hrefs": ["/principals/elodie/"],
-                        "prop_requested": True,
-                        "expected_props_by_href": {
-                            "/principals/elodie/": {
-                                "ok_props": {"{DAV:}displayname": "Élodie Martin"},
-                                "forbidden_props": [],
-                                "missing_props": [],
-                            }
-                        },
+        # 1. Non-ASCII Unicode caseless match + foreign extension element (§10) + 200/403/404 propstats.
+        unicode_body = (
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:principal-property-search xmlns:D="DAV:" xmlns:X="urn:example">'
+            b"<X:hint>ignored</X:hint>"
+            b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>\xc3\xa9lodie</D:match></D:property-search>"
+            b"<D:prop><D:displayname/></D:prop>"
+            b"</D:principal-property-search>"
+        )
+        u_resp = await bridge.request(
+            "REPORT",
+            "/principals/",
+            headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+            body=unicode_body,
+        )
+        assert (
+            evaluate_raw(
+                "principal_property_search_query",
+                policy=spec_policy,
+                operation={
+                    "kind": "search_query",
+                    "expected_hrefs": ["/principals/elodie/"],
+                    "prop_requested": True,
+                    "expected_props_by_href": {
+                        "/principals/elodie/": {
+                            "ok_props": {"{DAV:}displayname": "Élodie Martin"},
+                            "forbidden_props": [],
+                            "missing_props": [],
+                        }
                     },
-                    response={
-                        "status": u_resp.status,
-                        "entries": _summarize_multistatus(u_resp.body),
-                    },
-                )
-                == []
+                },
+                response={
+                    "status": u_resp.status,
+                    "entries": _summarize_multistatus(u_resp.body),
+                },
             )
+            == []
+        )
 
-            # 2. Multi-property <D:property-search> + multiple <D:property-search> logical AND + 200/403/404 propstats.
-            and_body = (
-                b'<?xml version="1.0" encoding="utf-8"?>'
-                b'<D:principal-property-search xmlns:D="DAV:" '
-                b'xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example">'
-                b"<D:property-search>"
-                b"<D:prop><D:displayname/><C:calendar-user-address-set/></D:prop>"
-                b"<D:match>alice</D:match>"
-                b"</D:property-search>"
-                b"<D:property-search>"
-                b"<D:prop><C:calendar-user-address-set/></D:prop>"
-                b"<D:match>EXAMPLE.COM</D:match>"
-                b"</D:property-search>"
-                b"<D:prop><D:displayname/><D:acl/><X:missing/></D:prop>"
-                b"</D:principal-property-search>"
-            )
-            carol_resp = await bridge.request(
-                "REPORT",
-                "/principals/",
-                headers={**XML_HEADERS, **user_headers("carol")},
-                body=and_body,
-            )
-            assert (
-                evaluate_raw(
-                    "principal_property_search_query",
-                    policy=spec_policy,
-                    operation={
-                        "kind": "search_query",
-                        "expected_hrefs": ["/principals/alice/"],
-                        "prop_requested": True,
-                        "expected_props_by_href": {
-                            "/principals/alice/": {
-                                "ok_props": {"{DAV:}displayname": "Alice"},
-                                "forbidden_props": ["{DAV:}acl"],
-                                "missing_props": ["{urn:example}missing"],
-                            }
-                        },
+        # 2. Multi-property <D:property-search> + multiple <D:property-search> logical AND + 200/403/404 propstats.
+        and_body = (
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:principal-property-search xmlns:D="DAV:" '
+            b'xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example">'
+            b"<D:property-search>"
+            b"<D:prop><D:displayname/><C:calendar-user-address-set/></D:prop>"
+            b"<D:match>alice</D:match>"
+            b"</D:property-search>"
+            b"<D:property-search>"
+            b"<D:prop><C:calendar-user-address-set/></D:prop>"
+            b"<D:match>EXAMPLE.COM</D:match>"
+            b"</D:property-search>"
+            b"<D:prop><D:displayname/><D:acl/><X:missing/></D:prop>"
+            b"</D:principal-property-search>"
+        )
+        carol_resp = await bridge.request(
+            "REPORT",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("carol")},
+            body=and_body,
+        )
+        assert (
+            evaluate_raw(
+                "principal_property_search_query",
+                policy=spec_policy,
+                operation={
+                    "kind": "search_query",
+                    "expected_hrefs": ["/principals/alice/"],
+                    "prop_requested": True,
+                    "expected_props_by_href": {
+                        "/principals/alice/": {
+                            "ok_props": {"{DAV:}displayname": "Alice"},
+                            "forbidden_props": ["{DAV:}acl"],
+                            "missing_props": ["{urn:example}missing"],
+                        }
                     },
-                    response={
-                        "status": carol_resp.status,
-                        "entries": _summarize_multistatus(carol_resp.body),
-                    },
-                )
-                == []
+                },
+                response={
+                    "status": carol_resp.status,
+                    "entries": _summarize_multistatus(carol_resp.body),
+                },
             )
+            == []
+        )
 
-            # 3. Unsearchable property never matches.
-            unsearchable_body = (
-                b'<?xml version="1.0" encoding="utf-8"?>'
-                b'<D:principal-property-search xmlns:D="DAV:">'
-                b"<D:property-search><D:prop><D:resourcetype/></D:prop><D:match>principal</D:match></D:property-search>"
-                b"</D:principal-property-search>"
+        # 3. Unsearchable property never matches.
+        unsearchable_body = (
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:principal-property-search xmlns:D="DAV:">'
+            b"<D:property-search><D:prop><D:resourcetype/></D:prop><D:match>principal</D:match></D:property-search>"
+            b"</D:principal-property-search>"
+        )
+        uns_resp = await bridge.request(
+            "REPORT",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("alice")},
+            body=unsearchable_body,
+        )
+        assert (
+            evaluate_raw(
+                "principal_property_search_query",
+                policy=spec_policy,
+                operation={"kind": "search_query", "expected_hrefs": []},
+                response={
+                    "status": uns_resp.status,
+                    "entries": _summarize_multistatus(uns_resp.body),
+                },
             )
-            uns_resp = await bridge.request(
-                "REPORT",
-                "/principals/",
-                headers={**XML_HEADERS, **user_headers("alice")},
-                body=unsearchable_body,
-            )
-            assert (
-                evaluate_raw(
-                    "principal_property_search_query",
-                    policy=spec_policy,
-                    operation={"kind": "search_query", "expected_hrefs": []},
-                    response={
-                        "status": uns_resp.status,
-                        "entries": _summarize_multistatus(uns_resp.body),
-                    },
-                )
-                == []
-            )
-    finally:
-        await principal_store.close()
-        await store.close()
+            == []
+        )
 
 
 @pytest.mark.spec_invariant("I-ACL-012", "I-ACL-018")

@@ -12,22 +12,16 @@ import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator
 
 import pytest
-from aiohttp import web
-from aiohttp.typedefs import Handler
 
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarStore, PrincipalInfo
-from icaldav.webdav.server.access import USER_REQUEST_KEY
+from icaldav.store.types import PrincipalInfo
 
-from .caldav_bridge import CalDavWireBridge, StoreBackend
-from .conftest import ANON_AUTH
+from .caldav_bridge import CalDavWireBridge
+from .conftest import open_multi_user_bridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import PolicyConfig
 from .wire_helpers import BACKENDS, ICS_HEADERS, XML_HEADERS, user_headers
 from .wire_helpers import extract_props_and_statuses as _extract_props_and_statuses
+from .wire_helpers import set_acl_xml as _set_acl
 
 _ALICE = PrincipalInfo(
     user_id="alice",
@@ -114,47 +108,15 @@ _BASIC_ICS = (
 )
 
 
-@web.middleware
-async def _user_middleware(
-    request: web.Request, handler: Handler
-) -> web.StreamResponse:
-    user = request.headers.get("X-Test-User")
-    if user:
-        request[USER_REQUEST_KEY] = user
-    return await handler(request)
-
-
-async def _make_bridge(
-    backend: StoreBackend, *, owner_href: str
-) -> tuple[CalDavWireBridge, CalendarStore, InMemoryPrincipalStore]:
-    store: CalendarStore = (
-        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
-    )
-    principal_store = InMemoryPrincipalStore(principals=list(_ALL_PRINCIPALS))
-    app = create_app(
-        store,
-        principal_store=principal_store,
-        auth=ANON_AUTH,
-        owner_href=owner_href,
-    )
-    app.middlewares.insert(0, _user_middleware)
-    return CalDavWireBridge(app=app), store, principal_store
-
-
 @pytest.fixture(params=BACKENDS)
 async def group_bridge(
     request: pytest.FixtureRequest,
 ) -> AsyncGenerator[CalDavWireBridge]:
     """Yield a `CalDavWireBridge` seeded with users, nested groups, and a cycle."""
-    bridge, store, principal_store = await _make_bridge(
-        request.param, owner_href=_ALICE.principal_path
-    )
-    try:
-        async with bridge as wire_bridge:
-            yield wire_bridge
-    finally:
-        await principal_store.close()
-        await store.close()
+    async with open_multi_user_bridge(
+        request.param, _ALL_PRINCIPALS, owner_href=_ALICE.principal_path
+    ) as wire_bridge:
+        yield wire_bridge
 
 
 @pytest.fixture(params=BACKENDS)
@@ -162,15 +124,10 @@ async def group_owner_bridge(
     request: pytest.FixtureRequest,
 ) -> AsyncGenerator[CalDavWireBridge]:
     """Yield a `CalDavWireBridge` whose default resource owner is `/principals/team/`."""
-    bridge, store, principal_store = await _make_bridge(
-        request.param, owner_href=_TEAM.principal_path
-    )
-    try:
-        async with bridge as wire_bridge:
-            yield wire_bridge
-    finally:
-        await principal_store.close()
-        await store.close()
+    async with open_multi_user_bridge(
+        request.param, _ALL_PRINCIPALS, owner_href=_TEAM.principal_path
+    ) as wire_bridge:
+        yield wire_bridge
 
 
 def _extract_href_texts(xml_str: str) -> list[str]:
@@ -187,15 +144,6 @@ def _extract_href_texts(xml_str: str) -> list[str]:
         ), f"Empty <DAV:href> in {xml_str!r}"
         hrefs.append(child.text)
     return hrefs
-
-
-async def _set_acl(
-    bridge: CalDavWireBridge, target: str, acl_xml: bytes, *, as_user: str = "alice"
-) -> None:
-    resp = await bridge.request(
-        "ACL", target, headers={**XML_HEADERS, **user_headers(as_user)}, body=acl_xml
-    )
-    assert resp.status == 200
 
 
 @pytest.mark.spec_invariant("I-ACL-006")
@@ -1383,44 +1331,39 @@ async def test_i_acl_007_group_and_user_first_match_precedence(
 
 async def test_concurrent_propfind_and_expand_property_no_deadlock() -> None:
     """Concurrent PROPFIND and REPORT DAV:expand-property on :memory: SQLite stores do not deadlock."""
-    bridge, store, principal_store = await _make_bridge(
-        "sqlite", owner_href=_ALICE.principal_path
-    )
     expand_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
         b'<D:expand-property xmlns:D="DAV:">'
         b'<D:property name="group-member-set"><D:property name="displayname"/></D:property>'
         b"</D:expand-property>"
     )
-    try:
-        async with bridge as wire_bridge:
-            assert (
-                await wire_bridge.request(
-                    "MKCALENDAR", "/cal/", headers=user_headers("alice")
-                )
-            ).status == 201
-
-            async def _run_pair() -> list[int]:
-                pf, exp = await asyncio.gather(
-                    wire_bridge.request(
-                        "PROPFIND",
-                        "/cal/",
-                        headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
-                        body=_ALLPROP_PROPFIND,
-                    ),
-                    wire_bridge.request(
-                        "REPORT",
-                        "/principals/team/",
-                        headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
-                        body=expand_body,
-                    ),
-                )
-                return [pf.status, exp.status]
-
-            results = await asyncio.wait_for(
-                asyncio.gather(*(_run_pair() for _ in range(16))), timeout=5.0
+    async with open_multi_user_bridge(
+        "sqlite", _ALL_PRINCIPALS, owner_href=_ALICE.principal_path
+    ) as wire_bridge:
+        assert (
+            await wire_bridge.request(
+                "MKCALENDAR", "/cal/", headers=user_headers("alice")
             )
-            assert results == [[207, 207]] * 16
-    finally:
-        await principal_store.close()
-        await store.close()
+        ).status == 201
+
+        async def _run_pair() -> list[int]:
+            pf, exp = await asyncio.gather(
+                wire_bridge.request(
+                    "PROPFIND",
+                    "/cal/",
+                    headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+                    body=_ALLPROP_PROPFIND,
+                ),
+                wire_bridge.request(
+                    "REPORT",
+                    "/principals/team/",
+                    headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+                    body=expand_body,
+                ),
+            )
+            return [pf.status, exp.status]
+
+        results = await asyncio.wait_for(
+            asyncio.gather(*(_run_pair() for _ in range(16))), timeout=5.0
+        )
+        assert results == [[207, 207]] * 16

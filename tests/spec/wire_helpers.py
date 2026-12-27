@@ -382,6 +382,16 @@ def parse_acl_aces(acl_xml: str) -> tuple[list[dict[str, Any]], list[dict[str, A
     return mutable, immutable
 
 
+async def set_acl_xml(
+    bridge: CalDavWireBridge, target: str, acl_xml: bytes, *, as_user: str = "alice"
+) -> None:
+    """Issue an `ACL` request with `acl_xml` as `as_user` and assert HTTP 200."""
+    resp = await bridge.request(
+        "ACL", target, headers={**XML_HEADERS, **user_headers(as_user)}, body=acl_xml
+    )
+    assert resp.status == 200
+
+
 async def fetch_acl_aces(
     bridge: CalDavWireBridge,
     path: str,
