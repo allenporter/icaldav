@@ -16,8 +16,12 @@ from icaldav.server.router import CalDavRouter
 from icaldav.store import FilesystemStore
 from icaldav.store.filesystem_state import META_DIR_NAME, STATE_FILE_NAME
 from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.principal_types import PrincipalInfo
-from icaldav.store.types import CalDavCollectionMeta, CalendarResource, CollectionKind
+from icaldav.store.types import (
+    CalDavCollectionMeta,
+    CalendarResource,
+    CollectionKind,
+    PrincipalInfo,
+)
 from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.protocols import (
     AclStore,

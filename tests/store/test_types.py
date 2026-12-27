@@ -110,25 +110,6 @@ def test_propfind_item_properties() -> None:
     assert item_file.normalized_etag == "etag-updated"
 
 
-def test_sync_token_parsing_and_formatting() -> None:
-    """Test SyncToken parsing, sequence extraction, and formatting."""
-    t_from_str = SyncToken.parse("data:,42")
-    assert t_from_str.sequence == 42
-    assert t_from_str.uri == "data:,42"
-
-    t_opaque = SyncToken.parse("http://example.com/sync/99")
-    assert t_opaque.sequence == 99
-    assert t_opaque.uri == "http://example.com/sync/99"
-
-    t_none = SyncToken.parse(None)
-    assert t_none.sequence == 0
-    assert t_none.uri == "data:,0"
-
-    t_empty = SyncToken.parse("   ")
-    assert t_empty.sequence == 0
-    assert t_empty.uri == "data:,0"
-
-
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

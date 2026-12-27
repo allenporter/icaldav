@@ -30,12 +30,12 @@ from icaldav.protocol import (
     ICalComponent,
     decode_supported_calendar_component_set,
 )
-from icaldav.store.principal_types import PrincipalInfo
 from icaldav.store.types import (
     CalDavCollectionMeta,
     CalendarResource,
     CalendarStore,
     CollectionKind,
+    PrincipalInfo,
 )
 from icaldav.webdav.engine.acl import AccessControlEntry, deserialize_acl
 from icaldav.webdav.engine.expand import PrincipalReportConfig

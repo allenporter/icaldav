@@ -1,9 +1,10 @@
-"""Transaction, sync, property, ACL, and lock forwarding methods for `FilesystemStore`."""
+"""Transaction, sync, property, ACL, and lock operations for `FilesystemStore`."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncGenerator, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
@@ -13,25 +14,10 @@ from pathlib import Path
 from icaldav.store.filesystem_sidecars import (
     advance_counter,
     compute_sync_delta,
-    create_lock_in_state,
     delete_acl_in_state,
-    delete_collection_sync_in_state,
-    delete_lock_in_state,
-    delete_locks_in_subtree_in_state,
     delete_properties_in_state,
-    get_acl_in_state,
-    get_acls_batch_in_state,
-    get_lock_in_state,
-    get_locks_in_scope_batch_in_state,
-    get_locks_in_scope_in_state,
-    get_locks_in_subtree_in_state,
-    get_properties_batch_in_state,
-    get_properties_in_state,
     prune_collection_tombstones,
     record_tombstone,
-    refresh_lock_in_state,
-    set_acl_in_state,
-    set_properties_in_state,
 )
 from icaldav.store.filesystem_state import StoreState, load_state
 from icaldav.store.filesystem_tx import (
@@ -40,18 +26,60 @@ from icaldav.store.filesystem_tx import (
     commit_fs_transaction,
 )
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.types import (
     DEFAULT_TOMBSTONE_MAX_AGE,
     DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
     CollectionPath,
+    LockConflictError,
     LockRecord,
     NewLock,
     PropertyTag,
     ResourcePath,
     SyncDelta,
     SyncToken,
+    is_descendant_or_self,
+    match_locks_to_paths,
+    normalize_path,
     validate_tombstone_retention,
 )
+
+
+def _is_strict_descendant(candidate: str, root: str) -> bool:
+    return candidate != root and is_descendant_or_self(candidate, root)
+
+
+def _lock_covers_path(lock: LockRecord, target: str) -> bool:
+    return lock.lock_root == target or (
+        lock.depth == Depth.INFINITY and _is_strict_descendant(target, lock.lock_root)
+    )
+
+
+def _locks_conflict(existing: LockRecord, root: str, depth: str, scope: str) -> bool:
+    if existing.scope != LockScope.EXCLUSIVE and scope != LockScope.EXCLUSIVE:
+        return False
+    return _lock_covers_path(existing, root) or (
+        depth == Depth.INFINITY and _is_strict_descendant(existing.lock_root, root)
+    )
+
+
+def _prune_expired_locks(state: StoreState, now: float) -> bool:
+    expired = [
+        token
+        for token, rec in state.locks.items()
+        if rec.expires_at is not None and rec.expires_at <= now
+    ]
+    for token in expired:
+        del state.locks[token]
+    return bool(expired)
+
+
+def _active_locks(state: StoreState, now: float) -> list[LockRecord]:
+    return [
+        rec
+        for rec in state.locks.values()
+        if rec.expires_at is None or rec.expires_at > now
+    ]
 
 
 class FilesystemSidecarOps:
@@ -94,30 +122,30 @@ class FilesystemSidecarOps:
         """Run one or more store operations inside an atomic transaction."""
         active = self._tx_var.get()
         if active is not None and not active.closed:
-            if active.owner_task is not asyncio.current_task():
-                raise RuntimeError(
-                    "Cannot share an active FilesystemStore transaction across concurrent tasks"
-                )
-            if write and not active.write:
-                raise RuntimeError(
-                    "Cannot start a write transaction inside a read-only transaction"
-                )
-            if not write:
-                yield
+            if active.owner_task is asyncio.current_task():
+                if write and not active.write:
+                    raise RuntimeError(
+                        "Cannot start a write transaction inside a read-only transaction"
+                    )
+                if not write:
+                    yield
+                    return
+                saved_state = active.state.snapshot()
+                saved_writes = dict(active.staged_writes)
+                saved_dirty = active.dirty
+                try:
+                    yield
+                except BaseException:
+                    # Keep all_temp_files intact until the outer transaction exits so
+                    # earlier outer writes remain readable after inner rollback.
+                    active.state = saved_state
+                    active.staged_writes = saved_writes
+                    active.dirty = saved_dirty
+                    raise
                 return
-            saved_state = active.state.snapshot()
-            saved_writes = dict(active.staged_writes)
-            saved_dirty = active.dirty
-            try:
-                yield
-            except BaseException:
-                # Keep all_temp_files intact until the outer transaction exits so
-                # earlier outer writes remain readable after inner rollback.
-                active.state = saved_state
-                active.staged_writes = saved_writes
-                active.dirty = saved_dirty
-                raise
-            return
+            raise RuntimeError(
+                "Cannot share an active FilesystemStore transaction across concurrent tasks"
+            )
 
         async with self._lock:
             base_state = self._ensure_loaded()
@@ -223,7 +251,23 @@ class FilesystemSidecarOps:
         """Clear tombstones and invalidate prior sync tokens beneath `collection`."""
         coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=True) as tx:
-            if delete_collection_sync_in_state(tx.state, coll_str):
+            changed = False
+            for key in [
+                c for c in tx.state.tombstones if is_descendant_or_self(c, coll_str)
+            ]:
+                del tx.state.tombstones[key]
+                changed = True
+            for key in [
+                c for c in tx.state.collections if is_descendant_or_self(c, coll_str)
+            ]:
+                col = tx.state.collections[key]
+                # Advance counter first so previously issued tokens (including latest) fail.
+                next_counter = col.sync_token_counter + 1
+                tx.state.collections[key] = replace(
+                    col, sync_token_counter=next_counter, min_sync_token=next_counter
+                )
+                changed = True
+            if changed:
                 tx.dirty = True
 
     async def prune_tombstones(
@@ -260,7 +304,7 @@ class FilesystemSidecarOps:
     ) -> dict[PropertyTag, str]:
         """Retrieve custom dead properties for `path`."""
         async with self._acquire(write=False) as tx:
-            return get_properties_in_state(tx.state, path)
+            return dict(tx.state.properties.get(normalize_path(path), {}))
 
     async def get_properties_batch(
         self, paths: Sequence[CollectionPath | ResourcePath | str]
@@ -268,8 +312,13 @@ class FilesystemSidecarOps:
         """Retrieve custom dead properties keyed by normalized canonical path."""
         if not paths:
             return {}
+        keys = list(dict.fromkeys(normalize_path(p) for p in paths))
         async with self._acquire(write=False) as tx:
-            return get_properties_batch_in_state(tx.state, paths)
+            return {
+                k: dict(tx.state.properties[k])
+                for k in keys
+                if k in tx.state.properties
+            }
 
     async def set_properties(
         self,
@@ -278,9 +327,18 @@ class FilesystemSidecarOps:
         remove_props: list[PropertyTag] | None = None,
     ) -> None:
         """Set or remove custom dead properties on `path`."""
+        if not set_props and not remove_props:
+            return
+        key = normalize_path(path)
         async with self._acquire(write=True) as tx:
-            if set_properties_in_state(tx.state, path, set_props, remove_props):
-                tx.dirty = True
+            bucket = tx.state.properties.setdefault(key, {})
+            bucket.update(set_props)
+            if remove_props:
+                for tag in remove_props:
+                    bucket.pop(tag, None)
+            if not bucket:
+                tx.state.properties.pop(key, None)
+            tx.dirty = True
 
     async def delete_properties(
         self,
@@ -296,7 +354,7 @@ class FilesystemSidecarOps:
     async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
         """Retrieve serialized ACL JSON for `path`, or `None` if using default ACL."""
         async with self._acquire(write=False) as tx:
-            return get_acl_in_state(tx.state, path)
+            return tx.state.acls.get(normalize_path(path))
 
     async def get_acls_batch(
         self, paths: Sequence[CollectionPath | ResourcePath | str]
@@ -304,15 +362,16 @@ class FilesystemSidecarOps:
         """Retrieve serialized ACL JSON keyed by normalized canonical path."""
         if not paths:
             return {}
+        keys = list(dict.fromkeys(normalize_path(p) for p in paths))
         async with self._acquire(write=False) as tx:
-            return get_acls_batch_in_state(tx.state, paths)
+            return {k: tx.state.acls[k] for k in keys if k in tx.state.acls}
 
     async def set_acl(
         self, path: CollectionPath | ResourcePath | str, acl_json: str
     ) -> None:
         """Persist serialized ACL JSON for `path`."""
         async with self._acquire(write=True) as tx:
-            set_acl_in_state(tx.state, path, acl_json)
+            tx.state.acls[normalize_path(path)] = acl_json
             tx.dirty = True
 
     async def delete_acl(
@@ -328,22 +387,66 @@ class FilesystemSidecarOps:
 
     async def create_lock(self, lock: NewLock) -> LockRecord:
         """Persist a new lock after expiring stale entries and checking scope conflicts."""
+        norm_root = normalize_path(lock.lock_root)
+        href = lock.lock_root_href or norm_root
         async with self._acquire(write=True) as tx:
-            record = create_lock_in_state(tx.state, lock)
+            now = time.time()
+            _prune_expired_locks(tx.state, now)
+            if lock.token in tx.state.locks:
+                raise ValueError(f"Lock token already exists: {lock.token!r}")
+            conflicts = tuple(
+                rec
+                for rec in tx.state.locks.values()
+                if _locks_conflict(rec, norm_root, lock.depth, lock.scope)
+            )
+            if conflicts:
+                raise LockConflictError(
+                    f"Lock conflicts with existing lock(s) covering {norm_root}",
+                    conflicting_locks=conflicts,
+                )
+            expires_at = (
+                None if lock.timeout_seconds is None else now + lock.timeout_seconds
+            )
+            record = LockRecord(
+                token=lock.token,
+                lock_root=norm_root,
+                lock_root_href=href,
+                scope=lock.scope,
+                lock_type=lock.lock_type,
+                depth=lock.depth,
+                owner_xml=lock.owner_xml,
+                creator_user_id=lock.creator_user_id,
+                timeout_seconds=lock.timeout_seconds,
+                expires_at=expires_at,
+                created_at=now,
+            )
+            tx.state.locks[record.token] = record
             tx.dirty = True
             return record
 
     async def get_lock(self, token: str) -> LockRecord | None:
         """Return the active (unexpired) lock matching `token`, or `None`."""
         async with self._acquire(write=False) as tx:
-            return get_lock_in_state(tx.state, token)
+            rec = tx.state.locks.get(token)
+            if rec is None or (
+                rec.expires_at is not None and rec.expires_at <= time.time()
+            ):
+                return None
+            return rec
 
     async def get_locks_in_scope(
         self, path: CollectionPath | ResourcePath | str
     ) -> list[LockRecord]:
         """Return all active direct and ancestor `Depth: infinity` locks covering `path`."""
+        target = normalize_path(path)
         async with self._acquire(write=False) as tx:
-            return get_locks_in_scope_in_state(tx.state, path)
+            matches = [
+                rec
+                for rec in _active_locks(tx.state, time.time())
+                if _lock_covers_path(rec, target)
+            ]
+        matches.sort(key=lambda r: (r.created_at, r.token))
+        return matches
 
     async def get_locks_in_scope_batch(
         self, paths: Sequence[CollectionPath | ResourcePath | str]
@@ -352,14 +455,21 @@ class FilesystemSidecarOps:
         if not paths:
             return {}
         async with self._acquire(write=False) as tx:
-            return get_locks_in_scope_batch_in_state(tx.state, paths)
+            return match_locks_to_paths(_active_locks(tx.state, time.time()), paths)
 
     async def get_locks_in_subtree(
         self, path: CollectionPath | ResourcePath | str
     ) -> list[LockRecord]:
         """Return all active locks rooted at or strictly beneath `path`."""
+        target = normalize_path(path)
         async with self._acquire(write=False) as tx:
-            return get_locks_in_subtree_in_state(tx.state, path)
+            matches = [
+                rec
+                for rec in _active_locks(tx.state, time.time())
+                if is_descendant_or_self(rec.lock_root, target)
+            ]
+        matches.sort(key=lambda r: (r.created_at, r.token))
+        return matches
 
     async def refresh_lock(
         self,
@@ -368,33 +478,59 @@ class FilesystemSidecarOps:
         timeout_seconds: int | None,
     ) -> LockRecord | None:
         """Restart timeout for `token` if active and covering `target`, else `None`."""
+        target_str = normalize_path(target)
         async with self._acquire(write=True) as tx:
-            record, changed = refresh_lock_in_state(
-                tx.state, token, target, timeout_seconds
+            now = time.time()
+            pruned = _prune_expired_locks(tx.state, now)
+            rec = tx.state.locks.get(token)
+            if rec is None or not _lock_covers_path(rec, target_str):
+                if pruned:
+                    tx.dirty = True
+                return None
+            new_timeout = (
+                rec.timeout_seconds if timeout_seconds is None else timeout_seconds
             )
-            if changed:
-                tx.dirty = True
-            return record
+            updated = replace(
+                rec,
+                timeout_seconds=new_timeout,
+                expires_at=None if new_timeout is None else now + new_timeout,
+            )
+            tx.state.locks[token] = updated
+            tx.dirty = True
+            return updated
 
     async def delete_lock(
         self, token: str, target: CollectionPath | ResourcePath | str
     ) -> bool:
         """Delete `token` if active and covering `target`, returning `True` if removed."""
+        target_str = normalize_path(target)
         async with self._acquire(write=True) as tx:
-            removed, changed = delete_lock_in_state(tx.state, token, target)
-            if changed:
-                tx.dirty = True
-            return removed
+            pruned = _prune_expired_locks(tx.state, time.time())
+            rec = tx.state.locks.get(token)
+            if rec is None or not _lock_covers_path(rec, target_str):
+                if pruned:
+                    tx.dirty = True
+                return False
+            del tx.state.locks[token]
+            tx.dirty = True
+            return True
 
     async def delete_locks_in_subtree(
         self, path: CollectionPath | ResourcePath | str
     ) -> int:
         """Atomically delete all locks rooted at or beneath `path`."""
+        target = normalize_path(path)
         async with self._acquire(write=True) as tx:
-            count = delete_locks_in_subtree_in_state(tx.state, path)
-            if count:
+            victims = [
+                token
+                for token, rec in tx.state.locks.items()
+                if is_descendant_or_self(rec.lock_root, target)
+            ]
+            for token in victims:
+                del tx.state.locks[token]
+            if victims:
                 tx.dirty = True
-            return count
+            return len(victims)
 
     async def close(self) -> None:
         """Clear cached in-memory state so a subsequent access reloads from disk."""

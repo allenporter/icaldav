@@ -29,6 +29,7 @@ from icaldav.store.filesystem_transfers import (
     delete_collection_in_tx,
     delete_resource_in_tx,
     ensure_uid_unique,
+    find_uid_in_state,
     move_resource_in_tx,
     resolve_source_path,
     transfer_collection_in_tx,
@@ -398,14 +399,7 @@ class FilesystemStore(FilesystemSidecarOps):
         coll_str = CollectionPath.parse(collection).canonical
         exclude_str = exclude_path.canonical if exclude_path is not None else None
         async with self._acquire(write=False) as tx:
-            for path, res in tx.state.resources.items():
-                if (
-                    res.collection_path == coll_str
-                    and res.uid == uid
-                    and path != exclude_str
-                ):
-                    return ResourcePath(path=path)
-            return None
+            return find_uid_in_state(tx.state, coll_str, uid, exclude_path=exclude_str)
 
     async def collection_exists(self, collection: CollectionPath | str) -> bool:
         """Check whether `collection` exists in the store."""

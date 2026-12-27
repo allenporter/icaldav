@@ -5,8 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
-from icaldav.store.principal_types import PrincipalStore
-from icaldav.store.types import CalendarStore
+from icaldav.store.types import CalendarStore, PrincipalStore
 from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 

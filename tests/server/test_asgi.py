@@ -22,7 +22,7 @@ from icaldav.server.auth import (
 )
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.principal_types import PrincipalInfo
+from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.protocol import DAV, HttpMethod, qname
 from icaldav.webdav.store.types import ResourcePath
 

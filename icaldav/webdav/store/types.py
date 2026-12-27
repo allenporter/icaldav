@@ -316,32 +316,6 @@ class SyncToken:
             return None
         return int(seq_str)
 
-    @classmethod
-    def parse(cls, raw: str | SyncToken | None) -> SyncToken:
-        """Parse a sync token string or URI into a SyncToken object.
-
-        Extracts the numeric sequence suffix if present (e.g. 'data:,5' -> 5,
-        'http://example.com/sync/12' -> 12). If no numeric sequence is found,
-        stores the raw URI with sequence 0.
-        """
-        if raw is None:
-            return cls(sequence=0)
-        if isinstance(raw, SyncToken):
-            return raw
-
-        token_str = str(raw).strip()
-        if not token_str:
-            return cls(sequence=0)
-
-        match = re.search(r"(\d+)$", token_str)
-        if match:
-            try:
-                seq = int(match.group(1))
-                return cls(sequence=seq, raw_uri=token_str)
-            except ValueError:
-                pass
-        return cls(sequence=0, raw_uri=token_str)
-
     @property
     def uri(self) -> str:
         """Return the RFC 6578 format-compliant sync token URI string."""

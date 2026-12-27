@@ -13,8 +13,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
-from icaldav.store.principal_types import PrincipalInfo as PrincipalInfo
-from icaldav.store.principal_types import PrincipalStore as PrincipalStore
+from icaldav.webdav.store.principals import WebDavPrincipal, WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
     AclStore,
     CollectionCopyMoveStore,
@@ -28,6 +27,38 @@ from icaldav.webdav.store.types import (
     CollectionPath,
     ResourcePath,
 )
+
+
+@dataclass(frozen=True)
+class PrincipalInfo(WebDavPrincipal):
+    """CalDAV principal metadata extending `WebDavPrincipal` with `calendar_home_path`."""
+
+    calendar_home_path: str = "/"
+    """Base collection URL path where this user's calendar collections reside (RFC 4791 §6.2.1)."""
+
+
+class PrincipalStore(WebDavPrincipalStore, TransactionalStore, Protocol):
+    """CalDAV principal directory protocol extending `WebDavPrincipalStore`."""
+
+    async def get_principal(self, user_id: str) -> PrincipalInfo:
+        """Resolve PrincipalInfo for a given user_id."""
+        ...
+
+    async def search_principals(self, match_str: str) -> list[PrincipalInfo]:
+        """Search registered principals matching substring in user_id or email."""
+        ...
+
+    async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
+        """Look up a registered principal by its canonical principal_path URL."""
+        ...
+
+    async def list_principals(self) -> list[PrincipalInfo]:
+        """Return all registered principals ordered by canonical principal_path."""
+        ...
+
+    async def close(self) -> None:
+        """Close underlying storage resources."""
+        ...
 
 
 class CollectionKind(StrEnum):
