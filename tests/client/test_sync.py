@@ -51,6 +51,7 @@ from icaldav.xml.report import (
     parse_calendar_multiget,
     parse_sync_collection,
 )
+from tests.client.conftest import ClientLoopback
 
 SAMPLE_ICS_1 = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -102,33 +103,19 @@ class LoopbackHarness:
 
 
 @pytest.fixture
-async def harness() -> AsyncGenerator[LoopbackHarness]:
-    """Pytest fixture setting up real server, client, and memory stores for in-process loopback testing."""
-    server_store = MemoryStore()
-    await server_store.create_collection("/work", kind=CollectionKind.CALENDAR)
-
-    app = create_app(server_store, default_user="user")
-    server = TestServer(app)
-
-    async with (
-        TestClient(server) as test_http_client,
-        CalDavClient(session=test_http_client.session) as client,
-    ):
-        base_url = str(server.make_url("/work/"))
-        local_store = MemorySyncCache()
-        sync_manager = CalDavSyncManager(
-            client=client,
-            collection_url=base_url,
+def harness(loopback: ClientLoopback, local_store: MemorySyncCache) -> LoopbackHarness:
+    """Provide a `LoopbackHarness` wired to the shared client loopback server and cache."""
+    return LoopbackHarness(
+        client=loopback.client,
+        server_store=loopback.server_store,
+        local_store=local_store,
+        base_url=loopback.collection_url,
+        sync_manager=CalDavSyncManager(
+            client=loopback.client,
+            collection_url=loopback.collection_url,
             store=local_store,
-        )
-
-        yield LoopbackHarness(
-            client=client,
-            server_store=server_store,
-            local_store=local_store,
-            base_url=base_url,
-            sync_manager=sync_manager,
-        )
+        ),
+    )
 
 
 def test_extract_uid_and_normalize_href() -> None:

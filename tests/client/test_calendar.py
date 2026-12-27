@@ -1,6 +1,5 @@
 """Loopback and unit tests for stateless `CalDavCalendar` helpers."""
 
-from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from unittest.mock import patch
@@ -28,6 +27,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.client.transport import RetryPolicy
+from tests.client.conftest import ClientLoopback
 
 NY_TZ = ZoneInfo("America/New_York")
 
@@ -41,22 +41,13 @@ class CalendarHarness:
 
 
 @pytest.fixture
-async def harness() -> AsyncGenerator[CalendarHarness]:
-    server_store = MemoryStore()
-    await server_store.create_collection("/work", kind=CollectionKind.CALENDAR)
-    app = create_app(server_store, default_user="user")
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_client,
-        CalDavClient(session=test_client.session) as client,
-    ):
-        url = str(server.make_url("/work/"))
-        yield CalendarHarness(
-            client=client,
-            cal=CalDavCalendar(client, url),
-            server_store=server_store,
-            collection_url=url,
-        )
+def harness(loopback: ClientLoopback) -> CalendarHarness:
+    return CalendarHarness(
+        client=loopback.client,
+        cal=CalDavCalendar(loopback.client, loopback.collection_url),
+        server_store=loopback.server_store,
+        collection_url=loopback.collection_url,
+    )
 
 
 async def test_event_crud_roundtrip_and_vtimezone(harness: CalendarHarness) -> None:

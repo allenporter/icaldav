@@ -28,13 +28,13 @@ from icaldav.client.exceptions import (
     CalDavUidConflictError,
 )
 from icaldav.client.sync import CalDavSyncManager, SyncPath
-from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache, SQLiteSyncCache
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.store.types import CalendarResource
 from icaldav.webdav.client.transport import RetryPolicy
 from icaldav.webdav.protocol import unquote_etag
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
+from tests.client.conftest import ClientLoopback
 
 
 @dataclass
@@ -48,28 +48,17 @@ class SyncedHarness:
 
 
 @pytest.fixture
-async def harness() -> AsyncGenerator[SyncedHarness]:
-    server_store = MemoryStore()
-    await server_store.create_collection("/work", kind=CollectionKind.CALENDAR)
-    app = create_app(server_store, default_user="user")
-    local_store = MemorySyncCache()
-    try:
-        async with (
-            TestServer(app) as server,
-            TestClient(server) as test_client,
-            CalDavClient(session=test_client.session) as client,
-        ):
-            url = str(server.make_url("/work/"))
-            yield SyncedHarness(
-                client=client,
-                cal=CalDavCalendar(client, url, store=local_store),
-                sync_mgr=CalDavSyncManager(client, url, local_store),
-                local_store=local_store,
-                server_store=server_store,
-                collection_url=url,
-            )
-    finally:
-        await local_store.close()
+def harness(loopback: ClientLoopback, local_store: MemorySyncCache) -> SyncedHarness:
+    return SyncedHarness(
+        client=loopback.client,
+        cal=CalDavCalendar(loopback.client, loopback.collection_url, store=local_store),
+        sync_mgr=CalDavSyncManager(
+            loopback.client, loopback.collection_url, local_store
+        ),
+        local_store=local_store,
+        server_store=loopback.server_store,
+        collection_url=loopback.collection_url,
+    )
 
 
 @asynccontextmanager
@@ -423,44 +412,36 @@ async def test_recurring_override_edit_and_delete_preserves_siblings(
 
 
 async def test_this_and_future_split_persists_atomically_on_file_sqlite(
-    tmp_path: Path,
+    loopback: ClientLoopback, tmp_path: Path
 ) -> None:
     """THIS_AND_FUTURE split persists both resources atomically in file-backed SQLiteSyncCache."""
-    server_store = MemoryStore()
-    await server_store.create_collection("/work", kind=CollectionKind.CALENDAR)
-    app = create_app(server_store, default_user="user")
     local_store = SQLiteSyncCache(str(tmp_path / "cache.db"))
     try:
-        async with (
-            TestServer(app) as server,
-            TestClient(server) as test_client,
-            CalDavClient(session=test_client.session) as client,
-        ):
-            cal = CalDavCalendar(
-                client, str(server.make_url("/work/")), store=local_store
-            )
-            created = await cal.add_event(_make_recurring_event("series-1", "Standup"))
-            future = await cal.edit_event(
-                "series-1",
-                Event(uid="series-2", summary="Standup New"),
-                recurrence_id="20260615T090000Z",
-                recurrence_range=Range.THIS_AND_FUTURE,
-            )
-            orig_path = ResourcePath.parse(created.href)
-            split_path = ResourcePath.parse(future.href)
-            assert split_path != orig_path
+        cal = CalDavCalendar(
+            loopback.client, loopback.collection_url, store=local_store
+        )
+        created = await cal.add_event(_make_recurring_event("series-1", "Standup"))
+        future = await cal.edit_event(
+            "series-1",
+            Event(uid="series-2", summary="Standup New"),
+            recurrence_id="20260615T090000Z",
+            recurrence_range=Range.THIS_AND_FUTURE,
+        )
+        orig_path = ResourcePath.parse(created.href)
+        split_path = ResourcePath.parse(future.href)
+        assert split_path != orig_path
 
-            cached_orig = await local_store.get_resource(orig_path)
-            cached_split = await local_store.get_resource(split_path)
-            server_orig = await server_store.get_resource(orig_path)
-            server_split = await server_store.get_resource(split_path)
-            assert cached_orig is not None and server_orig is not None
-            assert cached_split is not None and server_split is not None
-            assert cached_orig.etag == unquote_etag(server_orig.etag)
-            assert cached_split.etag == unquote_etag(server_split.etag)
-            assert cached_orig.uid == "series-1"
-            assert cached_split.uid == "series-2"
-            assert "UNTIL=" in cached_orig.ics_data
+        cached_orig = await local_store.get_resource(orig_path)
+        cached_split = await local_store.get_resource(split_path)
+        server_orig = await loopback.server_store.get_resource(orig_path)
+        server_split = await loopback.server_store.get_resource(split_path)
+        assert cached_orig is not None and server_orig is not None
+        assert cached_split is not None and server_split is not None
+        assert cached_orig.etag == unquote_etag(server_orig.etag)
+        assert cached_split.etag == unquote_etag(server_split.etag)
+        assert cached_orig.uid == "series-1"
+        assert cached_split.uid == "series-2"
+        assert "UNTIL=" in cached_orig.ics_data
     finally:
         await local_store.close()
 
