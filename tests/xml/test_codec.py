@@ -23,16 +23,13 @@ from icaldav.webdav.xml.codec import (
     format_http_date,
     format_http_status,
     is_infoset_value,
-    optional_single_child,
     parse_clark_tag,
     parse_http_status,
     parse_property_tag,
-    parse_root_tag,
     parse_xml,
     parse_xml_tolerant,
     peek_root_tag,
     qname_tag,
-    require_single_child,
     serialize_xml,
     strip_infoset_prefix,
     unquote_etag,
@@ -72,15 +69,11 @@ def test_parse_property_tag_and_qname_tag_null_namespace() -> None:
 
 
 def test_parse_xml_strict_and_tolerant() -> None:
-    """Test parse_xml, parse_xml_tolerant, parse_root_tag, and serialize_xml."""
+    """Test parse_xml, parse_xml_tolerant, and serialize_xml."""
     raw = b'<d:propfind xmlns:d="DAV:"/>'
     root = parse_xml(raw, expected_root=qname(DAV, "propfind"))
     assert root.tag == qname(DAV, "propfind")
     assert parse_xml(b"  ", allow_empty=True) is None
-    assert parse_root_tag(raw) == qname(DAV, "propfind")
-    assert parse_root_tag(b"<plain/>") == "plain"
-    assert parse_root_tag(b"<bad") == ""
-    assert parse_root_tag(b"") == ""
 
     with pytest.raises(ValueError, match="Empty XML"):
         parse_xml(b"")
@@ -205,18 +198,11 @@ def test_append_propstat_and_validators() -> None:
     parent = ET.fromstring("<root><a/><b/></root>")
     assert_element_only(parent, "root")
     assert_empty_element(parent[0], "a")
-    assert optional_single_child(parent, "a", "a") is parent[0]
-    assert optional_single_child(parent, "missing", "missing") is None
-    assert require_single_child(parent, "b", "b", parent_label="root") is parent[1]
 
     with pytest.raises(ValueError, match="character data"):
         assert_element_only(ET.fromstring("<root>text<a/></root>"), "root")
     with pytest.raises(ValueError, match="empty element"):
         assert_empty_element(ET.fromstring("<a>text</a>"), "a")
-    with pytest.raises(ValueError, match="Duplicate"):
-        optional_single_child(ET.fromstring("<root><a/><a/></root>"), "a", "a")
-    with pytest.raises(ValueError, match="exactly one"):
-        require_single_child(parent, "missing", "missing", parent_label="root")
 
 
 def test_infoset_helpers() -> None:
@@ -258,11 +244,10 @@ def test_infoset_helpers() -> None:
     ],
 )
 def test_parse_xml_rejects_doctype_and_entities(payload: bytes) -> None:
-    """parse_xml, parse_xml_tolerant, parse_root_tag, and decode_infoset reject DTD/DOCTYPE."""
+    """parse_xml, parse_xml_tolerant, and decode_infoset reject DTD/DOCTYPE."""
     with pytest.raises(ValueError, match="DOCTYPE"):
         parse_xml(payload)
     assert parse_xml_tolerant(payload) is None
-    assert parse_root_tag(payload) == ""
     if payload.startswith((b"\xff\xfe", b"\xfe\xff")) or b"iso-8859-1" in payload:
         return
     with pytest.raises(ValueError, match="DOCTYPE"):
@@ -288,7 +273,6 @@ def test_parse_xml_nesting_depth_cap() -> None:
     with pytest.raises(ValueError, match="nesting depth"):
         parse_xml(too_deep)
     assert parse_xml_tolerant(too_deep) is None
-    assert parse_root_tag(too_deep) == ""
     with pytest.raises(ValueError, match="nesting depth"):
         decode_infoset(f"\x00xml:{too_deep.decode('ascii')}")
 
