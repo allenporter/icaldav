@@ -50,6 +50,9 @@ _SPEC_LIVE_SUITES = [
     "tests/spec/test_caldav_precond_compliance.py",
     "tests/spec/test_caldav_proppatch_compliance.py",
     "tests/spec/test_caldav_query_compliance.py",
+    "tests/spec/test_caldav_query_collation_tz_compliance.py",
+    "tests/spec/test_caldav_query_props_compliance.py",
+    "tests/spec/test_caldav_query_calendar_data_compliance.py",
     "tests/spec/test_caldav_sync_compliance.py",
     "tests/spec/test_caldav_copymove_compliance.py",
 ]
