@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-XML-001` and `I-XML-002` (RFC 4791 §1.2–§1.3, RFC 4918 §14.18, §17)."""
+"""Live wire compliance suite for `I-XML-001`–`I-XML-003` (RFC 4791 §1.2–§1.3, RFC 4918 §14.18, §17)."""
 
 from __future__ import annotations
 
@@ -354,7 +354,7 @@ async def test_i_xml_002_foreign_extensions_ignored_live(
     resp = await bridge.request(method, path, headers=headers, body=ext_body)
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_extensibility_and_ordering",
             policy=spec_policy,
             operation={
                 "kind": "foreign_extension_ignored",
@@ -389,7 +389,7 @@ async def test_i_xml_002_lock_mkcalendar_and_principal_extensions_live(
     )
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_extensibility_and_ordering",
             policy=spec_policy,
             operation={
                 "kind": "foreign_extension_ignored",
@@ -426,7 +426,7 @@ async def test_i_xml_002_lock_mkcalendar_and_principal_extensions_live(
     )
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_extensibility_and_ordering",
             policy=spec_policy,
             operation={
                 "kind": "foreign_extension_ignored",
@@ -454,7 +454,7 @@ async def test_i_xml_002_lock_mkcalendar_and_principal_extensions_live(
     )
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_extensibility_and_ordering",
             policy=spec_policy,
             operation={
                 "kind": "foreign_extension_ignored",
@@ -490,7 +490,7 @@ async def test_i_xml_002_lock_mkcalendar_and_principal_extensions_live(
     )
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_extensibility_and_ordering",
             policy=spec_policy,
             operation={
                 "kind": "foreign_extension_ignored",
@@ -530,7 +530,7 @@ async def test_i_xml_002_lock_mkcalendar_and_principal_extensions_live(
     )
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_extensibility_and_ordering",
             policy=spec_policy,
             operation={
                 "kind": "foreign_extension_ignored",
@@ -623,7 +623,7 @@ async def test_i_xml_002_reserved_ns_child_rejected_live(
     resp = await bridge.request(method, path, headers=headers, body=body)
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_extensibility_and_ordering",
             policy=spec_policy,
             operation={"kind": "reserved_ns_child_rejected"},
             response={"status": resp.status},
@@ -632,7 +632,7 @@ async def test_i_xml_002_reserved_ns_child_rejected_live(
     )
 
 
-@pytest.mark.spec_invariant("I-XML-002")
+@pytest.mark.spec_invariant("I-XML-003")
 @pytest.mark.parametrize(
     ("method", "path", "headers", "body"),
     [
@@ -658,8 +658,40 @@ async def test_i_xml_002_reserved_ns_child_rejected_live(
                 "\u00a0</C:comp-filter></C:filter></C:calendar-query>"
             ).encode(),
         ),
+    ],
+    ids=[
+        "propfind-nbsp",
+        "proppatch-set-nbsp",
+        "comp-filter-nbsp",
+    ],
+)
+async def test_i_xml_003_non_xml_whitespace_or_text_rejected_live(
+    bridge: CalDavWireBridge,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: bytes,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-XML-003: non-XML-1.0 whitespace (U+00A0) in element-only containers returns 400."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    resp = await bridge.request(method, path, headers=headers, body=body)
+    assert (
+        evaluate_raw(
+            "xml_element_only_and_pcdata_content",
+            policy=spec_policy,
+            operation={"kind": "non_xml_whitespace_or_text_rejected"},
+            response={"status": resp.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-XML-003")
+@pytest.mark.parametrize(
+    ("path", "headers", "body"),
+    [
         (
-            "REPORT",
             "/work/",
             XML_HEADERS,
             (
@@ -669,30 +701,49 @@ async def test_i_xml_002_reserved_ns_child_rejected_live(
                 b"</C:calendar-multiget>"
             ),
         ),
+        (
+            "/work/",
+            {"Depth": "1", **XML_HEADERS},
+            (
+                b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" '
+                b'xmlns:D="DAV:" xmlns:X="urn:ext">'
+                b'<C:filter><C:comp-filter name="VCALENDAR">'
+                b'<C:prop-filter name="SUMMARY"><C:text-match>hi<X:bad/></C:text-match></C:prop-filter>'
+                b"</C:comp-filter></C:filter></C:calendar-query>"
+            ),
+        ),
+        (
+            "/principals/",
+            {"Depth": "0", **XML_HEADERS},
+            (
+                b'<D:principal-property-search xmlns:D="DAV:" xmlns:X="urn:ext">'
+                b"<D:property-search><D:prop><D:displayname/></D:prop>"
+                b"<D:match>a<X:bad/></D:match></D:property-search>"
+                b"</D:principal-property-search>"
+            ),
+        ),
     ],
     ids=[
-        "propfind-nbsp",
-        "proppatch-set-nbsp",
-        "comp-filter-nbsp",
         "multiget-href-child-element",
+        "text-match-child-element",
+        "principal-match-child-element",
     ],
 )
-async def test_i_xml_002_non_xml_whitespace_or_text_rejected_live(
+async def test_i_xml_003_pcdata_child_element_rejected_live(
     bridge: CalDavWireBridge,
-    method: str,
     path: str,
     headers: dict[str, str],
     body: bytes,
     spec_policy: PolicyConfig,
 ) -> None:
-    """I-XML-002: non-XML-1.0 whitespace (U+00A0) and #PCDATA child elements return 400."""
+    """I-XML-003: child elements inside #PCDATA elements return 400 Bad Request."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-    resp = await bridge.request(method, path, headers=headers, body=body)
+    resp = await bridge.request("REPORT", path, headers=headers, body=body)
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_element_only_and_pcdata_content",
             policy=spec_policy,
-            operation={"kind": "non_xml_whitespace_or_text_rejected"},
+            operation={"kind": "pcdata_child_element_rejected"},
             response={"status": resp.status},
         )
         == []
@@ -770,7 +821,7 @@ async def test_i_xml_002_valid_order_and_empty_prop_accepted_live(
     resp = await bridge.request(method, path, headers=headers, body=alt_body)
     assert (
         evaluate_raw(
-            "xml_grammar_and_extensibility",
+            "xml_extensibility_and_ordering",
             policy=spec_policy,
             operation={
                 "kind": "valid_order_and_empty_prop_accepted",

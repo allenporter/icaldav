@@ -1,0 +1,66 @@
+{
+  "id": "I-XML-003",
+  "title": "XML Element-Only Whitespace and #PCDATA Content Enforcement",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "1.2",
+      "line_start": 291,
+      "line_end": 293,
+      "quote": "Processing of XML by CalDAV clients and servers MUST follow the rules\n   described in [RFC2518]; in particular, Section 14, and Appendix 3 of\n   that specification."
+    },
+    {
+      "rfc": 4918,
+      "section": "14.18",
+      "line_start": 4787,
+      "line_end": 4792,
+      "quote": "Description:   A generic container for properties defined on\n      resources.  All elements inside a 'prop' XML element MUST define\n      properties related to the resource, although possible property\n      names are in no way limited to those property names defined in\n      this document or other standards.  This element MUST NOT contain\n      text or mixed content."
+    },
+    {
+      "rfc": 4918,
+      "section": "17",
+      "line_start": 5686,
+      "line_end": 5687,
+      "quote": "   o  For element type definitions of \"#PCDATA\", extension elements MUST\n      NOT be added."
+    }
+  ],
+  "statement": "WebDAV and CalDAV XML request parsers MUST reject non-whitespace character data and non-XML-1.0 whitespace (such as U+00A0, U+2003, U+3000, U+FEFF) inside element-only and DTD-EMPTY containers with 400 Bad Request, and MUST reject child elements inside #PCDATA elements (such as DAV:href, DAV:match, DAV:sync-token, DAV:sync-level, DAV:nresults, CALDAV:text-match, and CALDAV:timezone) with 400 Bad Request.",
+  "rationale": "Python's str.strip() treats Unicode characters outside XML 1.0 production S (\\x20, \\x09, \\x0d, \\x0a) as ignorable whitespace, and ignoring child elements inside #PCDATA containers silently corrupts element text.",
+  "check": "xml_element_only_and_pcdata_content",
+  "positive_examples": [
+    {
+      "name": "non-xml-whitespace-rejected-400",
+      "operation": { "kind": "non_xml_whitespace_or_text_rejected" },
+      "response": { "status": 400 }
+    },
+    {
+      "name": "pcdata-child-element-rejected-400",
+      "operation": { "kind": "pcdata_child_element_rejected" },
+      "response": { "status": 400 }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "non-xml-whitespace-accepted-207",
+      "operation": { "kind": "non_xml_whitespace_or_text_rejected" },
+      "response": { "status": 207 }
+    },
+    {
+      "name": "non-xml-whitespace-accepted-200",
+      "operation": { "kind": "non_xml_whitespace_or_text_rejected" },
+      "response": { "status": 200 }
+    },
+    {
+      "name": "pcdata-child-element-accepted-207",
+      "operation": { "kind": "pcdata_child_element_rejected" },
+      "response": { "status": 207 }
+    },
+    {
+      "name": "pcdata-child-element-crashed-500",
+      "operation": { "kind": "pcdata_child_element_rejected" },
+      "response": { "status": 500 }
+    }
+  ]
+}
