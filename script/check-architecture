@@ -60,6 +60,8 @@ ALLOWED_LAYER_IMPORTS: dict[str, frozenset[str]] = {
             "client",
             "server",
             "webdav.protocol",
+            "webdav.client",
+            "webdav.server",
         }
     ),
     "webdav.__init__": frozenset(),

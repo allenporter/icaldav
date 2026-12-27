@@ -6,10 +6,10 @@ For server-specific auth quirks and RFC 6578 fallback triggers, see [Server Comp
 
 ## Authentication Providers
 
-`CalDavClient` accepts any `AuthProvider` from `icaldav.client.auth` and attaches its `Authorization` header to every request.
+`CalDavClient` accepts any `AuthProvider` from `icaldav.webdav.client.auth` and attaches its `Authorization` header to every request.
 
 ```python
-from icaldav.client.auth import (
+from icaldav.webdav.client.auth import (
     AuthStore,
     BasicAuth,
     BearerAuth,
@@ -55,7 +55,7 @@ Pass `--scope` (repeatable) to override discovered scopes, and `--port` (default
 import asyncio
 
 from icaldav.client import CalDavClient
-from icaldav.client.auth import BasicAuth
+from icaldav.webdav.client.auth import BasicAuth
 
 
 async def main() -> None:
@@ -85,8 +85,8 @@ On each `sync()` call, `CalDavSyncManager` tries RFC 6578 `sync-collection` firs
 import asyncio
 
 from icaldav.client import CalDavClient, CalDavSyncManager
-from icaldav.client.auth import BasicAuth
 from icaldav.store import SQLiteSyncCache
+from icaldav.webdav.client.auth import BasicAuth
 
 
 async def main() -> None:

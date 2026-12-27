@@ -9,7 +9,6 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.client.auth import AuthProvider, BasicAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.discovery import (
     CalendarInfo,
@@ -22,12 +21,14 @@ from icaldav.client.exceptions import (
     CalDavError,
     CalDavResponseTooLargeError,
 )
-from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
+from icaldav.webdav.client.auth import AuthProvider, BasicAuth
 from icaldav.webdav.protocol import DAV
+from icaldav.webdav.server.auth import dict_basic_verifier
 from icaldav.webdav.store.types import CollectionPath
 
 _MULTISTATUS_NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'

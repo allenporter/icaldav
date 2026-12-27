@@ -7,11 +7,11 @@ import pytest
 
 import icaldav
 from icaldav.client import CalDavClient, CalDavSyncManager
-from icaldav.client.auth import BasicAuth
 from icaldav.server import HttpAuthConfig, create_app
-from icaldav.server.auth import dict_basic_verifier
 from icaldav.store import SQLiteStore, SQLiteSyncCache
 from icaldav.store.types import CalendarResource
+from icaldav.webdav.client.auth import BasicAuth
+from icaldav.webdav.server.auth import dict_basic_verifier
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 
@@ -30,13 +30,12 @@ def test_import() -> None:
                 "icaldav.client.calendar": (
                     "CalDavCalendar",
                     "CalendarItem",
-                    "SyncedCalDavCalendar",
                 ),
                 "icaldav.client.client": ("CalDavClient",),
                 "icaldav.client.discovery": ("CalendarInfo",),
                 "icaldav.client.sync": ("CalDavSyncManager", "SyncResult"),
             },
-            ("auth", "exceptions", "srv", "sync"),
+            ("exceptions", "srv", "sync"),
             id="client",
         ),
         pytest.param(

@@ -15,15 +15,12 @@ from icaldav.protocol import WELL_KNOWN_CALDAV
 from icaldav.server import CalDavRouter
 from icaldav.server import asgi as asgi_mod
 from icaldav.server.asgi import AsgiApp, AsgiMessage, AsgiScope
-from icaldav.server.auth import (
-    HttpAuthConfig,
-    dict_basic_verifier,
-    dict_bearer_verifier,
-)
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.protocol import DAV, HttpMethod, qname
+from icaldav.webdav.server.auth import dict_basic_verifier, dict_bearer_verifier
 from icaldav.webdav.store.types import ResourcePath
 
 _ALICE = PrincipalInfo(

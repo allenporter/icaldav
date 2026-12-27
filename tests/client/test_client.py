@@ -17,16 +17,8 @@ from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestClient, TestServer
 from aiohttp.typedefs import Handler
 
-from icaldav.client.auth import (
-    AuthProfile,
-    AuthStore,
-    BasicAuth,
-    BearerAuth,
-    OAuthAuth,
-)
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
-    AuthChallenge,
     CalDavAuthError,
     CalDavConstraintError,
     CalDavError,
@@ -35,13 +27,20 @@ from icaldav.client.exceptions import (
     CalDavResponseTooLargeError,
     CalDavSyncTokenError,
     CalDavUidConflictError,
-    parse_www_authenticate,
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.protocol import CALDAV
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.client.auth import (
+    AuthProfile,
+    AuthStore,
+    BasicAuth,
+    BearerAuth,
+    OAuthAuth,
+)
+from icaldav.webdav.client.exceptions import AuthChallenge, parse_www_authenticate
 from icaldav.webdav.client.transport import RetryPolicy
 from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
 from icaldav.webdav.store.types import PropertyTag

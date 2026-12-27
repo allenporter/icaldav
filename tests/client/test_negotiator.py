@@ -5,7 +5,7 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from icaldav.client.auth import KNOWN_OAUTH_ISSUERS, probe_auth
+from icaldav.webdav.client.auth import KNOWN_OAUTH_ISSUERS, probe_auth
 
 
 async def test_probe_no_auth_required() -> None:

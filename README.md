@@ -46,14 +46,14 @@ uv add "icaldav[dns]"
 
 ### Sync a remote calendar locally
 
-Import client, server, and store types from their subpackages (`icaldav.client`, `icaldav.client.auth`, `icaldav.server`, `icaldav.store`).
+Import client, server, and store types from their subpackages (`icaldav.client`, `icaldav.webdav.client.auth`, `icaldav.server`, `icaldav.store`).
 
 ```python
 import asyncio
 
 from icaldav.client import CalDavClient, CalDavSyncManager
-from icaldav.client.auth import BasicAuth
 from icaldav.store import SQLiteSyncCache
+from icaldav.webdav.client.auth import BasicAuth
 
 
 async def main() -> None:

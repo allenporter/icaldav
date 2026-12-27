@@ -16,7 +16,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.cli import build_parser, main, main_async
-from icaldav.client.auth import (
+from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.client.auth import (
     AuthMethod,
     AuthProfile,
     AuthProvider,
@@ -27,10 +31,6 @@ from icaldav.client.auth import (
     OAuthConfig,
     OAuthToken,
 )
-from icaldav.client.exceptions import CalDavAuthError, CalDavError
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
-from icaldav.store.types import CollectionKind
 
 
 def test_cli_parser_help(capsys: pytest.CaptureFixture[str]) -> None:

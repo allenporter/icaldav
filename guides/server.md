@@ -12,10 +12,10 @@ For standalone hosting, pass a store to `create_app` and run it with `aiohttp.we
 from aiohttp import web
 
 from icaldav.server import HttpAuthConfig, create_app
-from icaldav.server.auth import dict_basic_verifier
 from icaldav.store import SQLiteStore
-from icaldav.store.principal import PrincipalInfo
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
+from icaldav.store.types import PrincipalInfo
+from icaldav.webdav.server.auth import dict_basic_verifier
 
 
 async def build_app() -> web.Application:
@@ -80,7 +80,7 @@ parent.add_subapp("/dav", caldav_app)
 
 ## Authentication (`HttpAuthConfig`)
 
-`HttpAuthConfig` from `icaldav.server` accepts `basic_verifier`, `bearer_verifier`, or both (raising `ValueError` if neither is provided). `icaldav.server.auth` ships constant-time mapping helpers `dict_basic_verifier` and `dict_bearer_verifier`, or you can pass custom async callables:
+`HttpAuthConfig` from `icaldav.server` accepts `basic_verifier`, `bearer_verifier`, or both (raising `ValueError` if neither is provided). `icaldav.webdav.server.auth` ships constant-time mapping helpers `dict_basic_verifier` and `dict_bearer_verifier`, or you can pass custom async callables:
 
 - `BasicVerifier`: `async def verify(username: str, password: str) -> str | None`
 - `BearerVerifier`: `async def verify(token: str) -> str | None`

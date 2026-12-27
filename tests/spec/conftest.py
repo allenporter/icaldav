@@ -11,13 +11,14 @@ import pytest
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
-from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
+from icaldav.webdav.server.auth import dict_basic_verifier
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend
 from .invariant_registry import record_live_op_kinds, reset_live_evaluated_op_kinds

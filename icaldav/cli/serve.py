@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from aiohttp import web
 
-from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
@@ -20,6 +20,7 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.protocol import is_valid_path_segment
+from icaldav.webdav.server.auth import dict_basic_verifier
 
 _DEFAULT_USER = "user"
 _PASSWORD_ENV_VAR = "ICALDAV_PASSWORD"

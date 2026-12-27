@@ -21,7 +21,7 @@ Dual-Path Synchronization Strategy:
 
 Example:
     ```python
-    from icaldav.client.auth import BasicAuth
+    from icaldav.webdav.client.auth import BasicAuth
     from icaldav.client.client import CalDavClient
     from icaldav.client.sync import CalDavSyncManager
     from icaldav.store.cache import MemorySyncCache

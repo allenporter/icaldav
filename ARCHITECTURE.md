@@ -27,6 +27,8 @@ flowchart TD
 
     cli --> client
     cli --> server
+    cli --> wclient
+    cli --> wserver
     client --> xml
     client --> wclient
     server --> xml

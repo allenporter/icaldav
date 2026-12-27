@@ -10,10 +10,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.webdav.server.auth import dict_basic_verifier
 
 ANON_AUTH = HttpAuthConfig(
     basic_verifier=dict_basic_verifier({}),

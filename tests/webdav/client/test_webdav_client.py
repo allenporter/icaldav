@@ -20,7 +20,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
-from icaldav.client.auth import BearerAuth
 from icaldav.client.exceptions import (
     CalDavAuthError,
     CalDavError,
@@ -37,6 +36,7 @@ from icaldav.client.exceptions import (
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.webdav.client import OptionsResult, RetryPolicy, WebDavClient
+from icaldav.webdav.client.auth import BearerAuth
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavError,

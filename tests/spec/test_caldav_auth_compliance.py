@@ -8,19 +8,19 @@ import hashlib
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.server.auth import (
-    DigestAlgorithm,
-    DigestAuthProvider,
-    HttpAuthConfig,
-    dict_basic_verifier,
-    dict_digest_verifier,
-)
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.client.exceptions import parse_www_authenticate
+from icaldav.webdav.server.auth import (
+    DigestAlgorithm,
+    DigestAuthProvider,
+    dict_basic_verifier,
+    dict_digest_verifier,
+)
 
 from .invariant_registry import evaluate_raw
 from .oracle_policy import PolicyConfig

@@ -1,9 +1,6 @@
-"""CalDAV client exception aliases, CalDAV precondition classes, and WWW-Authenticate helpers."""
+"""CalDAV client exception aliases and CalDAV precondition classes."""
 
 from icaldav.protocol import CALDAV
-from icaldav.webdav.client.exceptions import (
-    AuthChallenge as AuthChallenge,
-)
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError as CalDavAuthError,
 )
@@ -37,9 +34,6 @@ from icaldav.webdav.client.exceptions import (
 from icaldav.webdav.client.exceptions import (
     WebDavUnsupportedReportError as CalDavUnsupportedReportError,
 )
-from icaldav.webdav.client.exceptions import (
-    parse_www_authenticate as parse_www_authenticate,
-)
 from icaldav.webdav.store.types import PropertyTag
 
 
@@ -71,7 +65,6 @@ CALDAV_ERROR_CLASSES: dict[PropertyTag, type[CalDavPreconditionError]] = {
 
 __all__ = [
     "CALDAV_ERROR_CLASSES",
-    "AuthChallenge",
     "CalDavAuthError",
     "CalDavConstraintError",
     "CalDavError",
@@ -86,5 +79,4 @@ __all__ = [
     "CalDavSyncTokenError",
     "CalDavUidConflictError",
     "CalDavUnsupportedReportError",
-    "parse_www_authenticate",
 ]

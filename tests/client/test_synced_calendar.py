@@ -1,4 +1,4 @@
-"""Loopback and unit tests for write-through `SyncedCalDavCalendar`."""
+"""Loopback and unit tests for write-through `CalDavCalendar` with a local `SyncCache`."""
 
 import asyncio
 import uuid
@@ -20,7 +20,7 @@ from ical.types import Range, Recur
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
-from icaldav.client.calendar import CalendarItem, SyncedCalDavCalendar
+from icaldav.client.calendar import CalDavCalendar, CalendarItem
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
     CalDavError,
@@ -40,7 +40,7 @@ from icaldav.webdav.store.types import CollectionPath, ResourcePath
 @dataclass
 class SyncedHarness:
     client: CalDavClient
-    cal: SyncedCalDavCalendar
+    cal: CalDavCalendar
     sync_mgr: CalDavSyncManager
     local_store: MemorySyncCache
     server_store: MemoryStore
@@ -62,7 +62,7 @@ async def harness() -> AsyncGenerator[SyncedHarness]:
             url = str(server.make_url("/work/"))
             yield SyncedHarness(
                 client=client,
-                cal=SyncedCalDavCalendar(client, url, local_store),
+                cal=CalDavCalendar(client, url, store=local_store),
                 sync_mgr=CalDavSyncManager(client, url, local_store),
                 local_store=local_store,
                 server_store=server_store,
@@ -77,7 +77,7 @@ async def _custom_calendar_server(
     handler: Callable[[web.Request], Awaitable[web.Response]],
     *,
     retry_policy: RetryPolicy | None = None,
-) -> AsyncGenerator[tuple[SyncedCalDavCalendar, MemorySyncCache, str]]:
+) -> AsyncGenerator[tuple[CalDavCalendar, MemorySyncCache, str]]:
     app = web.Application()
     app.router.add_route("*", "/work/{name}", handler)
     local_store = MemorySyncCache()
@@ -90,7 +90,7 @@ async def _custom_calendar_server(
             ) as client,
         ):
             url = str(server.make_url("/work/"))
-            yield SyncedCalDavCalendar(client, url, local_store), local_store, url
+            yield CalDavCalendar(client, url, store=local_store), local_store, url
     finally:
         await local_store.close()
 
@@ -436,8 +436,8 @@ async def test_this_and_future_split_persists_atomically_on_file_sqlite(
             TestClient(server) as test_client,
             CalDavClient(session=test_client.session) as client,
         ):
-            cal = SyncedCalDavCalendar(
-                client, str(server.make_url("/work/")), local_store
+            cal = CalDavCalendar(
+                client, str(server.make_url("/work/")), store=local_store
             )
             created = await cal.add_event(_make_recurring_event("series-1", "Standup"))
             future = await cal.edit_event(
@@ -798,8 +798,8 @@ async def test_error_paths_missing_duplicate_empty_etag_and_foreign_path(
                 )
             ]
 
-    foreign_cal = SyncedCalDavCalendar(
-        harness.client, harness.collection_url, ForeignCache()
+    foreign_cal = CalDavCalendar(
+        harness.client, harness.collection_url, store=ForeignCache()
     )
     with pytest.raises(CalDavError, match="not found in local sync cache"):
         await foreign_cal.edit_event("foreign-1", Event(summary="Blocked"))

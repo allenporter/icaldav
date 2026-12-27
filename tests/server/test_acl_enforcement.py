@@ -12,7 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from aiohttp.typedefs import Handler
 
 from icaldav.engine.property_specs import PROPERTY_SPECS
-from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
@@ -32,6 +32,7 @@ from icaldav.webdav.server.access import (
     filter_hrefs_by_privileges,
     resolve_effective_privileges,
 )
+from icaldav.webdav.server.auth import dict_bearer_verifier
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.server.policy import WebDavExtensions, WebDavPolicy
