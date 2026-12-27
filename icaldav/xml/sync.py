@@ -6,8 +6,9 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 from icaldav.engine.models import ReportResource, SyncCollectionQuery
+from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import unquote_etag
-from icaldav.webdav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
+from icaldav.webdav.xml.multistatus import RawMultiStatusResponse
 from icaldav.webdav.xml.namespaces import (
     DAV,
     DavProp,
@@ -17,16 +18,17 @@ from icaldav.webdav.xml.sync import (
     build_sync_collection_xml as build_sync_collection_xml,
 )
 from icaldav.webdav.xml.sync import (
-    is_truncated_response,
-    parse_deleted_hrefs,
-    parse_href_target,
     parse_sync_collection_elements,
+)
+from icaldav.webdav.xml.sync import (
+    parse_sync_collection_page as parse_webdav_sync_collection_page,
 )
 from icaldav.xml.calendar_data import parse_report_props
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 _DAV_GETETAG = qname(DAV, DavProp.GETETAG)
 _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
+_CALDAV_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 
 
 @dataclass(frozen=True)
@@ -98,42 +100,21 @@ def parse_sync_collection_page(
 ) -> SyncCollectionPage:
     """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT.
 
-    Direct 404 `<DAV:response>` entries without `<DAV:propstat>` are collected
-    in `deleted_hrefs`; `<DAV:propstat>` 404s indicate missing properties and
-    are never treated as deletions (RFC 6578 §3.2).
-
-    When `collection_url` is provided, direct 507 entries must match its path
-    and compatible origin, and direct 404 tombstones must be rooted,
-    traversal-free paths strictly beneath `collection_url` with a compatible
-    origin. When omitted, any rooted, traversal-free direct 404 (excluding
-    scheme-relative authority URLs) or parseable direct 507 entry is accepted.
+    Delegates XML, 404 tombstone, and 507 truncation handling to
+    `icaldav.webdav.xml.sync.parse_sync_collection_page` and adapts each
+    200 item into a `ReportResource`.
     """
-    multistatus = parse_multistatus(xml_bytes)
-    expected_target = (
-        parse_href_target(collection_url) if collection_url is not None else None
-    )
-    can_match_collection = collection_url is None or expected_target is not None
-    resources: list[ReportResource] = []
-    deleted_hrefs: list[str] = []
-    has_more = False
-
-    for resp in multistatus.responses:
-        if (resource := parse_report_resource(resp)) is not None:
-            resources.append(resource)
-        elif can_match_collection and (
-            tombstones := parse_deleted_hrefs(resp, expected_target)
-        ):
-            deleted_hrefs.extend(tombstones)
-        elif (
-            can_match_collection
-            and not has_more
-            and is_truncated_response(resp, expected_target)
-        ):
-            has_more = True
-
+    page = parse_webdav_sync_collection_page(xml_bytes, collection_url=collection_url)
     return SyncCollectionPage(
-        resources=resources,
-        sync_token=multistatus.sync_token,
-        has_more=has_more,
-        deleted_hrefs=deleted_hrefs,
+        resources=[
+            ReportResource(
+                href=item.href,
+                etag=item.etag,
+                ics_data=item.properties.get(_CALDAV_CALENDAR_DATA_TAG),
+            )
+            for item in page.resources
+        ],
+        sync_token=page.sync_token,
+        has_more=page.has_more,
+        deleted_hrefs=page.deleted_hrefs,
     )
