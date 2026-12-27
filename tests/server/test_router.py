@@ -610,6 +610,53 @@ async def test_router_blocks_encoded_reserved_prefixes(
 
 
 @pytest.mark.parametrize(
+    "method", ["GET", "HEAD", "PROPFIND", "OPTIONS", "PUT", "DELETE", "POST"]
+)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/.well-known",
+        "/.well-known/",
+        "/.well-known/other",
+        "/.well-known/caldav/extra",
+    ],
+)
+async def test_router_unmapped_well_known_returns_404(
+    client: ServerTestClient, method: str, path: str
+) -> None:
+    """Unmapped /.well-known paths return 404 without a contradicting Allow header."""
+    resp = await client.request(method, path, allow_redirects=False)
+    assert resp.status == 404
+    assert "Allow" not in resp.headers
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "PROPFIND", "OPTIONS"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/.well-known",
+        "/.well-known/",
+        "/.well-known/other",
+        "/.well-known/caldav/extra",
+    ],
+)
+async def test_router_unmapped_well_known_requires_auth(
+    make_client: ClientFactory, method: str, path: str
+) -> None:
+    """Unmapped /.well-known paths still enforce authentication when allow_anonymous=False."""
+    client = await make_client(
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "secret"}),
+            allow_anonymous=False,
+            require_tls_for_basic=False,
+        ),
+        default_user=None,
+    )
+    resp = await client.request(method, path, allow_redirects=False)
+    assert resp.status == 401
+
+
+@pytest.mark.parametrize(
     ("method", "expected_priv"),
     [("GET", "read"), ("PUT", "write-content")],
 )
