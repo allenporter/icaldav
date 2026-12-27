@@ -17,6 +17,7 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
+    collection_parent,
     get_request_segments,
 )
 from icaldav.webdav.server.streams import (
@@ -24,7 +25,12 @@ from icaldav.webdav.server.streams import (
     has_request_body,
     read_xml_request_body,
 )
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.store.types import (
+    CollectionMeta,
+    CollectionPath,
+    PropertyTag,
+    ResourcePath,
+)
 from icaldav.webdav.xml.error import build_need_privileges_xml
 
 USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("user", str)
@@ -256,6 +262,33 @@ async def check_resource_write_or_bind(
                 request, ctx, [(collection_href(path.collection_path), bind_priv)]
             )
         raise
+
+
+async def check_bind_on_parent(
+    request: web.Request, ctx: WebDavContext, parent: CollectionPath
+) -> CollectionMeta | None:
+    """Verify `DAV:bind` on `parent` (or nearest existing ancestor) and return its metadata."""
+    bind_priv = PropertyTag(DAV, DavPrivilege.BIND)
+    if parent.canonical == "/":
+        await check_privileges(request, ctx, [("/", bind_priv)])
+        return await ctx.store.get_collection_meta(parent)
+    parent_meta = await ctx.store.get_collection_meta(parent)
+    target = parent
+    if parent_meta is None:
+        target = collection_parent(parent)
+        while (
+            target.canonical != "/"
+            and await ctx.store.get_collection_meta(target) is None
+        ):
+            target = collection_parent(target)
+    target_h = collection_href(target)
+    if await has_any_privilege(request, ctx, target_h, (bind_priv,)):
+        return parent_meta
+    checks = [("/", bind_priv)]
+    if target.canonical != "/":
+        checks.append((target_h, bind_priv))
+    await check_privileges(request, ctx, checks)
+    return parent_meta
 
 
 async def read_xml_body_or_deny(

@@ -10,25 +10,14 @@ from aiohttp import web
 
 from icaldav.webdav.protocol import Depth, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
+    check_bind_on_parent,
     check_privileges,
     collection_href,
-    current_user,
-    has_any_privilege,
     reject_unexpected_body,
 )
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.copymove_ops import (
-    append_copy_read_errors,
-    cleanup_collection_sidecars,
-    collect_descendant_lock_errors,
-    execute_collection_copymove,
-)
-from icaldav.webdav.server.copymove_validation import (
-    check_copymove_dest_privileges,
-    check_copymove_policy,
-    copymove_lock_scopes,
-    copymove_multistatus_error_response,
-)
+from icaldav.webdav.server.copymove_ops import cleanup_collection_sidecars
+from icaldav.webdav.server.handlers.copymove import handle_collection_copymove
 from icaldav.webdav.server.handlers.options import (
     build_collection_allow_header,
     build_resource_allow_header,
@@ -42,7 +31,6 @@ from icaldav.webdav.server.http import (
     get_request_segments,
     get_request_target,
     parse_depth_header,
-    parse_destination_and_overwrite,
 )
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
@@ -50,7 +38,6 @@ from icaldav.webdav.server.locks import (
     evaluate_if_header,
 )
 from icaldav.webdav.server.observers import (
-    emit_mutations,
     notify_collection_created,
     notify_collection_deleted,
 )
@@ -58,24 +45,13 @@ from icaldav.webdav.server.streams import (
     has_non_identity_content_encoding,
     has_request_body,
 )
-from icaldav.webdav.store.types import (
-    CollectionMeta,
-    CollectionPath,
-    PropertyTag,
-    ResourceMeta,
-    ResourcePath,
-    is_descendant_or_self,
-)
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _NO_STORE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-store"}
 _DEPTH_INFINITY_ONLY: frozenset[Depth] = frozenset({Depth.INFINITY})
-_DEPTH_COPY_ALLOWED: frozenset[Depth] = frozenset({Depth.ZERO, Depth.INFINITY})
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
-_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
-_WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
-_WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
 
 
 class CollectionHandler:
@@ -84,39 +60,13 @@ class CollectionHandler:
     def __init__(self, ctx: WebDavContext) -> None:
         self.ctx = ctx
 
-    async def _check_bind_on_parent(
-        self,
-        request: web.Request,
-        parent: CollectionPath,
-    ) -> CollectionMeta | None:
-        if parent.canonical == "/":
-            await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
-            return await self.ctx.store.get_collection_meta(parent)
-        parent_meta = await self.ctx.store.get_collection_meta(parent)
-        target = parent
-        if parent_meta is None:
-            target = collection_parent(parent)
-            while (
-                target.canonical != "/"
-                and await self.ctx.store.get_collection_meta(target) is None
-            ):
-                target = collection_parent(target)
-        target_h = collection_href(target)
-        if await has_any_privilege(request, self.ctx, target_h, (_BIND_PRIV,)):
-            return parent_meta
-        checks = [("/", _BIND_PRIV)]
-        if target.canonical != "/":
-            checks.append((target_h, _BIND_PRIV))
-        await check_privileges(request, self.ctx, checks)
-        return parent_meta
-
     async def _check_mkcol_state(
         self,
         request: web.Request,
         coll: CollectionPath,
         parent: CollectionPath,
     ) -> None:
-        parent_meta = await self._check_bind_on_parent(request, parent)
+        parent_meta = await check_bind_on_parent(request, self.ctx, parent)
         auth = (
             (collection_href(coll), collection_href(parent))
             if parent_meta is not None
@@ -246,317 +196,10 @@ class CollectionHandler:
         await notify_collection_deleted(self.ctx.observers, coll)
         return web.Response(status=204)
 
-    async def _check_copymove_dest_privileges(
-        self,
-        request: web.Request,
-        dst_parent: CollectionPath,
-        dst_href: str,
-        *,
-        dst_exists: bool,
-        is_move: bool,
-    ) -> None:
-        async def _bind_parent() -> None:
-            await self._check_bind_on_parent(request, dst_parent)
-
-        await check_copymove_dest_privileges(
-            self.ctx,
-            request,
-            dst_parent,
-            dst_href,
-            dst_exists=dst_exists,
-            is_move=is_move,
-            check_bind_on_parent=_bind_parent,
-            check_move_bind=True,
-        )
-
-    async def _validate_collection_copymove(
-        self,
-        request: web.Request,
-        src_coll: CollectionPath,
-        dst_coll: CollectionPath,
-        *,
-        depth: Depth,
-        overwrite: bool,
-        is_move: bool,
-    ) -> tuple[CollectionMeta, CollectionMeta | ResourceMeta | None, frozenset[str]]:
-        src_parent = collection_parent(src_coll)
-        dst_parent = collection_parent(dst_coll)
-        src_href = collection_href(src_coll)
-        initial_checks = (
-            [(collection_href(src_parent), _UNBIND_PRIV)]
-            if is_move
-            else [(src_href, _READ_PRIV)]
-        )
-        await check_privileges(request, self.ctx, initial_checks)
-        src_meta = await self.ctx.store.get_collection_meta(src_coll)
-        if src_meta is None:
-            if is_move:
-                await self._check_bind_on_parent(request, dst_parent)
-            auth = (src_href, collection_href(src_parent)) if is_move else (src_href,)
-            await evaluate_if_header(request, self.ctx, src_href, authorized_paths=auth)
-            raise DavHttpError(404, "Source Collection Not Found")
-        if src_coll == dst_coll:
-            if is_move:
-                await self._check_bind_on_parent(request, dst_parent)
-            raise DavHttpError(403, "Forbidden: Source and destination are identical")
-        if is_descendant_or_self(
-            dst_coll.canonical, src_coll.canonical
-        ) or is_descendant_or_self(src_coll.canonical, dst_coll.canonical):
-            await check_copymove_policy(
-                self.ctx,
-                request,
-                src_coll,
-                dst_coll,
-                is_collection=True,
-                depth=depth,
-                overwrite=overwrite,
-                is_move=is_move,
-                src_meta=src_meta,
-                dst_meta=None,
-            )
-            raise DavHttpError(
-                403, "Forbidden: Cannot copy or move collection into overlapping path"
-            )
-        if await self.ctx.store.get_collection_meta(dst_parent) is None:
-            await self._check_bind_on_parent(request, dst_parent)
-            await check_copymove_policy(
-                self.ctx,
-                request,
-                src_coll,
-                dst_coll,
-                is_collection=True,
-                depth=depth,
-                overwrite=overwrite,
-                is_move=is_move,
-                src_meta=src_meta,
-                dst_meta=None,
-            )
-            raise DavHttpError(
-                409, "Conflict: Destination intermediate collection does not exist"
-            )
-        dst_res_meta = await self.ctx.store.get_resource_meta(
-            ResourcePath(path=dst_coll.canonical)
-        )
-        dst_meta: CollectionMeta | ResourceMeta | None = (
-            dst_res_meta
-            if dst_res_meta is not None
-            else await self.ctx.store.get_collection_meta(dst_coll)
-        )
-        dst_href = (
-            dst_coll.canonical
-            if dst_res_meta is not None
-            else collection_href(dst_coll)
-        )
-        await self._check_copymove_dest_privileges(
-            request,
-            dst_parent,
-            dst_href,
-            dst_exists=(dst_meta is not None),
-            is_move=is_move,
-        )
-        auth_paths, scope_paths = copymove_lock_scopes(
-            src_href,
-            src_coll.canonical,
-            src_parent,
-            dst_href,
-            dst_coll.canonical,
-            dst_parent,
-            dst_exists=(dst_meta is not None),
-            cross_kind_overwrite=(dst_res_meta is not None),
-            is_move=is_move,
-        )
-        parsed_if = await evaluate_if_header(
-            request, self.ctx, src_href, authorized_paths=auth_paths
-        )
-        if dst_meta is not None and not overwrite:
-            raise DavHttpError(
-                412,
-                "Precondition Failed: Destination exists and Overwrite is F",
-            )
-        await evaluate_collection_preconditions(
-            request,
-            self.ctx.store,
-            src_coll,
-            meta=src_meta,
-            check_member_etags=(is_move or depth == Depth.INFINITY),
-        )
-        required_locks = await collect_locks_for_paths(self.ctx, scope_paths)
-        enforce_write_locks(request, self.ctx, required_locks, parsed_if)
-        submitted = parsed_if.submitted_tokens if parsed_if is not None else frozenset()
-        return src_meta, dst_meta, submitted
-
-    async def _reject_reserved_copymove(
-        self,
-        request: web.Request,
-        src_coll: CollectionPath,
-        dest_segments: list[str],
-        *,
-        depth: Depth,
-        overwrite: bool,
-        is_move: bool,
-    ) -> None:
-        src_parent = collection_parent(src_coll)
-        src_href = collection_href(src_coll)
-        initial_checks = (
-            [(collection_href(src_parent), _UNBIND_PRIV)]
-            if is_move
-            else [(src_href, _READ_PRIV)]
-        )
-        await check_privileges(request, self.ctx, initial_checks)
-        if not dest_segments:
-            mapped = True
-            dst_coll = CollectionPath(path="/")
-        else:
-            dst_coll = CollectionPath(path=f"/{'/'.join(dest_segments)}")
-            p_path = f"{dst_coll.canonical}/"
-            mapped = (
-                dest_segments == ["principals"]
-                or (
-                    self.ctx.principal_store is not None
-                    and await self.ctx.principal_store.get_principal_by_path(p_path)
-                    is not None
-                )
-                or (
-                    dest_segments[0] in self.ctx.reserved_prefixes
-                    and len(dest_segments) >= 2
-                )
-            )
-        await self._check_copymove_dest_privileges(
-            request,
-            CollectionPath(path="/"),
-            collection_href(dst_coll),
-            dst_exists=mapped,
-            is_move=is_move,
-        )
-        src_meta = await self.ctx.store.get_collection_meta(src_coll)
-        if src_meta is not None:
-            auth_paths = (
-                (src_href, collection_href(src_parent)) if is_move else (src_href,)
-            )
-            await evaluate_if_header(
-                request, self.ctx, src_href, authorized_paths=auth_paths
-            )
-            if mapped and not overwrite:
-                raise DavHttpError(
-                    412,
-                    "Precondition Failed: Destination exists and Overwrite is F",
-                )
-            if dest_segments and dest_segments[0] not in self.ctx.reserved_prefixes:
-                await check_copymove_policy(
-                    self.ctx,
-                    request,
-                    src_coll,
-                    dst_coll,
-                    is_collection=True,
-                    depth=depth,
-                    overwrite=overwrite,
-                    is_move=is_move,
-                    src_meta=src_meta,
-                    dst_meta=None,
-                )
-        if not dest_segments:
-            raise DavHttpError(403, "Forbidden: Cannot overwrite root collection")
-        raise DavHttpError(
-            403, f"Forbidden: Cannot copy or move into /{dest_segments[0]}/"
-        )
-
-    async def _handle_copymove(
-        self, request: web.Request, *, is_move: bool
-    ) -> web.Response:
-        src_coll = get_request_target(request).collection_path
-        src_href = collection_href(src_coll)
-        if src_coll.canonical == "/":
-            src_checks = [("/", _UNBIND_PRIV if is_move else _READ_PRIV)]
-        elif is_move:
-            src_checks = [(collection_href(collection_parent(src_coll)), _UNBIND_PRIV)]
-        else:
-            src_checks = [(src_href, _READ_PRIV)]
-        await reject_unexpected_body(
-            request,
-            self.ctx,
-            src_checks,
-            HttpMethod.MOVE if is_move else HttpMethod.COPY,
-        )
-        if src_coll.canonical == "/":
-            raise DavHttpError(403, "Forbidden: Cannot copy or move root collection")
-        allowed_depths = _DEPTH_INFINITY_ONLY if is_move else _DEPTH_COPY_ALLOWED
-        depth = parse_depth_header(
-            request, default=Depth.INFINITY, allowed=allowed_depths
-        )
-        dest_segments, overwrite = parse_destination_and_overwrite(
-            request, base_path=self.ctx.base_path
-        )
-        if not dest_segments or (
-            (self.ctx.principal_store is not None and dest_segments[0] == "principals")
-            or dest_segments[0] in self.ctx.reserved_prefixes
-        ):
-            async with self.ctx.locked_transaction(write=False):
-                await self._reject_reserved_copymove(
-                    request,
-                    src_coll,
-                    dest_segments,
-                    depth=depth,
-                    overwrite=overwrite,
-                    is_move=is_move,
-                )
-        dst_coll = CollectionPath(path=f"/{'/'.join(dest_segments)}")
-        async with self.ctx.locked_transaction(write=True):
-            src_meta, dst_meta, submitted = await self._validate_collection_copymove(
-                request,
-                src_coll,
-                dst_coll,
-                depth=depth,
-                overwrite=overwrite,
-                is_move=is_move,
-            )
-            await check_copymove_policy(
-                self.ctx,
-                request,
-                src_coll,
-                dst_coll,
-                is_collection=True,
-                depth=depth,
-                overwrite=overwrite,
-                is_move=is_move,
-                src_meta=src_meta,
-                dst_meta=dst_meta,
-            )
-            desc_sources = [src_coll] if is_move else []
-            if isinstance(dst_meta, CollectionMeta):
-                desc_sources.append(dst_coll)
-            desc_errors = await collect_descendant_lock_errors(
-                self.ctx,
-                current_user(request),
-                desc_sources,
-                (src_coll.canonical, dst_coll.canonical),
-                submitted,
-            )
-            if (
-                not is_move
-                and depth == Depth.INFINITY
-                and self.ctx.acl_store is not None
-            ):
-                await append_copy_read_errors(self.ctx, request, src_coll, desc_errors)
-            if desc_errors:
-                return copymove_multistatus_error_response(self.ctx, desc_errors)
-            # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
-            overwritten, events = await execute_collection_copymove(
-                self.ctx,
-                src_coll,
-                dst_coll,
-                dst_meta=dst_meta,
-                depth=depth,
-                overwrite=overwrite,
-                is_move=is_move,
-            )
-            status = 204 if (overwritten or dst_meta is not None) else 201
-        await emit_mutations(self.ctx.observers, events)
-        return web.Response(status=status, headers=_NO_STORE)
-
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle `COPY` (RFC 4918 §9.8.3) for a collection."""
-        return await self._handle_copymove(request, is_move=False)
+        return await handle_collection_copymove(self.ctx, request, is_move=False)
 
     async def handle_move(self, request: web.Request) -> web.Response:
         """Handle `MOVE` (RFC 4918 §9.9.2) for a collection."""
-        return await self._handle_copymove(request, is_move=True)
+        return await handle_collection_copymove(self.ctx, request, is_move=True)

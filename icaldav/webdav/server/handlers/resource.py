@@ -12,7 +12,6 @@ from aiohttp import web
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
-    Depth,
     HttpHeader,
     HttpMethod,
     MediaType,
@@ -23,22 +22,12 @@ from icaldav.webdav.server.access import (
     check_privileges,
     check_resource_write_or_bind,
     collection_href,
-    current_user,
     reject_unexpected_body,
 )
 from icaldav.webdav.server.conditional_dates import is_not_modified_since
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.copymove_ops import (
-    cleanup_resource_sidecars,
-    collect_descendant_lock_errors,
-    execute_resource_copymove,
-)
-from icaldav.webdav.server.copymove_validation import (
-    check_copymove_dest_privileges,
-    check_copymove_policy,
-    copymove_lock_scopes,
-    copymove_multistatus_error_response,
-)
+from icaldav.webdav.server.copymove_ops import cleanup_resource_sidecars
+from icaldav.webdav.server.handlers.copymove import handle_resource_copymove
 from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
 from icaldav.webdav.server.http import (
     DavHttpError,
@@ -47,7 +36,6 @@ from icaldav.webdav.server.http import (
     evaluate_preconditions,
     get_request_target,
     if_none_match_matches,
-    parse_destination_and_overwrite,
 )
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
@@ -55,7 +43,6 @@ from icaldav.webdav.server.locks import (
     evaluate_if_header,
 )
 from icaldav.webdav.server.observers import (
-    emit_mutations,
     notify_resource_delete,
     notify_resource_put,
 )
@@ -67,21 +54,14 @@ from icaldav.webdav.server.streams import (
     resolve_byte_range,
 )
 from icaldav.webdav.store.types import (
-    CollectionMeta,
-    CollectionPath,
     PropertyTag,
     ResourceMeta,
     ResourcePath,
-    is_descendant_or_self,
     normalize_content_type,
 )
 
-_BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
-_WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
-_WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
-_NO_STORE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-store"}
 _DEFAULT_PUT_CONTENT_TYPE = MediaType.OCTET_STREAM
 
 
@@ -375,184 +355,13 @@ class ResourceHandler:
         await notify_resource_delete(self.ctx.observers, path)
         return web.Response(status=204)
 
-    async def _check_copymove_dest_privileges(
-        self,
-        request: web.Request,
-        dst_path: ResourcePath,
-        dst_href: str,
-        *,
-        dst_exists: bool,
-        is_move: bool,
-    ) -> None:
-        dst_coll = collection_href(dst_path.collection_path)
-
-        async def _bind_parent() -> None:
-            await check_privileges(request, self.ctx, [(dst_coll, _BIND_PRIV)])
-
-        await check_copymove_dest_privileges(
-            self.ctx,
-            request,
-            dst_path.collection_path,
-            dst_href,
-            dst_exists=dst_exists,
-            is_move=is_move,
-            check_bind_on_parent=_bind_parent,
-            check_move_bind=False,
-        )
-
-    async def _validate_copymove(
-        self,
-        request: web.Request,
-        src_path: ResourcePath,
-        dst_path: ResourcePath,
-        overwrite: bool,
-        *,
-        is_move: bool,
-    ) -> tuple[ResourceMeta, ResourceMeta | CollectionMeta | None, frozenset[str]]:
-        src_coll = collection_href(src_path.collection_path)
-        dst_coll = collection_href(dst_path.collection_path)
-        initial_checks = (
-            [(src_coll, _UNBIND_PRIV), (dst_coll, _BIND_PRIV)]
-            if is_move
-            else [(src_path.canonical, _READ_PRIV)]
-        )
-        await check_privileges(request, self.ctx, initial_checks)
-        src_res = await self.ctx.store.get_resource_meta(src_path)
-        if src_res is None:
-            auth = (src_path.canonical, src_coll) if is_move else (src_path.canonical,)
-            await evaluate_if_header(
-                request, self.ctx, src_path.canonical, authorized_paths=auth
-            )
-            raise DavHttpError(404, "Source Resource Not Found")
-        if src_path == dst_path:
-            raise DavHttpError(403, "Forbidden: Source and destination are identical")
-        dst_coll_path = CollectionPath(path=dst_path.canonical)
-        dst_coll_meta = await self.ctx.store.get_collection_meta(dst_coll_path)
-        if dst_coll_meta is not None and is_descendant_or_self(
-            src_path.canonical, dst_coll_path.canonical
-        ):
-            raise DavHttpError(
-                403, "Forbidden: Cannot copy or move resource over ancestor collection"
-            )
-        if await self.ctx.store.get_collection_meta(dst_path.collection_path) is None:
-            if not is_move:
-                await check_privileges(request, self.ctx, [(dst_coll, _BIND_PRIV)])
-            raise DavHttpError(
-                409, "Conflict: Destination intermediate collection does not exist"
-            )
-        dst_meta: ResourceMeta | CollectionMeta | None = (
-            dst_coll_meta
-            if dst_coll_meta is not None
-            else await self.ctx.store.get_resource_meta(dst_path)
-        )
-        dst_href = (
-            collection_href(dst_coll_path)
-            if dst_coll_meta is not None
-            else dst_path.canonical
-        )
-        await self._check_copymove_dest_privileges(
-            request,
-            dst_path,
-            dst_href,
-            dst_exists=(dst_meta is not None),
-            is_move=is_move,
-        )
-        auth_paths, scope_paths = copymove_lock_scopes(
-            src_path.canonical,
-            src_path.canonical,
-            src_path.collection_path,
-            dst_href,
-            dst_path.canonical,
-            dst_path.collection_path,
-            dst_exists=(dst_meta is not None),
-            cross_kind_overwrite=(dst_coll_meta is not None),
-            is_move=is_move,
-        )
-        parsed_if = await evaluate_if_header(
-            request, self.ctx, src_path.canonical, authorized_paths=auth_paths
-        )
-        if dst_meta is not None and not overwrite:
-            raise DavHttpError(
-                412,
-                "Precondition Failed: Destination exists and Overwrite is F",
-            )
-        evaluate_preconditions(request, src_res)
-        required_locks = await collect_locks_for_paths(self.ctx, scope_paths)
-        enforce_write_locks(request, self.ctx, required_locks, parsed_if)
-        submitted = parsed_if.submitted_tokens if parsed_if is not None else frozenset()
-        return src_res, dst_meta, submitted
-
-    async def _handle_copymove(
-        self, request: web.Request, *, is_move: bool
-    ) -> web.Response:
-        src_path = get_request_target(request).resource_path
-        src_checks = (
-            [(collection_href(src_path.collection_path), _UNBIND_PRIV)]
-            if is_move
-            else [(src_path.canonical, _READ_PRIV)]
-        )
-        await reject_unexpected_body(
-            request,
-            self.ctx,
-            src_checks,
-            HttpMethod.MOVE if is_move else HttpMethod.COPY,
-        )
-        dest_segments, overwrite = parse_destination_and_overwrite(
-            request, base_path=self.ctx.base_path
-        )
-        if not dest_segments:
-            raise DavHttpError(
-                400, "Bad Request: Destination cannot be root collection"
-            )
-        if self.ctx.principal_store is not None and dest_segments[0] == "principals":
-            raise DavHttpError(403, "Forbidden: Cannot copy or move into /principals/")
-        dst_path = ResourcePath(path=f"/{'/'.join(dest_segments)}")
-        async with self.ctx.locked_transaction(write=True):
-            src_res, dst_meta, submitted = await self._validate_copymove(
-                request, src_path, dst_path, overwrite, is_move=is_move
-            )
-            await check_copymove_policy(
-                self.ctx,
-                request,
-                src_path,
-                dst_path,
-                is_collection=False,
-                depth=Depth.ZERO,
-                overwrite=overwrite,
-                is_move=is_move,
-                src_meta=src_res,
-                dst_meta=dst_meta,
-            )
-            if isinstance(dst_meta, CollectionMeta):
-                desc_errors = await collect_descendant_lock_errors(
-                    self.ctx,
-                    current_user(request),
-                    [dst_meta.path],
-                    (dst_meta.path.canonical,),
-                    submitted,
-                )
-                if desc_errors:
-                    return copymove_multistatus_error_response(self.ctx, desc_errors)
-            # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
-            overwritten, events = await execute_resource_copymove(
-                self.ctx,
-                src_path,
-                dst_path,
-                dst_meta=dst_meta,
-                overwrite=overwrite,
-                is_move=is_move,
-            )
-            status = 204 if (overwritten or dst_meta is not None) else 201
-        await emit_mutations(self.ctx.observers, events)
-        return web.Response(status=status, headers=_NO_STORE)
-
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle `COPY` (RFC 4918 §9.8) for a single resource."""
-        return await self._handle_copymove(request, is_move=False)
+        return await handle_resource_copymove(self.ctx, request, is_move=False)
 
     async def handle_move(self, request: web.Request) -> web.Response:
         """Handle `MOVE` (RFC 4918 §9.9) for a single resource."""
-        return await self._handle_copymove(request, is_move=True)
+        return await handle_resource_copymove(self.ctx, request, is_move=True)
 
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle `PROPPATCH` (RFC 4918 §9.2) on a single resource."""
