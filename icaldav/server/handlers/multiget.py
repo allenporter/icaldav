@@ -10,9 +10,10 @@ from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import ExpansionLimitError
 from icaldav.engine.models import CalendarMultigetQuery
 from icaldav.engine.reports import (
-    build_multiget_prop_mode_multistatus,
+    calendar_query_metadata_flags,
+    calendar_query_props,
     fetch_multiget_resources,
-    project_multiget_resources,
+    project_calendar_resources,
     resolve_collection_default_tz,
     resolve_multiget_resource_path,
 )
@@ -25,10 +26,14 @@ from icaldav.server.handlers.sync import validate_calendar_data_spec_http
 from icaldav.server.http import (
     expansion_limit_response,
     multistatus_response,
-    report_response,
 )
 from icaldav.store.types import CalendarResource, CollectionKind
-from icaldav.webdav.engine.models import PropfindMode
+from icaldav.webdav.engine.models import (
+    PropfindMode,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
+from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError
 from icaldav.webdav.server.access import (
     canonical_target_href,
@@ -152,7 +157,17 @@ async def handle_calendar_multiget(
         await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         return web.Response(status=400, text=str(err))
 
-    prop_mode_ms = None
+    user_id = current_user(request)
+    owner_href = await resolve_owner_href(webdav_ctx)
+    is_prop_mode = query.prop_mode == PropfindMode.PROP
+    include_props, include_acl, include_locks = (
+        calendar_query_metadata_flags(calendar_query_props(query.props))
+        if is_prop_mode
+        else (True, True, True)
+    )
+    resource_targets: dict[str, WebDavResourceTarget] | None = None
+    caller_known: bool | None = None
+
     async with ctx.store.transaction(write=False):
         await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
@@ -168,33 +183,39 @@ async def handle_calendar_multiget(
             is_leaf=is_leaf,
         )
         default_tz = await _resolve_default_tz(ctx, coll, query.calendar_data_spec)
-        if query.prop_mode != PropfindMode.PROP:
-            owner_href = await resolve_owner_href(webdav_ctx)
-            prop_mode_targets, caller_known = await snapshot_calendar_resource_targets(
+        if found and (
+            not is_prop_mode or include_props or include_acl or include_locks
+        ):
+            resource_targets, caller_known = await snapshot_calendar_resource_targets(
                 ctx,
                 found,
-                current_user(request),
+                user_id,
                 owner_href,
-                include_props=True,
-                include_acl=True,
-                include_locks=True,
+                include_props=include_props,
+                include_acl=include_acl,
+                include_locks=include_locks,
             )
-            prop_mode_ms = build_multiget_prop_mode_multistatus(
-                found,
-                missing,
-                prop_mode_targets,
-                query.prop_mode,
-                caller_known=caller_known,
-            )
-
-    if prop_mode_ms is not None:
-        return multistatus_response(prop_mode_ms, base_path=ctx.base_path)
 
     # Apply partial retrieval outside the read transaction so expansion runs unlocked.
     try:
-        result = await project_multiget_resources(
-            found, missing, query, default_tz=default_tz
+        responses = await project_calendar_resources(
+            ctx.store,
+            ctx.principal_store,
+            found,
+            props=query.props,
+            prop_mode=query.prop_mode,
+            calendar_data_spec=query.calendar_data_spec,
+            resolved_tz=default_tz,
+            user_id=user_id,
+            owner_href=owner_href,
+            resource_targets=resource_targets,
+            caller_known=caller_known,
         )
     except ExpansionLimitError:
         return expansion_limit_response()
-    return report_response(result, base_path=ctx.base_path)
+    responses.extend(
+        WebDavResourceStatus(href=href, status_code=404) for href in missing
+    )
+    return multistatus_response(
+        WebDavMultiStatus(responses=responses), base_path=ctx.base_path
+    )

@@ -9,21 +9,19 @@ import pytest
 
 from icaldav.engine.filter import CompFilter, ExpansionLimitError, TimeRange
 from icaldav.engine.models import (
-    CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
     SyncCollectionQuery,
 )
 from icaldav.engine.reports import (
-    build_multiget_resource_result,
-    evaluate_calendar_multiget,
     evaluate_calendar_query,
     evaluate_free_busy_collections,
     evaluate_free_busy_query,
+    evaluate_sync_collection,
     fetch_multiget_resources,
+    project_calendar_resources,
     resolve_collection_default_tz,
 )
-from icaldav.engine.sync import evaluate_sync_collection
 from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
@@ -268,8 +266,8 @@ async def test_evaluate_calendar_query_rejects_unregistered_principal() -> None:
         )
 
 
-async def test_evaluate_calendar_multiget() -> None:
-    """Test calendar-multiget retrieval."""
+async def test_fetch_and_project_calendar_multiget() -> None:
+    """Test multiget resource fetching and unified WebDavMultiStatus property projection."""
     store = MemoryStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     res = CalendarResource(
@@ -279,35 +277,60 @@ async def test_evaluate_calendar_multiget() -> None:
     )
     await store.save_resource(res)
 
-    query = CalendarMultigetQuery(
-        hrefs=["/work/event1.ics", "/work/missing.ics"],
+    found, missing = await fetch_multiget_resources(
+        store, ["/work/event1.ics", "/work/missing.ics"], None
+    )
+    assert missing == ["/work/missing.ics"]
+    responses = await project_calendar_resources(
+        store,
+        None,
+        found,
         props=[PropertyTag(CALDAV, "calendar-data")],
     )
-    result = await evaluate_calendar_multiget(store, query)
-    assert len(result.responses) == 1
-    assert result.responses[0].href == "/work/event1.ics"
-    assert result.responses[0].ics_data == SAMPLE_VEVENT
-    assert result.missing_hrefs == ["/work/missing.ics"]
-
-
-def test_build_multiget_resource_result_projection() -> None:
-    """build_multiget_resource_result projects requested properties without re-reading storage."""
-    res = CalendarResource(
-        path=ResourcePath.parse("/work/ev.ics"),
-        etag="etag-1",
-        ics_data=SAMPLE_VEVENT,
+    assert len(responses) == 1
+    assert responses[0].href == "/work/event1.ics"
+    assert (
+        responses[0].propstats[0].properties[PropertyTag(CALDAV, "calendar-data")]
+        == SAMPLE_VEVENT
     )
-    etag_only = build_multiget_resource_result(res, [PropertyTag("DAV:", "getetag")])
-    assert etag_only.include_etag is True
-    assert [(r.href, r.etag, r.ics_data) for r in etag_only.responses] == [
-        ("/work/ev.ics", "etag-1", None)
-    ]
+    assert PropertyTag("DAV:", "getetag") not in responses[0].propstats[0].properties
 
-    data_only = build_multiget_resource_result(
-        res, [PropertyTag(CALDAV, "calendar-data")]
+    etag_only = await project_calendar_resources(
+        store,
+        None,
+        found,
+        props=[PropertyTag("DAV:", "getetag")],
     )
-    assert data_only.include_etag is False
-    assert data_only.responses[0].ics_data == SAMPLE_VEVENT
+    assert etag_only[0].propstats[0].properties == {
+        PropertyTag("DAV:", "getetag"): "etag-123"
+    }
+
+    # Unknown property emits a 404 propstat alongside 200 getetag.
+    unknown_tag = PropertyTag("urn:example", "missing-prop")
+    mixed = await project_calendar_resources(
+        store,
+        None,
+        found,
+        props=[PropertyTag("DAV:", "getetag"), unknown_tag],
+    )
+    by_status = {ps.status_code: ps.properties for ps in mixed[0].propstats}
+    assert by_status[200] == {PropertyTag("DAV:", "getetag"): "etag-123"}
+    assert unknown_tag in by_status[404]
+
+    # Passing resource_targets without caller_known fails closed for ACL-gated props.
+    with pytest.raises(ValueError, match="caller_known is required"):
+        await project_calendar_resources(
+            store,
+            None,
+            found,
+            props=[PropertyTag("DAV:", "acl")],
+            resource_targets={
+                res.href: WebDavResourceTarget(
+                    href=res.href, kind=WebDavResourceKind.RESOURCE
+                )
+            },
+            caller_known=None,
+        )
 
 
 async def test_resolve_collection_default_tz_defaults_to_utc() -> None:
