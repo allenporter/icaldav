@@ -85,6 +85,15 @@ class WebDavResourceTarget:
     parent_collection_kind: str | None = None
     supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
 
+    @property
+    def subject_principal(self) -> WebDavPrincipal | None:
+        """Return `target_principal` on principal resources, else `caller_principal`."""
+        return (
+            self.target_principal
+            if self.kind == WebDavResourceKind.PRINCIPAL
+            else self.caller_principal
+        )
+
 
 @dataclass(frozen=True)
 class PropertySpec:
@@ -158,6 +167,21 @@ class PropertySpec:
             protected=protected,
         )
 
+    @classmethod
+    def for_acl(
+        cls,
+        resolver: PropertyResolver,
+        *,
+        read_privilege: PropertyTag = _READ_PRIV,
+    ) -> PropertySpec:
+        """Build a protected ACL live spec (`include_in_allprop=False`) gated on `ctx.acl_enabled`."""
+        return cls(
+            resolver=lambda ctx: resolver(ctx) if ctx.acl_enabled else None,
+            include_in_allprop=False,
+            protected=True,
+            read_privilege=read_privilege,
+        )
+
 
 _BASE_RESOURCETYPES: dict[WebDavResourceKind, tuple[str, ...]] = {
     WebDavResourceKind.ROOT: (DavTag.COLLECTION,),
@@ -174,7 +198,8 @@ def _resolve_resourcetype(ctx: WebDavResourceTarget) -> list[str]:
     return base
 
 
-def _resolve_displayname(ctx: WebDavResourceTarget) -> str | None:
+def resolve_displayname(ctx: WebDavResourceTarget) -> str | None:
+    """Resolve `DAV:displayname` for root, principal, and named collection targets."""
     if ctx.kind == WebDavResourceKind.ROOT:
         return "root"
     if ctx.kind == WebDavResourceKind.PRINCIPAL:
@@ -188,25 +213,8 @@ def _resolve_displayname(ctx: WebDavResourceTarget) -> str | None:
     return None
 
 
-def _resolve_owner(
-    ctx: WebDavResourceTarget,
-) -> str | Literal[SpecialPropertyValue.EMPTY_HREF] | None:
-    if not ctx.acl_enabled:
-        return None
-    return ctx.owner_href if ctx.owner_href else SpecialPropertyValue.EMPTY_HREF
-
-
-def _resolve_acl(ctx: WebDavResourceTarget) -> list[AccessControlEntry] | None:
-    if not ctx.acl_enabled:
-        return None
-    if ctx.acl is not None:
-        return list(ctx.acl)
-    return default_owner_acl(ctx.owner_href)
-
-
-def _resolve_cups(ctx: WebDavResourceTarget) -> list[PropertyTag] | None:
-    if not ctx.acl_enabled:
-        return None
+def evaluate_target_privileges(ctx: WebDavResourceTarget) -> list[PropertyTag]:
+    """Evaluate effective non-abstract privileges for `ctx.caller_principal` on `ctx`."""
     aces = ctx.acl if ctx.acl is not None else default_owner_acl(ctx.owner_href)
     return evaluate_privileges(
         aces,
@@ -231,11 +239,7 @@ def _resolve_current_user_principal(
 
 
 def _resolve_principal_url(ctx: WebDavResourceTarget) -> str | None:
-    subject = (
-        ctx.target_principal
-        if ctx.kind == WebDavResourceKind.PRINCIPAL
-        else ctx.caller_principal
-    )
+    subject = ctx.subject_principal
     return subject.principal_path if subject is not None else None
 
 
@@ -257,10 +261,6 @@ def _resolve_add_member(ctx: WebDavResourceTarget) -> str | None:
     if ctx.kind != WebDavResourceKind.COLLECTION or _is_virtual_principal_area(ctx):
         return None
     return ctx.href
-
-
-def _resolve_acl_prop[T](value: T, ctx: WebDavResourceTarget) -> T | None:
-    return value if ctx.acl_enabled else None
 
 
 WEBDAV_PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
@@ -297,7 +297,7 @@ WEBDAV_PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         protected=True,
     ),
     PropertyTag(DAV, DavProp.DISPLAYNAME): PropertySpec(
-        resolver=_resolve_displayname,
+        resolver=resolve_displayname,
     ),
     PropertyTag(DAV, DavProp.SUPPORTEDLOCK): PropertySpec(
         resolver=lambda ctx: list(SUPPORTED_LOCKS) if ctx.locks_enabled else None,
@@ -333,42 +333,30 @@ WEBDAV_PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP): PropertySpec.for_principal(
         lambda ctx, _p: list(ctx.target_group_membership),
     ),
-    PropertyTag(DAV, DavProp.OWNER): PropertySpec(
-        resolver=_resolve_owner,
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.OWNER): PropertySpec.for_acl(
+        lambda ctx: ctx.owner_href or SpecialPropertyValue.EMPTY_HREF,
     ),
-    PropertyTag(DAV, DavProp.GROUP): PropertySpec(
-        resolver=lambda ctx: _resolve_acl_prop(SpecialPropertyValue.EMPTY_HREF, ctx),
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.GROUP): PropertySpec.for_acl(
+        lambda _ctx: SpecialPropertyValue.EMPTY_HREF,
     ),
-    PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET): PropertySpec(
-        resolver=lambda ctx: _resolve_acl_prop(list(ctx.supported_privileges), ctx),
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET): PropertySpec.for_acl(
+        lambda ctx: list(ctx.supported_privileges),
     ),
-    PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET): PropertySpec(
-        resolver=_resolve_cups,
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET): PropertySpec.for_acl(
+        evaluate_target_privileges,
         read_privilege=_READ_CUPS_PRIV,
     ),
-    PropertyTag(DAV, DavProp.ACL): PropertySpec(
-        resolver=_resolve_acl,
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.ACL): PropertySpec.for_acl(
+        lambda ctx: list(ctx.acl)
+        if ctx.acl is not None
+        else default_owner_acl(ctx.owner_href),
         read_privilege=_READ_ACL_PRIV,
     ),
-    PropertyTag(DAV, DavProp.ACL_RESTRICTIONS): PropertySpec(
-        resolver=lambda ctx: _resolve_acl_prop([], ctx),
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.ACL_RESTRICTIONS): PropertySpec.for_acl(
+        lambda _ctx: [],
     ),
-    PropertyTag(DAV, DavProp.INHERITED_ACL_SET): PropertySpec(
-        resolver=lambda ctx: _resolve_acl_prop([], ctx),
-        include_in_allprop=False,
-        protected=True,
+    PropertyTag(DAV, DavProp.INHERITED_ACL_SET): PropertySpec.for_acl(
+        lambda _ctx: [],
     ),
     PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET): PropertySpec(
         resolver=lambda ctx: (
