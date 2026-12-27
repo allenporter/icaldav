@@ -38,13 +38,15 @@ from typing import Any
 
 from aiohttp import web
 
+from icaldav.protocol import CALDAV, CalDavProp, ICalComponent
 from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import default_owner_acl, serialize_acl
-from icaldav.webdav.store.types import CollectionPath
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
+from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -57,6 +59,17 @@ DEFAULT_CACHE_DIR = (
 DEFAULT_BASELINE_PATH = REPO_ROOT / "tests" / "caldavtester_baseline.json"
 OWNER_HREF = "/principals/users/user01/"
 SUITE_TIMEOUT_SECONDS = 30
+_SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
+# CalDAVTester's `reports.xml` stores VFREEBUSY object `15.ics` in the default
+# calendar when `split-calendars` is absent; keep production defaults unchanged.
+_SEEDED_CALENDAR_COMPONENTS = (
+    ICalComponent.VEVENT,
+    ICalComponent.VTODO,
+    ICalComponent.VJOURNAL,
+    ICalComponent.VFREEBUSY,
+)
 
 # Excludes `CalDAV/bad-ical.xml` because upstream `cyrusimap/CalDAVTester` omits
 # the `Resource/CalDAV/bad-ical/` fixture directory referenced by that suite.
@@ -205,6 +218,248 @@ _REQUIRED_FILE_PATCHES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ),
 )
 
+_CALENDAR_DATA_MATCH_PY3 = '''"""Python 3 `calendarDataMatch` verifier backed by `ical.parsing.component`."""
+
+from difflib import unified_diff
+import os
+
+from ical.parsing.component import parse_content
+from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
+
+
+def _parse_filters(raw_filters):
+    active = list(raw_filters)
+    for item in tuple(active):
+        if item.startswith("!") and item[1:] in active:
+            active.remove(item[1:])
+    return [item for item in active if not item.startswith("!")]
+
+
+def _canonical_component(comp, filters, do_timezones, normalize_uid_urn):
+    name = comp.name.upper()
+    props = []
+    for prop in comp.properties:
+        prop_name = prop.name.upper()
+        value = "" if prop.value is None else prop.value
+        if normalize_uid_urn:
+            value = value.replace("urn:x-uid:", "urn:uuid:")
+        params = {}
+        for param in prop.params or ():
+            params[param.name.upper()] = tuple(param.values)
+        if (
+            prop_name in ("ATTENDEE", "X-CALENDARSERVER-ATTENDEE-COMMENT")
+            and "X-CALENDARSERVER-DTSTAMP" in params
+        ):
+            params["X-CALENDARSERVER-DTSTAMP"] = ("20080101T000000Z",)
+        drop = False
+        for flt in filters:
+            if ":" in flt:
+                f_prop, f_param = flt.split(":", 1)
+                if prop_name == f_prop.upper():
+                    params.pop(f_param.upper(), None)
+            elif "=" in flt:
+                f_prop, f_val = flt.split("=", 1)
+                if prop_name == f_prop.upper() and value == f_val:
+                    drop = True
+                    break
+            elif prop_name == flt.upper():
+                drop = True
+                break
+        if drop:
+            continue
+        parsed_params = [
+            ParsedPropertyParameter(name=pname, values=list(pvals))
+            for pname, pvals in sorted(params.items())
+        ]
+        props.append(
+            ParsedProperty(
+                name=prop_name,
+                value=value,
+                params=parsed_params or None,
+            ).ics()
+        )
+
+    children = []
+    for sub in comp.components:
+        if not do_timezones and sub.name.upper() == "VTIMEZONE":
+            continue
+        children.append(
+            _canonical_component(sub, filters, do_timezones, normalize_uid_urn)
+        )
+
+    lines = [f"BEGIN:{name}", *sorted(props)]
+    for child in sorted(children):
+        lines.extend(child)
+    lines.append(f"END:{name}")
+    return lines
+
+
+def _parse_single_vcalendar(text):
+    comps = parse_content(text)
+    if len(comps) != 1 or comps[0].name.upper() != "VCALENDAR":
+        raise ValueError("Expected a single VCALENDAR component")
+    return comps[0]
+
+
+class Verifier(object):
+
+    def verify(self, manager, uri, response, respdata, args, is_json=False):
+        files = args.get("filepath", [])
+        if manager.data_dir:
+            files = [os.path.join(manager.data_dir, x) for x in files]
+        caldata = args.get("data", [])
+        filters = list(args.get("filter", []))
+        status_codes = args.get("status", ["200", "201", "207"])
+        do_tz_arg = args.get("doTimezones", None)
+
+        if "EMAIL parameter" not in manager.server_info.features:
+            filters.append("ATTENDEE:EMAIL")
+            filters.append("ORGANIZER:EMAIL")
+        filters.extend(manager.server_info.calendardatafilters)
+        filters = _parse_filters(filters)
+
+        if do_tz_arg is None:
+            do_timezones = "timezones-by-reference" not in manager.server_info.features
+        else:
+            raw_tz_arg = (
+                do_tz_arg[0] if isinstance(do_tz_arg, list) and do_tz_arg else do_tz_arg
+            )
+            do_timezones = raw_tz_arg == "true"
+
+        if str(response.status) not in status_codes:
+            return False, "        HTTP Status Code Wrong: %d" % (response.status,)
+        if not respdata:
+            return False, "        No response body"
+        if len(files) != 1 and len(caldata) != 1:
+            return False, "        No file to compare response to"
+
+        if files:
+            try:
+                with open(files[0], "r", encoding="utf-8", errors="surrogateescape") as fd:
+                    data = fd.read()
+            except OSError:
+                data = None
+        else:
+            data = caldata[0] if caldata else None
+
+        if data is None:
+            return False, "        Could not read data file"
+        data = manager.server_info.extrasubs(manager.server_info.subs(data))
+
+        if is_json:
+            return False, "        JSON calendar comparison is not supported"
+
+        try:
+            resp_cal = _parse_single_vcalendar(respdata)
+            data_cal = _parse_single_vcalendar(data)
+            resp_lines = _canonical_component(resp_cal, filters, do_timezones, False)
+            data_lines = _canonical_component(data_cal, filters, do_timezones, False)
+            if resp_lines != data_lines:
+                fallback_lines = _canonical_component(
+                    data_cal, filters, do_timezones, True
+                )
+                if resp_lines == fallback_lines:
+                    data_lines = fallback_lines
+        except Exception as err:
+            return False, "        Response data is not calendar data: %s" % (err,)
+
+        if resp_lines == data_lines:
+            return True, ""
+        diff = "\\n".join(unified_diff(data_lines, resp_lines))
+        return False, "        Response data does not exactly match file data%s" % (diff,)
+'''
+
+_FREE_BUSY_PY3 = '''"""Python 3 `freeBusy` verifier backed by `ical.parsing.component`."""
+
+from datetime import UTC
+
+from ical.parsing.component import parse_content
+from ical.types.duration import DurationEncoder
+from ical.types.period import Period
+
+
+def _format_period(raw, use_duration):
+    period = Period.model_validate({"value": raw})
+    if period.start.tzinfo is None:
+        raise ValueError("FREEBUSY period start must be UTC: %s" % (raw,))
+    start_utc = period.start.astimezone(UTC)
+    end_utc = period.end_value.astimezone(UTC)
+    start_str = start_utc.strftime("%Y%m%dT%H%M%SZ")
+    if use_duration:
+        dur_str = DurationEncoder.__encode_property_json__(end_utc - start_utc)
+        return f"{start_str}/{dur_str}"
+    return f"{start_str}/{end_utc.strftime('%Y%m%dT%H%M%SZ')}"
+
+
+class Verifier(object):
+
+    def verify(self, manager, uri, response, respdata, args):
+        if response.status != 200:
+            return False, "        HTTP Status Code Wrong: %d" % (response.status,)
+
+        busy = args.get("busy", [])
+        tentative = args.get("tentative", [])
+        unavailable = args.get("unavailable", [])
+        use_duration = args.get("duration") is not None
+
+        try:
+            calendars = parse_content(respdata)
+            if len(calendars) != 1 or calendars[0].name.upper() != "VCALENDAR":
+                raise ValueError("Not a calendar: %s" % (respdata,))
+            comps = [
+                c for c in calendars[0].components if c.name.upper() == "VFREEBUSY"
+            ]
+            if len(comps) != 1:
+                raise ValueError("Wrong number or unexpected components in calendar")
+
+            groups = {"BUSY": [], "BUSY-TENTATIVE": [], "BUSY-UNAVAILABLE": []}
+            for prop in comps[0].properties:
+                if prop.name.upper() != "FREEBUSY":
+                    continue
+                fbtype = "BUSY"
+                for param in prop.params or ():
+                    if param.name.upper() == "FBTYPE" and param.values:
+                        fbtype = param.values[0].upper()
+                if fbtype not in groups:
+                    raise ValueError("Unknown FBTYPE: %s" % (fbtype,))
+                for token in (prop.value or "").split(","):
+                    token = token.strip()
+                    if token:
+                        groups[fbtype].append(_format_period(token, use_duration))
+
+            expected_groups = (
+                ("BUSY", busy, "Busy"),
+                ("BUSY-UNAVAILABLE", unavailable, "Busy-unavailable"),
+                ("BUSY-TENTATIVE", tentative, "Busy-tentative"),
+            )
+            if any(len(exp) != len(groups[key]) for key, exp, _ in expected_groups):
+                raise ValueError("Period list sizes do not match.")
+
+            for key, exp, label in expected_groups:
+                diff = set(groups[key]).symmetric_difference(exp)
+                if diff:
+                    raise ValueError(f"{label} periods do not match: {diff}")
+        except ValueError as err:
+            return False, "        HTTP response data is invalid: %s" % (err,)
+        except Exception as err:
+            return False, "        Response data is not calendar data: %s" % (err,)
+
+        return True, ""
+'''
+
+_VERIFIER_REPLACEMENTS: tuple[tuple[str, str, str], ...] = (
+    (
+        "verifiers/calendarDataMatch.py",
+        "from pycalendar.icalendar.calendar import Calendar",
+        _CALENDAR_DATA_MATCH_PY3,
+    ),
+    (
+        "verifiers/freeBusy.py",
+        "from pycalendar.exceptions import InvalidData",
+        _FREE_BUSY_PY3,
+    ),
+)
+
 _GET_ALL_RE = re.compile(r"\.msg\.getheaders\(([^)]+)\)")
 
 
@@ -250,6 +505,16 @@ def apply_py3_patches(cdt_dir: Path) -> None:
         for old, new in replacements:
             text = _replace_required(text, old, new, label=rel_path)
         target.write_text(text, encoding="utf-8")
+
+    # Replace verifiers that depend on the unavailable Python 2 `pycalendar` package.
+    for rel_path, marker, replacement in _VERIFIER_REPLACEMENTS:
+        target = cdt_dir / rel_path
+        text = target.read_text(encoding="utf-8")
+        if marker not in text:
+            raise RuntimeError(
+                f"Expected patch target missing in {rel_path}: {marker!r}"
+            )
+        target.write_text(replacement, encoding="utf-8")
 
 
 def _fissix_command(targets: list[str]) -> list[str]:
@@ -504,6 +769,16 @@ async def create_seeded_app() -> web.Application:
                 coll = CollectionPath.parse(f"{home.canonical}/{name}")
                 await store.create_collection(coll, kind=CollectionKind.CALENDAR)
                 await store.set_acl(coll, owner_acl)
+                if name == "calendar":
+                    await store.set_properties(
+                        coll,
+                        {
+                            _SUPPORTED_COMPONENT_SET_TAG: encode_supported_calendar_component_set(
+                                _SEEDED_CALENDAR_COMPONENTS
+                            )
+                        },
+                        [],
+                    )
         auth = HttpAuthConfig(
             basic_verifier=dict_basic_verifier(_USERS),
             allow_anonymous=False,

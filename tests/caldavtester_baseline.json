@@ -52,14 +52,14 @@
       "ignored": 1
     },
     "CalDAV/errors.xml": {
-      "ok": 31,
-      "failed": 15,
+      "ok": 35,
+      "failed": 11,
       "error": 0,
       "ignored": 29
     },
     "CalDAV/get.xml": {
-      "ok": 0,
-      "failed": 1,
+      "ok": 1,
+      "failed": 0,
       "error": 0,
       "ignored": 3
     },
@@ -100,16 +100,16 @@
       "ignored": 0
     },
     "CalDAV/put.xml": {
-      "ok": 12,
-      "failed": 25,
+      "ok": 19,
+      "failed": 18,
       "error": 0,
       "ignored": 7
     },
     "CalDAV/reports.xml": {
-      "ok": 0,
-      "failed": 0,
-      "error": 1,
-      "ignored": 0
+      "ok": 17,
+      "failed": 51,
+      "error": 0,
+      "ignored": 47
     },
     "CalDAV/sync-report.xml": {
       "ok": 6,
