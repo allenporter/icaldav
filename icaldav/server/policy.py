@@ -34,6 +34,7 @@ from icaldav.webdav.store.types import (
     PropertyTag,
     ResourceMeta,
     ResourcePath,
+    parent_collection,
 )
 from icaldav.xml.codec import parse_supported_calendar_component_set
 
@@ -101,6 +102,22 @@ class CalDavPolicy(WebDavPolicy):
                 CALDAV, CalDavError.NO_UID_CONFLICT, href=conflict_path.canonical
             )
 
+    async def _resolve_put_charset(
+        self, request: web.Request, path: ResourcePath
+    ) -> str | None:
+        """Return validated `text/calendar` charset for calendar collections, or `None` for ordinary collections."""
+        parent_kind = await self._store.get_collection_kind(path.collection_path)
+        if parent_kind == CollectionKind.COLLECTION:
+            return None
+        if parent_kind != CollectionKind.CALENDAR:
+            raise DavHttpError(403, "Forbidden: Target is not a calendar collection")
+        charset = parse_calendar_content_type(request)
+        if charset is None:
+            raise DavHttpError.from_dav_error(
+                CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
+            )
+        return charset
+
     async def check_put(
         self,
         request: web.Request,
@@ -112,15 +129,7 @@ class CalDavPolicy(WebDavPolicy):
     ) -> None:
         """Allow arbitrary bytes in ordinary collections; enforce strict `text/calendar` in calendars."""
         del content_type, content_length, existing
-        parent_kind = await self._store.get_collection_kind(path.collection_path)
-        if parent_kind == CollectionKind.COLLECTION:
-            return
-        if parent_kind != CollectionKind.CALENDAR:
-            raise DavHttpError(403, "Forbidden: Target is not a calendar collection")
-        if parse_calendar_content_type(request) is None:
-            raise DavHttpError.from_dav_error(
-                CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
-            )
+        await self._resolve_put_charset(request, path)
 
     async def _validate_calendar_bytes(
         self, path: ResourcePath, raw: bytes, charset: str
@@ -165,23 +174,14 @@ class CalDavPolicy(WebDavPolicy):
     ) -> AsyncIterator[bytes]:
         """Pass ordinary-collection uploads straight through; validate calendar objects before commit."""
         del content_type, content_length
-        charset = parse_calendar_content_type(request)
 
         async def _validate() -> AsyncGenerator[bytes]:
-            parent_kind = await self._store.get_collection_kind(path.collection_path)
-            if parent_kind == CollectionKind.COLLECTION:
+            charset = await self._resolve_put_charset(request, path)
+            if charset is None:
                 async for chunk in stream:
                     if chunk:
                         yield chunk
                 return
-            if parent_kind != CollectionKind.CALENDAR:
-                raise DavHttpError(
-                    403, "Forbidden: Target is not a calendar collection"
-                )
-            if charset is None:
-                raise DavHttpError.from_dav_error(
-                    CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
-                )
             body = b"".join([chunk async for chunk in stream if chunk])
             uid = await self._validate_calendar_bytes(path, body, charset)
             await self._check_uid_conflict(
@@ -213,7 +213,7 @@ class CalDavPolicy(WebDavPolicy):
         del request
         if not parent_exists:
             return
-        parent = CollectionPath(path=path.canonical.rsplit("/", 1)[0] or "/")
+        parent = parent_collection(path)
         if parent.canonical != "/" and await has_calendar_ancestor(self._store, parent):
             raise DavHttpError(
                 403, "Forbidden: Parent collection cannot accept collection members"
@@ -270,7 +270,7 @@ class CalDavPolicy(WebDavPolicy):
                 src_kind,
                 "Forbidden: Cannot copy or move collection into overlapping path",
             )
-        dst_parent = CollectionPath(path=dst_str.rsplit("/", 1)[0] or "/")
+        dst_parent = parent_collection(dst_path)
         if dst_parent.canonical != "/":
             parent_kind = await self._store.get_collection_kind(dst_parent)
             if parent_kind is None:
@@ -360,6 +360,31 @@ class CalDavPolicy(WebDavPolicy):
             exclude_path=exclude,
         )
 
+    async def _check_copymove(
+        self,
+        src_path: CollectionPath | ResourcePath,
+        dst_path: CollectionPath | ResourcePath,
+        *,
+        is_collection: bool,
+        src_meta: ResourceMeta | CollectionMeta,
+        dst_meta: ResourceMeta | CollectionMeta | None,
+        is_move: bool,
+    ) -> None:
+        if is_collection:
+            assert isinstance(src_path, CollectionPath)
+            assert isinstance(dst_path, CollectionPath)
+            assert isinstance(src_meta, CollectionMeta)
+            await self._check_collection_copymove(
+                src_path, dst_path, src_meta, dst_meta
+            )
+        else:
+            assert isinstance(src_path, ResourcePath)
+            assert isinstance(dst_path, ResourcePath)
+            assert isinstance(src_meta, ResourceMeta)
+            await self._check_resource_copymove(
+                src_path, dst_path, src_meta, dst_meta, is_move=is_move
+            )
+
     async def check_copy(
         self,
         request: web.Request,
@@ -374,20 +399,14 @@ class CalDavPolicy(WebDavPolicy):
     ) -> None:
         """Enforce CalDAV collection-location, component-set, size, and UID rules on `COPY`."""
         del request, depth, overwrite
-        if is_collection:
-            assert isinstance(src_path, CollectionPath)
-            assert isinstance(dst_path, CollectionPath)
-            assert isinstance(src_meta, CollectionMeta)
-            await self._check_collection_copymove(
-                src_path, dst_path, src_meta, dst_meta
-            )
-        else:
-            assert isinstance(src_path, ResourcePath)
-            assert isinstance(dst_path, ResourcePath)
-            assert isinstance(src_meta, ResourceMeta)
-            await self._check_resource_copymove(
-                src_path, dst_path, src_meta, dst_meta, is_move=False
-            )
+        await self._check_copymove(
+            src_path,
+            dst_path,
+            is_collection=is_collection,
+            src_meta=src_meta,
+            dst_meta=dst_meta,
+            is_move=False,
+        )
 
     async def check_move(
         self,
@@ -402,20 +421,14 @@ class CalDavPolicy(WebDavPolicy):
     ) -> None:
         """Enforce CalDAV collection-location, component-set, size, and UID rules on `MOVE`."""
         del request, overwrite
-        if is_collection:
-            assert isinstance(src_path, CollectionPath)
-            assert isinstance(dst_path, CollectionPath)
-            assert isinstance(src_meta, CollectionMeta)
-            await self._check_collection_copymove(
-                src_path, dst_path, src_meta, dst_meta
-            )
-        else:
-            assert isinstance(src_path, ResourcePath)
-            assert isinstance(dst_path, ResourcePath)
-            assert isinstance(src_meta, ResourceMeta)
-            await self._check_resource_copymove(
-                src_path, dst_path, src_meta, dst_meta, is_move=True
-            )
+        await self._check_copymove(
+            src_path,
+            dst_path,
+            is_collection=is_collection,
+            src_meta=src_meta,
+            dst_meta=dst_meta,
+            is_move=True,
+        )
 
     async def check_lock_unmapped(
         self,

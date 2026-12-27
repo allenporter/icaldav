@@ -38,7 +38,6 @@ from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
 from icaldav.webdav.server.http import (
     DavHttpError,
     RequestTarget,
-    collection_parent,
     evaluate_collection_preconditions,
     evaluate_if_match,
     evaluate_if_unmodified_since,
@@ -67,6 +66,7 @@ from icaldav.webdav.store.types import (
     ResourceMeta,
     ResourcePath,
     normalize_content_type,
+    parent_collection,
 )
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
@@ -377,7 +377,7 @@ class ResourceHandler:
             len(target.segments) > 1 or self.ctx.allow_root_resources
         ):
             # Match non-collection POST on slashless URLs so hidden collections never leak via 403.
-            parent_href = collection_href(collection_parent(coll))
+            parent_href = collection_href(parent_collection(coll))
             try:
                 await check_privileges(request, self.ctx, [(coll_href, _BIND_PRIV)])
             except DavHttpError as err:

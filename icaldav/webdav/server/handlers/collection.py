@@ -30,7 +30,6 @@ from icaldav.webdav.server.handlers.options import (
 from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
 from icaldav.webdav.server.http import (
     DavHttpError,
-    collection_parent,
     evaluate_collection_preconditions,
     get_request_segments,
     get_request_target,
@@ -48,7 +47,12 @@ from icaldav.webdav.server.streams import (
     has_non_identity_content_encoding,
     has_request_body,
 )
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.store.types import (
+    CollectionPath,
+    PropertyTag,
+    ResourcePath,
+    parent_collection,
+)
 
 _DEPTH_INFINITY_ONLY: frozenset[Depth] = frozenset({Depth.INFINITY})
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
@@ -160,7 +164,7 @@ class CollectionHandler:
                 ),
             )
         coll = CollectionPath(path=f"/{'/'.join(segments)}")
-        parent = collection_parent(coll)
+        parent = parent_collection(coll)
         await self._check_mkcol_state(request, coll, parent)
         has_body = has_non_identity_content_encoding(request) or await has_request_body(
             request
@@ -196,7 +200,7 @@ class CollectionHandler:
                     HttpHeader.ALLOW: build_root_or_principal_allow_header(self.ctx)
                 },
             )
-        parent = collection_parent(coll)
+        parent = parent_collection(coll)
         parent_href = collection_href(parent)
         coll_href = collection_href(coll)
         await reject_unexpected_body(
