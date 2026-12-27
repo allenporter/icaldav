@@ -25,6 +25,7 @@ __all__ = [
     "escape_quoted_string",
     "hash_digest_hex",
     "parse_www_authenticate",
+    "skip_ows",
     "validate_realm",
 ]
 
@@ -82,7 +83,7 @@ def _is_qdtext_or_escaped(ch: str) -> bool:
     return ch == "\t" or 0x20 <= code <= 0x7E or 0x80 <= code <= 0xFF
 
 
-def _skip_ows(header: str, pos: int) -> int:
+def skip_ows(header: str, pos: int) -> int:
     """Advance past RFC 9110 optional whitespace (SP / HTAB)."""
     n = len(header)
     while pos < n and header[pos] in " \t":
@@ -153,7 +154,7 @@ def _try_read_token68(header: str, pos: int) -> tuple[str, int] | None:
     n = len(header)
     while end < n and header[end] == "=":
         end += 1
-    after = _skip_ows(header, end)
+    after = skip_ows(header, end)
     if after == n or header[after] == ",":
         return (header[pos:end], after)
     return None
@@ -163,7 +164,7 @@ def _skip_empty_list_items(header: str, pos: int) -> int:
     """Consume zero or more comma separators and any following OWS (RFC 9110 §5.6.1.2)."""
     n = len(header)
     while pos < n and header[pos] == ",":
-        pos = _skip_ows(header, pos + 1)
+        pos = skip_ows(header, pos + 1)
     return pos
 
 
@@ -172,7 +173,7 @@ def _starts_auth_param(header: str, pos: int) -> bool:
     match = _TCHAR_RE.match(header, pos)
     if match is None:
         return False
-    eq_pos = _skip_ows(header, match.end())
+    eq_pos = skip_ows(header, match.end())
     return eq_pos < len(header) and header[eq_pos] == "="
 
 
@@ -184,16 +185,16 @@ def _read_auth_params(header: str, pos: int) -> tuple[dict[str, str], int] | Non
         name_match = _TCHAR_RE.match(header, pos)
         if name_match is None:
             return None
-        eq_pos = _skip_ows(header, name_match.end())
+        eq_pos = skip_ows(header, name_match.end())
         if eq_pos >= n or header[eq_pos] != "=":
             return None
-        val_result = _read_param_value(header, _skip_ows(header, eq_pos + 1))
+        val_result = _read_param_value(header, skip_ows(header, eq_pos + 1))
         if val_result is None:
             return None
         val, pos = val_result
         # First-wins avoids parameter-overwrite smuggling on duplicate names.
         params.setdefault(name_match.group(0).lower(), val)
-        pos = _skip_ows(header, pos)
+        pos = skip_ows(header, pos)
         if pos >= n:
             return (params, pos)
         if header[pos] != ",":
@@ -211,7 +212,7 @@ def _parse_single_challenge(header: str, pos: int) -> tuple[AuthChallenge | None
         return (None, _skip_to_comma(header, pos) + 1)
     scheme = scheme_match.group(0)
     pos = scheme_match.end()
-    after_ows = _skip_ows(header, pos)
+    after_ows = skip_ows(header, pos)
     if after_ows == n or header[after_ows] == ",":
         return (AuthChallenge(scheme=scheme, params={}), after_ows + 1)
     if header[pos] != " ":

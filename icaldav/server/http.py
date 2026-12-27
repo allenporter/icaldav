@@ -9,10 +9,18 @@ from icaldav.engine.calendar_data import (
     validate_calendar_data_spec,
 )
 from icaldav.engine.time_range import InvalidFilterError
+from icaldav.protocol import CALDAV, CalDavError
 from icaldav.webdav.engine.models import WebDavMultiStatus
 from icaldav.webdav.server.http import DavHttpError, xml_response
 from icaldav.webdav.store.types import CollectionPath
 from icaldav.xml.propfind import build_propfind_response_xml
+
+
+def calendar_location_not_ok_error() -> DavHttpError:
+    """Return HTTP 403 `<CALDAV:calendar-collection-location-ok>` (RFC 4791 §5.3.1)."""
+    return DavHttpError.from_dav_error(
+        CALDAV, CalDavError.CALENDAR_COLLECTION_LOCATION_OK, status=403
+    )
 
 
 def multistatus_response(ms: WebDavMultiStatus, *, base_path: str = "") -> web.Response:
@@ -47,6 +55,7 @@ def is_valid_collection_segment(decoded: str) -> bool:
 
 
 __all__ = [
+    "calendar_location_not_ok_error",
     "collection_ancestors",
     "is_valid_collection_segment",
     "multistatus_response",

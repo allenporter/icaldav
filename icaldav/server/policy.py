@@ -15,6 +15,7 @@ from icaldav.engine.validation import (
 )
 from icaldav.protocol import CALDAV, CalDavError, CalDavProp
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
+from icaldav.server.http import calendar_location_not_ok_error
 from icaldav.store.types import CalDavCollectionMeta, CalendarStore, CollectionKind
 from icaldav.webdav.engine.property_specs import (
     PropertySpec,
@@ -45,12 +46,6 @@ def parse_calendar_content_type(request: web.Request) -> str | None:
     if len(headers) != 1:
         return None
     return parse_calendar_content_type_value(headers[0])
-
-
-def _calendar_location_not_ok_error() -> DavHttpError:
-    return DavHttpError.from_dav_error(
-        CALDAV, CalDavError.CALENDAR_COLLECTION_LOCATION_OK, status=403
-    )
 
 
 class CalDavPolicy(WebDavPolicy):
@@ -209,7 +204,7 @@ class CalDavPolicy(WebDavPolicy):
         self, src_kind: CollectionKind | None, message: str
     ) -> DavHttpError:
         if src_kind == CollectionKind.CALENDAR:
-            return _calendar_location_not_ok_error()
+            return calendar_location_not_ok_error()
         return DavHttpError(403, message)
 
     async def _check_collection_copymove_hierarchy(
@@ -261,7 +256,7 @@ class CalDavPolicy(WebDavPolicy):
             parent_kind = await self._store.get_collection_kind(dst_parent)
             if parent_kind is None:
                 if src_kind == CollectionKind.CALENDAR:
-                    raise _calendar_location_not_ok_error()
+                    raise calendar_location_not_ok_error()
                 return
             if await has_calendar_ancestor(self._store, dst_parent):
                 raise self._location_error(
