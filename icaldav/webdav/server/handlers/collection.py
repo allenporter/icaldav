@@ -48,7 +48,6 @@ from icaldav.webdav.server.streams import (
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
-_NO_STORE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-store"}
 _DEPTH_INFINITY_ONLY: frozenset[Depth] = frozenset({Depth.INFINITY})
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
@@ -134,13 +133,12 @@ class CollectionHandler:
                 return web.Response(
                     status=415,
                     text="Unsupported Media Type: MKCOL body not supported",
-                    headers=_NO_STORE,
                 )
             created_meta = await self.ctx.store.create_collection(coll)
             if self.ctx.external_sync_store is not None:
                 await self.ctx.external_sync_store.init_collection(coll)
         await notify_collection_created(self.ctx.observers, coll, created_meta)
-        return web.Response(status=201, headers=_NO_STORE)
+        return web.Response(status=201)
 
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle `PROPPATCH` (RFC 4918 §9.2) on a collection."""

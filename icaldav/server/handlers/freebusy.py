@@ -20,7 +20,6 @@ from icaldav.server.collections import (
     filter_collection_resources,
 )
 from icaldav.server.context import ServerContext
-from icaldav.server.http import expansion_limit_response
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.access import (
@@ -115,7 +114,7 @@ async def _evaluate_free_busy_response(
                 max_instances=ctx.max_free_busy_instances,
             )
     except ExpansionLimitError:
-        return expansion_limit_response()
+        raise
     except ValueError as err:
         return web.Response(status=400, text=str(err))
     return web.Response(

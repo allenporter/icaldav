@@ -19,7 +19,7 @@ from icaldav.webdav.engine.property_specs import (
 from icaldav.webdav.engine.propfind import SupportedReportsResolver
 from icaldav.webdav.protocol import Depth, HttpHeader
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.http import DavHttpError
+from icaldav.webdav.server.http import DavHttpError, DomainErrorMapper
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -194,3 +194,6 @@ class WebDavExtensions:
     supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
     supported_reports_resolver: SupportedReportsResolver | None = None
     principal_report_config: PrincipalReportConfig = DEFAULT_PRINCIPAL_REPORT_CONFIG
+    error_mappers: Mapping[type[Exception], DomainErrorMapper] = field(
+        default_factory=dict
+    )

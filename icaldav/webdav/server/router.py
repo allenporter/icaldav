@@ -8,10 +8,14 @@ from typing import Protocol, runtime_checkable
 
 from aiohttp import web
 
+from icaldav.webdav.engine.expand import ExpandLimitError
 from icaldav.webdav.engine.paths import normalize_base_path
+from icaldav.webdav.engine.principal_reports import UnsupportedReportError
+from icaldav.webdav.engine.principal_search import PrincipalCollectionPrivilegeError
 from icaldav.webdav.engine.property_specs import merge_property_specs
 from icaldav.webdav.protocol import (
     DAV,
+    DavError,
     DavPrivilege,
     HttpHeader,
     HttpMethod,
@@ -39,10 +43,13 @@ from icaldav.webdav.server.http import (
     DEFAULT_MAX_XML_REQUEST_SIZE,
     REQUEST_TARGET_KEY,
     DavHttpError,
+    DomainErrorMapper,
     RequestTarget,
     create_error_middleware,
     create_path_validation_middleware,
+    dav_error_response,
     get_request_segments,
+    xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.server.observers import MutationObserver
@@ -59,7 +66,13 @@ from icaldav.webdav.store.protocols import (
     SyncStore,
     WebDavStore,
 )
-from icaldav.webdav.store.types import CollectionPath, PropertyTag
+from icaldav.webdav.store.types import (
+    CollectionPath,
+    InvalidSyncTokenError,
+    PropertyTag,
+    SyncLimitError,
+)
+from icaldav.webdav.xml.error import build_need_privileges_xml
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
@@ -92,6 +105,31 @@ _KNOWN_TARGET_METHODS: frozenset[str] = frozenset(
         HttpMethod.UNLOCK,
     }
 )
+
+
+def _map_principal_priv_error(err: Exception, base_path: str) -> web.Response:
+    assert isinstance(err, PrincipalCollectionPrivilegeError)
+    return xml_response(
+        build_need_privileges_xml([(err.href, _READ_PRIV)], base_path=base_path),
+        status=403,
+    )
+
+
+_WEBDAV_ERROR_MAPPERS: dict[type[Exception], DomainErrorMapper] = {
+    ExpandLimitError: lambda _err, _bp: dav_error_response(
+        DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
+    ),
+    SyncLimitError: lambda _err, _bp: dav_error_response(
+        DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
+    ),
+    InvalidSyncTokenError: lambda _err, _bp: dav_error_response(
+        DAV, DavError.VALID_SYNC_TOKEN
+    ),
+    UnsupportedReportError: lambda _err, _bp: dav_error_response(
+        DAV, DavError.SUPPORTED_REPORT
+    ),
+    PrincipalCollectionPrivilegeError: _map_principal_priv_error,
+}
 
 
 @runtime_checkable
@@ -257,19 +295,13 @@ class WebDavRouter:
                 raise DavHttpError(
                     405,
                     "Method Not Allowed: Collection already exists",
-                    headers={
-                        HttpHeader.ALLOW: allow,
-                        HttpHeader.CACHE_CONTROL: "no-store",
-                    },
+                    headers={HttpHeader.ALLOW: allow},
                 )
             if await self.ctx.principal_store.get_principal_by_path(p_path) is not None:
                 raise DavHttpError(
                     405,
                     "Method Not Allowed: Principal already exists",
-                    headers={
-                        HttpHeader.ALLOW: allow,
-                        HttpHeader.CACHE_CONTROL: "no-store",
-                    },
+                    headers={HttpHeader.ALLOW: allow},
                 )
             if len(segments) >= 3:
                 parent_path = f"/{'/'.join(segments[:-1])}/"
@@ -278,14 +310,10 @@ class WebDavRouter:
                     is None
                 ):
                     raise DavHttpError(
-                        409,
-                        "Conflict: Parent collection does not exist",
-                        headers={HttpHeader.CACHE_CONTROL: "no-store"},
+                        409, "Conflict: Parent collection does not exist"
                     )
             raise DavHttpError(
-                403,
-                "Forbidden: Cannot create collections under /principals/",
-                headers={HttpHeader.CACHE_CONTROL: "no-store"},
+                403, "Forbidden: Cannot create collections under /principals/"
             )
         return await self.collection_handler.handle_mkcol(request)
 
@@ -453,7 +481,12 @@ class WebDavRouter:
         (and `principal_store` if distinct and closable) on shutdown, so callers
         must not read or reuse `:memory:` stores after the application shuts down.
         """
-        middlewares = [create_error_middleware(base_path=self.ctx.base_path)]
+        error_mappers = {**_WEBDAV_ERROR_MAPPERS, **self.ctx.extensions.error_mappers}
+        middlewares = [
+            create_error_middleware(
+                base_path=self.ctx.base_path, error_mappers=error_mappers
+            )
+        ]
         if self.auth is not None:
             middlewares.append(
                 create_auth_middleware(self.auth, base_path=self.ctx.base_path)

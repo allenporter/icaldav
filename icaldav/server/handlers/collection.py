@@ -49,7 +49,6 @@ from icaldav.xml.proppatch import (
     parse_supported_calendar_component_set,
 )
 
-_NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
 _ALLOW_WELL_KNOWN = ", ".join(
     (HttpMethod.OPTIONS, HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PROPFIND)
 )
@@ -202,52 +201,46 @@ class CollectionHandler:
 
     async def handle_mkcalendar(self, request: web.Request) -> web.Response:
         """Handle `MKCALENDAR` (RFC 4791 §5.3.1) creating a calendar collection."""
-        try:
-            coll = await self._resolve_target(request)
-            parent = parent_collection(coll)
-            await self._check_create_state(request, coll, parent)
-            body_bytes = await read_xml_request_body(request)
-            async with self.webdav_ctx.write_lock:
-                async with self.ctx.store.transaction(write=True):
-                    await self._check_create_state(request, coll, parent)
-                    try:
-                        set_props = parse_mkcalendar_request(body_bytes)
-                    except ValueError as err:
-                        raise DavHttpError(400, str(err)) from err
+        coll = await self._resolve_target(request)
+        parent = parent_collection(coll)
+        await self._check_create_state(request, coll, parent)
+        body_bytes = await read_xml_request_body(request)
+        async with self.webdav_ctx.write_lock:
+            async with self.ctx.store.transaction(write=True):
+                await self._check_create_state(request, coll, parent)
+                try:
+                    set_props = parse_mkcalendar_request(body_bytes)
+                except ValueError as err:
+                    raise DavHttpError(400, str(err)) from err
 
-                    if set_props:
-                        ok_props, failed_props, error_conditions = (
-                            validate_calendar_collection_props(
-                                set_props, [], is_mkcalendar=True
-                            )
+                if set_props:
+                    ok_props, failed_props, error_conditions = (
+                        validate_calendar_collection_props(
+                            set_props, [], is_mkcalendar=True
                         )
-                        if failed_props:
-                            return xml_response(
-                                build_proppatch_response_xml(
-                                    coll.canonical,
-                                    ok_props,
-                                    failed_props,
-                                    error_conditions,
-                                    base_path=self.ctx.base_path,
-                                ),
-                                headers=_NO_CACHE,
-                            )
-                        if _SUPPORTED_COMPONENT_SET_TAG in set_props:
-                            comps = parse_supported_calendar_component_set(
-                                set_props[_SUPPORTED_COMPONENT_SET_TAG]
-                            )
-                            set_props[_SUPPORTED_COMPONENT_SET_TAG] = (
-                                encode_supported_calendar_component_set(comps)
-                            )
-
-                    created_meta = await self.ctx.store.create_collection(
-                        coll, kind=CollectionKind.CALENDAR
                     )
-                    if set_props:
-                        await self.ctx.store.set_properties(coll, set_props, [])
-            await notify_collection_created(
-                self.webdav_ctx.observers, coll, created_meta
-            )
-            return web.Response(status=201, headers=_NO_CACHE)
-        except DavHttpError as err:
-            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-cache") from err
+                    if failed_props:
+                        return xml_response(
+                            build_proppatch_response_xml(
+                                coll.canonical,
+                                ok_props,
+                                failed_props,
+                                error_conditions,
+                                base_path=self.ctx.base_path,
+                            ),
+                        )
+                    if _SUPPORTED_COMPONENT_SET_TAG in set_props:
+                        comps = parse_supported_calendar_component_set(
+                            set_props[_SUPPORTED_COMPONENT_SET_TAG]
+                        )
+                        set_props[_SUPPORTED_COMPONENT_SET_TAG] = (
+                            encode_supported_calendar_component_set(comps)
+                        )
+
+                created_meta = await self.ctx.store.create_collection(
+                    coll, kind=CollectionKind.CALENDAR
+                )
+                if set_props:
+                    await self.ctx.store.set_properties(coll, set_props, [])
+        await notify_collection_created(self.webdav_ctx.observers, coll, created_meta)
+        return web.Response(status=201)

@@ -8,7 +8,7 @@ and safe single-decoded path extraction.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from urllib.parse import SplitResult, urlsplit
 
@@ -108,25 +108,36 @@ class DavHttpError(Exception):
             and base_path
             else self.body
         )
-        if body is not None:
-            return web.Response(
-                status=self.status,
-                body=body,
-                content_type=self.content_type,
-                charset=self.charset,
-                headers=headers,
-            )
         return web.Response(
             status=self.status,
-            text=self.text,
+            body=body,
+            text=None if body is not None else self.text,
             content_type=self.content_type,
             charset=self.charset,
             headers=headers,
         )
 
 
-def create_error_middleware(*, base_path: str = "") -> Middleware:
-    """Translate `DavHttpError` to HTTP responses and prevent caching on non-cacheable methods."""
+type DomainErrorMapper = Callable[[Exception, str], web.Response]
+
+
+def _find_error_mapper(
+    mappers: Mapping[type[Exception], DomainErrorMapper],
+    exc_type: type[Exception],
+) -> DomainErrorMapper | None:
+    for cls in exc_type.__mro__:
+        if issubclass(cls, Exception) and (mapper := mappers.get(cls)):
+            return mapper
+    return None
+
+
+def create_error_middleware(
+    *,
+    base_path: str = "",
+    error_mappers: Mapping[type[Exception], DomainErrorMapper] | None = None,
+) -> Middleware:
+    """Translate `DavHttpError` and mapped domain errors to HTTP responses and stamp `Cache-Control`."""
+    mappers = error_mappers or {}
 
     @web.middleware
     async def _error_middleware(
@@ -138,17 +149,15 @@ def create_error_middleware(*, base_path: str = "") -> Middleware:
         except DavHttpError as err:
             response = err.to_response(base_path=base_path)
         except web.HTTPException as err:
-            if (
-                cache_control is not None
-                and HttpHeader.CACHE_CONTROL not in err.headers
-            ):
-                err.headers[HttpHeader.CACHE_CONTROL] = cache_control
+            if cache_control is not None:
+                err.headers.setdefault(HttpHeader.CACHE_CONTROL, cache_control)
             raise
-        if (
-            cache_control is not None
-            and HttpHeader.CACHE_CONTROL not in response.headers
-        ):
-            response.headers[HttpHeader.CACHE_CONTROL] = cache_control
+        except Exception as err:
+            if (mapper := _find_error_mapper(mappers, type(err))) is None:
+                raise
+            response = mapper(err, base_path)
+        if cache_control is not None:
+            response.headers.setdefault(HttpHeader.CACHE_CONTROL, cache_control)
         return response
 
     return _error_middleware
@@ -447,10 +456,8 @@ def parse_overwrite_header(request: web.Request) -> bool:
     if len(headers) > 1:
         raise DavHttpError(400, "Bad Request: Duplicate Overwrite header")
     value = headers[0].strip().upper() if headers else Overwrite.TRUE
-    if value == Overwrite.TRUE:
-        return True
-    if value == Overwrite.FALSE:
-        return False
+    if value in (Overwrite.TRUE, Overwrite.FALSE):
+        return value == Overwrite.TRUE
     raise DavHttpError(400, "Bad Request: Invalid Overwrite header value")
 
 
@@ -484,25 +491,23 @@ def _parse_header_tags(request: web.Request, name: str) -> list[str] | None:
     values = request.headers.getall(name, [])
     if not values:
         return None
-    tags: list[str] = []
-    for value in values:
-        tags.extend(_split_single_etag_header(value))
-    return tags
+    return [tag for v in values for tag in _split_single_etag_header(v)]
 
 
-def _parse_weak_etag(tag: str) -> str | None:
-    cleaned = tag.strip()
-    body = cleaned[2:] if cleaned.startswith("W/") else cleaned
-    if len(body) >= 2 and body[0] == '"' and body[-1] == '"' and '"' not in body[1:-1]:
-        return body[1:-1]
-    return None
-
-
-def _parse_strong_etag(tag: str) -> str | None:
+def _parse_etag(tag: str, *, allow_weak: bool = True) -> str | None:
     cleaned = tag.strip()
     if cleaned.startswith("W/"):
-        return None
-    return _parse_weak_etag(cleaned)
+        if not allow_weak:
+            return None
+        cleaned = cleaned[2:]
+    if (
+        len(cleaned) >= 2
+        and cleaned[0] == '"'
+        and cleaned[-1] == '"'
+        and '"' not in cleaned[1:-1]
+    ):
+        return cleaned[1:-1]
+    return None
 
 
 def _check_if_match_etag(tags: Sequence[str], etag: str | None) -> None:
@@ -511,7 +516,9 @@ def _check_if_match_etag(tags: Sequence[str], etag: str | None) -> None:
     if etag is None or etag.strip().startswith("W/"):
         raise DavHttpError(412, "Precondition Failed: Weak or missing ETag")
     existing_clean = etag.strip().strip('"')
-    strong_tags = {s for t in tags if (s := _parse_strong_etag(t)) is not None}
+    strong_tags = {
+        s for t in tags if (s := _parse_etag(t, allow_weak=False)) is not None
+    }
     if existing_clean not in strong_tags:
         raise DavHttpError(412, "Precondition Failed: ETag mismatch")
 
@@ -521,8 +528,8 @@ def _etag_matches_weak(tags: Sequence[str], etag: str | None) -> bool:
         return True
     if "*" in tags or etag is None:
         return False
-    existing_tag = _parse_weak_etag(format_etag(etag))
-    return existing_tag in {s for t in tags if (s := _parse_weak_etag(t)) is not None}
+    existing_tag = _parse_etag(format_etag(etag))
+    return existing_tag in {s for t in tags if (s := _parse_etag(t)) is not None}
 
 
 def evaluate_if_match(
@@ -586,7 +593,7 @@ async def _subtree_matches_etags(
         for child in await store.list_children(current):
             if isinstance(child, CollectionMeta):
                 queue.append(child.path)
-            elif _parse_weak_etag(format_etag(child.etag)) in parsed_tags:
+            elif _parse_etag(format_etag(child.etag)) in parsed_tags:
                 return True
     return False
 
@@ -610,9 +617,7 @@ async def _check_collection_if_none_match(
         raise DavHttpError(412, "Precondition Failed: Collection ETag match")
     if not check_member_etags:
         return
-    parsed_tags = {
-        s for t in if_none_match_tags if (s := _parse_weak_etag(t)) is not None
-    }
+    parsed_tags = {s for t in if_none_match_tags if (s := _parse_etag(t)) is not None}
     if parsed_tags and await _subtree_matches_etags(store, coll, parsed_tags):
         raise DavHttpError(412, "Precondition Failed: Member ETag match")
 

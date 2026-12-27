@@ -23,7 +23,6 @@ from icaldav.server.collections import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
-    expansion_limit_response,
     multistatus_response,
     validate_calendar_data_spec_http,
 )
@@ -131,10 +130,8 @@ async def _load_resources(
             origin=origin,
             base_path=ctx.base_path,
         )
-    except ExpansionLimitError as err:
-        raise DavHttpError.from_dav_error(
-            DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-        ) from err
+    except ExpansionLimitError:
+        raise
     except ValueError as err:
         raise DavHttpError(400, str(err)) from err
     return found, missing, coll
@@ -188,22 +185,19 @@ async def handle_calendar_multiget(
         )
 
     # Apply partial retrieval outside the read transaction so expansion runs unlocked.
-    try:
-        responses = await project_calendar_resources(
-            ctx.store,
-            ctx.principal_store,
-            found,
-            props=query.props,
-            prop_mode=query.prop_mode,
-            calendar_data_spec=query.calendar_data_spec,
-            resolved_tz=default_tz,
-            user_id=user_id,
-            owner_href=owner_href,
-            resource_targets=resource_targets,
-            caller_known=caller_known,
-        )
-    except ExpansionLimitError:
-        return expansion_limit_response()
+    responses = await project_calendar_resources(
+        ctx.store,
+        ctx.principal_store,
+        found,
+        props=query.props,
+        prop_mode=query.prop_mode,
+        calendar_data_spec=query.calendar_data_spec,
+        resolved_tz=default_tz,
+        user_id=user_id,
+        owner_href=owner_href,
+        resource_targets=resource_targets,
+        caller_known=caller_known,
+    )
     responses.extend(
         WebDavResourceStatus(href=href, status_code=404) for href in missing
     )

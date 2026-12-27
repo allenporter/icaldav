@@ -6,14 +6,11 @@ from aiohttp import web
 
 from icaldav.engine.calendar_data import (
     CalendarDataSpec,
-    UnsupportedCalendarDataError,
     validate_calendar_data_spec,
 )
-from icaldav.engine.filter import ExpansionLimitError
-from icaldav.protocol import CALDAV, CalDavError
+from icaldav.engine.filter import InvalidFilterError
 from icaldav.webdav.engine.models import WebDavMultiStatus
-from icaldav.webdav.protocol import DAV, DavError
-from icaldav.webdav.server.http import DavHttpError, dav_error_response, xml_response
+from icaldav.webdav.server.http import DavHttpError, xml_response
 from icaldav.webdav.store.types import CollectionPath
 from icaldav.xml.propfind import build_propfind_response_xml
 
@@ -23,24 +20,11 @@ def multistatus_response(ms: WebDavMultiStatus, *, base_path: str = "") -> web.R
     return xml_response(build_propfind_response_xml(ms, base_path=base_path))
 
 
-def expansion_limit_response() -> web.Response:
-    """Return 507 Insufficient Storage with `<D:error><D:number-of-matches-within-limits/></D:error>`."""
-    return dav_error_response(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507)
-
-
 def validate_calendar_data_spec_http(spec: CalendarDataSpec | None) -> None:
-    """Validate optional `<CALDAV:calendar-data>` directives for HTTP handlers."""
+    """Validate optional `<CALDAV:calendar-data>` directives, mapping bad ranges to 400."""
     try:
         validate_calendar_data_spec(spec)
-    except UnsupportedCalendarDataError as err:
-        raise DavHttpError.from_dav_error(
-            CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
-        ) from err
-    except ExpansionLimitError as err:
-        raise DavHttpError.from_dav_error(
-            DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-        ) from err
-    except ValueError as err:
+    except InvalidFilterError as err:
         raise DavHttpError(status=400, text=str(err)) from err
 
 
@@ -64,7 +48,6 @@ def is_valid_collection_segment(decoded: str) -> bool:
 
 __all__ = [
     "collection_ancestors",
-    "expansion_limit_response",
     "is_valid_collection_segment",
     "multistatus_response",
     "validate_calendar_data_spec_http",
