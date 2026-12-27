@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from icaldav.webdav.client.auth.oauth.config import OAuthConfig
+from icaldav.webdav.client.auth.oauth.config import OAuthConfig, is_timestamp_expired
 
 
 class AuthScheme(StrEnum):
@@ -67,7 +66,4 @@ class AuthProfile:
     @property
     def is_token_expired(self) -> bool:
         """Check if the stored OAuth access token has expired (with 5-minute safety margin)."""
-        if self.token_expires_at is None:
-            return False
-
-        return time.time() >= self.token_expires_at - 300
+        return is_timestamp_expired(self.token_expires_at)

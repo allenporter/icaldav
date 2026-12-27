@@ -26,7 +26,7 @@ from icaldav.webdav.client.exceptions import (
     WebDavResponseTooLargeError,
     classify_dav_error,
 )
-from icaldav.webdav.client.redirects import send_with_safe_redirects
+from icaldav.webdav.client.redirects import send_with_safe_redirects, set_header
 from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType, format_etag
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import parse_dav_error
@@ -175,14 +175,6 @@ def _format_if_etag_value(etag: str) -> str:
     return "*" if cleaned == "*" else format_etag(cleaned)
 
 
-def _set_header(headers: dict[str, str], name: str, value: str) -> None:
-    """Set `name` on `headers`, removing any existing case-insensitive duplicate."""
-    target = name.lower()
-    for existing in [key for key in headers if key.lower() == target]:
-        del headers[existing]
-    headers[name] = value
-
-
 def add_if_match(headers: dict[str, str], etag: str | None) -> None:
     """Set `If-Match` for `*` or a single ETag (strong or weak preserved verbatim).
 
@@ -192,7 +184,7 @@ def add_if_match(headers: dict[str, str], etag: str | None) -> None:
     """
     if not etag:
         return
-    _set_header(headers, HttpHeader.IF_MATCH, _format_if_etag_value(etag))
+    set_header(headers, HttpHeader.IF_MATCH, _format_if_etag_value(etag))
 
 
 def add_if_none_match(headers: dict[str, str], etag: str | None) -> None:
@@ -204,7 +196,7 @@ def add_if_none_match(headers: dict[str, str], etag: str | None) -> None:
     """
     if not etag:
         return
-    _set_header(headers, HttpHeader.IF_NONE_MATCH, _format_if_etag_value(etag))
+    set_header(headers, HttpHeader.IF_NONE_MATCH, _format_if_etag_value(etag))
 
 
 def apply_precondition_headers(
@@ -218,7 +210,7 @@ def apply_precondition_headers(
     add_if_match(headers, etag)
     add_if_none_match(headers, if_none_match)
     if if_header is not None:
-        _set_header(headers, HttpHeader.IF, if_header)
+        set_header(headers, HttpHeader.IF, if_header)
 
 
 def _status_matches(status: int, expected: int | AbstractSet[int]) -> bool:
@@ -418,7 +410,7 @@ class WebDavTransport:
         if send_auth and self.auth is not None:
             auth_header = await self.auth.get_auth_header(session=session)
             if auth_header:
-                _set_header(req_headers, HttpHeader.AUTHORIZATION, auth_header)
+                set_header(req_headers, HttpHeader.AUTHORIZATION, auth_header)
         return await send_with_safe_redirects(
             session,
             method,
@@ -428,6 +420,25 @@ class WebDavTransport:
             allow_redirects=allow_redirects,
             build_kwargs=self._build_request_kwargs,
         )
+
+    def _status_retry_delay(
+        self,
+        resp: aiohttp.ClientResponse,
+        *,
+        attempt: int,
+        method_upper: str,
+        replayable: bool,
+    ) -> float | None:
+        policy = self.retry_policy
+        if (
+            policy is None
+            or not replayable
+            or attempt >= policy.max_retries
+            or resp.status not in policy.retry_statuses
+            or (resp.status != 429 and method_upper not in policy.retry_methods)
+        ):
+            return None
+        return _retry_delay(policy, attempt, resp.headers.get("Retry-After"))
 
     async def _acquire_response(
         self,
@@ -469,18 +480,13 @@ class WebDavTransport:
                     raise
                 await asyncio.sleep(_backoff_delay(policy, attempt))
                 continue
-            if (
-                policy is not None
-                and replayable
-                and attempt < max_retries
-                and resp.status in policy.retry_statuses
-                and (resp.status == 429 or method_upper in policy.retry_methods)
-            ):
-                delay = _retry_delay(policy, attempt, resp.headers.get("Retry-After"))
-                if delay is not None:
-                    await attempt_stack.aclose()
-                    await asyncio.sleep(delay)
-                    continue
+            delay = self._status_retry_delay(
+                resp, attempt=attempt, method_upper=method_upper, replayable=replayable
+            )
+            if delay is not None:
+                await attempt_stack.aclose()
+                await asyncio.sleep(delay)
+                continue
             return resp, attempt_stack.pop_all()
 
         raise AssertionError("Unreachable retry loop exit")

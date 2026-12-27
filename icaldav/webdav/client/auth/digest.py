@@ -26,7 +26,9 @@ from icaldav.webdav.auth import (
 )
 from icaldav.webdav.client.redirects import (
     BuildRequestKwargs,
+    drop_headers,
     send_with_safe_redirects,
+    set_header,
     url_origin,
 )
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
@@ -48,15 +50,6 @@ def _request_target(url: str | URL) -> str:
     """Return origin-form `raw_path_qs` matching what aiohttp transmits on the wire."""
     parsed = url if isinstance(url, URL) else URL(url)
     return parsed.raw_path_qs
-
-
-def _replace_auth_header(
-    headers: Mapping[str, str], auth_header: str
-) -> dict[str, str]:
-    """Return a copy of `headers` with any prior `Authorization` replaced."""
-    updated = {k: v for k, v in headers.items() if k.lower() != "authorization"}
-    updated[HttpHeader.AUTHORIZATION] = auth_header
-    return updated
 
 
 def _parse_supported_algorithm(params: dict[str, str]) -> DigestAlgorithm | None:
@@ -282,7 +275,7 @@ class DigestAuth:
         initial = await self.build_header(cur_method, cur_url)
         if initial is not None:
             auth_header, sent_nonce = initial
-            cur_headers = _replace_auth_header(cur_headers, auth_header)
+            set_header(cur_headers, HttpHeader.AUTHORIZATION, auth_header)
 
         retries = 0
         initial_retried_targets: set[tuple[str, str]] = set()
@@ -333,15 +326,14 @@ class DigestAuth:
                 retry_method.upper() == HttpMethod.GET
                 and cur_method.upper() != HttpMethod.GET
             ):
-                cur_headers = {
-                    k: v
-                    for k, v in cur_headers.items()
-                    if k.lower() not in ("content-length", "content-type")
-                }
+                cur_headers = drop_headers(
+                    cur_headers,
+                    frozenset({HttpHeader.CONTENT_LENGTH, HttpHeader.CONTENT_TYPE}),
+                )
                 cur_data = None
             cur_method, cur_url = retry_method, retry_url
             auth_header, sent_nonce = retry_auth
-            cur_headers = _replace_auth_header(cur_headers, auth_header)
+            set_header(cur_headers, HttpHeader.AUTHORIZATION, auth_header)
 
 
 def _should_retry_digest(

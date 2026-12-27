@@ -28,6 +28,7 @@ from icaldav.webdav.client.lock import (
     refresh_lock_resource,
     unlock_resource,
 )
+from icaldav.webdav.client.redirects import has_header, set_header
 from icaldav.webdav.client.sync import paginate_sync_collection
 from icaldav.webdav.client.transport import (
     READ_CHUNK_SIZE,
@@ -267,14 +268,9 @@ class WebDavClient(WebDavTransport):
             _format_range_header(byte_range) if byte_range is not None else None
         )
         if range_header is not None:
-            req_headers = {
-                k: v
-                for k, v in req_headers.items()
-                if k.lower() != HttpHeader.RANGE.lower()
-            }
-            req_headers[HttpHeader.RANGE] = range_header
+            set_header(req_headers, HttpHeader.RANGE, range_header)
             expected = _GET_RANGE_STATUSES
-        elif any(k.lower() == HttpHeader.RANGE.lower() for k in req_headers):
+        elif has_header(req_headers, HttpHeader.RANGE):
             expected = _GET_RANGE_STATUSES
         else:
             expected = _GET_OK_STATUSES
@@ -324,11 +320,11 @@ class WebDavClient(WebDavTransport):
                 )
         req_headers = dict(headers) if headers else {}
         if content_type is not None:
-            req_headers[HttpHeader.CONTENT_TYPE] = content_type
-        elif not any(k.lower() == HttpHeader.CONTENT_TYPE.lower() for k in req_headers):
+            set_header(req_headers, HttpHeader.CONTENT_TYPE, content_type)
+        elif not has_header(req_headers, HttpHeader.CONTENT_TYPE):
             req_headers[HttpHeader.CONTENT_TYPE] = MediaType.OCTET_STREAM
         if content_length is not None:
-            req_headers[HttpHeader.CONTENT_LENGTH] = str(content_length)
+            set_header(req_headers, HttpHeader.CONTENT_LENGTH, str(content_length))
         apply_precondition_headers(
             req_headers, etag=etag, if_none_match=if_none_match, if_header=if_header
         )
@@ -359,16 +355,21 @@ class WebDavClient(WebDavTransport):
         method: HttpMethod,
         url: str,
         destination: str,
-        overwrite: Overwrite,
+        overwrite: Overwrite | bool,
         *,
         depth: Depth | None = None,
         etag: str | None = None,
         if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> int:
+        overwrite_val = (
+            overwrite
+            if isinstance(overwrite, Overwrite)
+            else (Overwrite.TRUE if overwrite else Overwrite.FALSE)
+        )
         headers: dict[str, str] = {
             HttpHeader.DESTINATION: destination,
-            HttpHeader.OVERWRITE: overwrite,
+            HttpHeader.OVERWRITE: overwrite_val,
         }
         if depth is not None:
             headers[HttpHeader.DEPTH] = depth
@@ -391,7 +392,7 @@ class WebDavClient(WebDavTransport):
         self,
         url: str,
         destination: str,
-        overwrite: bool = True,
+        overwrite: bool | Overwrite = True,
         etag: str | None = None,
         *,
         if_none_match: str | None = None,
@@ -408,7 +409,7 @@ class WebDavClient(WebDavTransport):
             HttpMethod.COPY,
             url,
             destination,
-            Overwrite.TRUE if overwrite else Overwrite.FALSE,
+            overwrite,
             etag=etag,
             if_none_match=if_none_match,
             if_header=if_header,
@@ -418,7 +419,7 @@ class WebDavClient(WebDavTransport):
         self,
         url: str,
         destination: str,
-        overwrite: bool = True,
+        overwrite: bool | Overwrite = True,
         etag: str | None = None,
         *,
         if_none_match: str | None = None,
@@ -435,7 +436,7 @@ class WebDavClient(WebDavTransport):
             HttpMethod.MOVE,
             url,
             destination,
-            Overwrite.TRUE if overwrite else Overwrite.FALSE,
+            overwrite,
             etag=etag,
             if_none_match=if_none_match,
             if_header=if_header,
@@ -447,7 +448,7 @@ class WebDavClient(WebDavTransport):
         destination: str,
         *,
         depth: Depth = Depth.INFINITY,
-        overwrite: Overwrite = Overwrite.TRUE,
+        overwrite: bool | Overwrite = Overwrite.TRUE,
         if_header: str | None = None,
     ) -> int:
         """Copy a collection to `destination` via COPY (RFC 4918 §9.8.3).
@@ -475,7 +476,7 @@ class WebDavClient(WebDavTransport):
         url: str,
         destination: str,
         *,
-        overwrite: Overwrite = Overwrite.TRUE,
+        overwrite: bool | Overwrite = Overwrite.TRUE,
         if_header: str | None = None,
     ) -> int:
         """Move a collection to `destination` via MOVE with `Depth: infinity` (RFC 4918 §9.9.2).
@@ -497,8 +498,8 @@ class WebDavClient(WebDavTransport):
         self,
         url: str,
         *,
-        scope: str = LockScope.EXCLUSIVE,
-        depth: str = Depth.INFINITY,
+        scope: LockScope = LockScope.EXCLUSIVE,
+        depth: Depth = Depth.INFINITY,
         timeout: str | None = None,
         owner: str | None = None,
         if_header: str | None = None,

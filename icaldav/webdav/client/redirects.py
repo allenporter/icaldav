@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, Callable
+from collections.abc import AsyncIterable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -31,6 +32,26 @@ _CROSS_ORIGIN_STRIP_HEADERS: frozenset[str] = frozenset(
     }
 )
 _BODY_HEADERS: frozenset[str] = frozenset({"content-length", "content-type"})
+
+
+def has_header(headers: Mapping[str, str], name: str) -> bool:
+    """Return True if `headers` contains `name` (case-insensitive)."""
+    target = name.lower()
+    return any(key.lower() == target for key in headers)
+
+
+def set_header(headers: dict[str, str], name: str, value: str) -> None:
+    """Set `name` on `headers`, removing any existing case-insensitive duplicate."""
+    target = name.lower()
+    for existing in [key for key in headers if key.lower() == target]:
+        del headers[existing]
+    headers[name] = value
+
+
+def drop_headers(headers: Mapping[str, str], names: AbstractSet[str]) -> dict[str, str]:
+    """Return a copy of `headers` excluding any keys in `names` (case-insensitive)."""
+    lowered = {name.lower() for name in names}
+    return {k: v for k, v in headers.items() if k.lower() not in lowered}
 
 
 def url_origin(raw_url: str | URL) -> tuple[str, str, int] | None:
@@ -74,11 +95,7 @@ def _prepare_redirect_hop(
     cross_origin: bool,
 ) -> tuple[str, dict[str, str], bytes | str | AsyncIterable[bytes] | None]:
     next_headers = (
-        {
-            k: v
-            for k, v in headers.items()
-            if k.lower() not in _CROSS_ORIGIN_STRIP_HEADERS
-        }
+        drop_headers(headers, _CROSS_ORIGIN_STRIP_HEADERS)
         if cross_origin
         else {
             # Drop URI/method-bound Digest headers on same-origin hops so the target re-challenges cleanly.
@@ -91,10 +108,7 @@ def _prepare_redirect_hop(
         }
     )
     if status == 303 or (status in (301, 302) and method.upper() == "POST"):
-        next_headers = {
-            k: v for k, v in next_headers.items() if k.lower() not in _BODY_HEADERS
-        }
-        return HttpMethod.GET, next_headers, None
+        return HttpMethod.GET, drop_headers(next_headers, _BODY_HEADERS), None
     if cross_origin and data is not None:
         raise WebDavError(
             f"Refusing to replay request body across cross-origin {status} redirect"
