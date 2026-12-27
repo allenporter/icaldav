@@ -77,7 +77,7 @@ class PropfindHandler:
         request: web.Request,
         href: str,
         *,
-        default_depth: Depth,
+        default_depth: Depth | None,
     ) -> web.Response:
         propfind_req = request.get(REQUEST_PROPFIND_KEY)
         if propfind_req is None:
@@ -86,12 +86,19 @@ class PropfindHandler:
                 propfind_req = parse_propfind_request(body_bytes)
             except ValueError as err:
                 return web.Response(status=400, text=str(err))
-        depth_str = parse_depth_header(request, default=default_depth)
-        if depth_str == Depth.INFINITY and not self.ctx.policy.allow_propfind_infinity:
-            raise DavHttpError.from_dav_error(
-                DAV, DavError.PROPFIND_FINITE_DEPTH, status=403
-            )
-        depth = 0 if depth_str == Depth.ZERO else 1
+        if default_depth is None:
+            # RFC 4918 §10.2: ignore Depth on resources without internal members.
+            depth = 0
+        else:
+            depth_str = parse_depth_header(request, default=default_depth)
+            if (
+                depth_str == Depth.INFINITY
+                and not self.ctx.policy.allow_propfind_infinity
+            ):
+                raise DavHttpError.from_dav_error(
+                    DAV, DavError.PROPFIND_FINITE_DEPTH, status=403
+                )
+            depth = 0 if depth_str == Depth.ZERO else 1
         required_privs = required_privileges_for_propfind(
             propfind_req, self.ctx.property_specs
         )
@@ -168,7 +175,7 @@ class PropfindHandler:
         )
 
     async def handle_resource(self, request: web.Request) -> web.Response:
-        """Handle `PROPFIND` for a single resource (default `Depth: 0`)."""
+        """Handle `PROPFIND` for a single resource (ignores `Depth` per RFC 4918 §10.2)."""
         return await self._execute_propfind(
-            request, canonical_target_href(request), default_depth=Depth.ZERO
+            request, canonical_target_href(request), default_depth=None
         )

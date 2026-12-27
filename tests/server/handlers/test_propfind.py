@@ -105,10 +105,10 @@ async def test_propfind_404_propstat_grouping() -> None:
         assert "unsupported_custom_property" in xml_text
 
 
-@pytest.mark.parametrize("target", ["/", "/work/", "/work/event.ics"])
+@pytest.mark.parametrize("target", ["/", "/work/"])
 @pytest.mark.parametrize("bad_depth", ["garbage", "2"])
 async def test_propfind_invalid_depth_returns_400(target: str, bad_depth: str) -> None:
-    """PROPFIND rejects invalid Depth headers with 400 Bad Request instead of swallowing them."""
+    """PROPFIND rejects invalid Depth headers on collections with 400 Bad Request."""
     store = MemoryStore()
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
@@ -857,3 +857,55 @@ async def test_propfind_nested_ordinary_home_lists_direct_authorized_children() 
             "/calendars/alice/folders/": "folders",
             "/calendars/alice/work/": "work",
         }
+
+
+@pytest.mark.parametrize(
+    "depth_headers",
+    [
+        [("Depth", "0")],
+        [("Depth", "1")],
+        [("Depth", "infinity")],
+        [("Depth", "garbage")],
+        [("Depth", "2")],
+        [("Depth", "0"), ("Depth", "1")],
+    ],
+    ids=["0", "1", "infinity", "garbage", "2", "duplicate"],
+)
+async def test_propfind_leaf_ignores_depth_header(
+    depth_headers: list[tuple[str, str]],
+) -> None:
+    """RFC 4918 §10.2: PROPFIND on a leaf resource ignores Depth while collections enforce it."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        "UID:leaf-depth\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath(path="/work/event.ics"), etag='"e1"', ics_data=ics
+        )
+    )
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        leaf_resp = await client.request(
+            "PROPFIND", "/work/event.ics", headers=depth_headers
+        )
+        assert leaf_resp.status == 207
+        hrefs = [
+            r.findtext(qname(DAV, "href"))
+            for r in ET.fromstring(await leaf_resp.read()).findall(
+                qname(DAV, "response")
+            )
+        ]
+        assert hrefs == ["/work/event.ics"]
+
+        missing_resp = await client.request(
+            "PROPFIND", "/work/missing.ics", headers=depth_headers
+        )
+        assert missing_resp.status == 404
+
+        coll_resp = await client.request(
+            "PROPFIND", "/work/", headers={"Depth": "garbage"}
+        )
+        assert coll_resp.status == 400

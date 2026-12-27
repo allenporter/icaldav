@@ -449,6 +449,14 @@ async def test_propfind_depth_infinity_and_proppatch_without_store(
     assert inf_resp.status == 403
     assert b"propfind-finite-depth" in await inf_resp.read()
 
+    leaf_inf_resp = await client.request(
+        "PROPFIND", "/x.txt", data=build_propfind_xml(), headers={"Depth": "infinity"}
+    )
+    assert leaf_inf_resp.status == 207
+    assert [e.href for e in parse_multistatus_xml(await leaf_inf_resp.read())] == [
+        "/x.txt"
+    ]
+
     tag = PropertyTag("https://example.com/ns", "custom")
     pp_resp = await client.request(
         "PROPPATCH",
@@ -1935,3 +1943,41 @@ async def test_uninitialized_shared_base_sidecars_handle_get_put_and_reserved_co
         assert (await client.request("MKCOL", "/src/")).status == 201
     finally:
         await store.close()
+
+
+@pytest.mark.parametrize(
+    "depth_headers",
+    [
+        [("Depth", "0")],
+        [("Depth", "1")],
+        [("Depth", "infinity")],
+        [("Depth", "bogus")],
+        [("Depth", "0"), ("Depth", "1")],
+    ],
+    ids=["0", "1", "infinity", "bogus", "duplicate"],
+)
+async def test_leaf_delete_copy_move_ignore_depth_header(
+    aiohttp_client, depth_headers: list[tuple[str, str]]
+) -> None:
+    """RFC 4918 §10.2: COPY, MOVE, and DELETE on leaf resources ignore Depth."""
+    router = WebDavRouter(MemoryWebDavStore())
+    client: TestClient = await aiohttp_client(router.create_app())
+    assert (await client.request("MKCOL", "/src/")).status == 201
+    assert (await client.put("/src/a.txt", data=b"hello")).status == 201
+
+    copy_resp = await client.request(
+        "COPY",
+        "/src/a.txt",
+        headers=[("Destination", "/src/b.txt"), *depth_headers],
+    )
+    assert copy_resp.status == 201
+
+    move_resp = await client.request(
+        "MOVE",
+        "/src/b.txt",
+        headers=[("Destination", "/src/c.txt"), *depth_headers],
+    )
+    assert move_resp.status == 201
+
+    del_resp = await client.delete("/src/c.txt", headers=depth_headers)
+    assert del_resp.status == 204

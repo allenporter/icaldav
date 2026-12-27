@@ -208,6 +208,103 @@ async def test_i_query_001_multiget_exact_prop_projection_no_unsolicited_getetag
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-001")
+async def test_i_query_001_multiget_deduplicates_collection_hrefs(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-QUERY-001 / RFC 4918 §14.24: collection multiget deduplicates repeated canonical hrefs."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/other/")).status == 201
+    ics_a = _make_ics("u-dedup-a", "Alpha")
+    ics_b = _make_ics("u-dedup-b", "Beta")
+    ics_secret = _make_ics("u-dedup-secret", "SecretOther")
+    put_a = await bridge.request("PUT", "/work/a.ics", headers=ICS_HEADERS, body=ics_a)
+    put_b = await bridge.request("PUT", "/work/b.ics", headers=ICS_HEADERS, body=ics_b)
+    put_s = await bridge.request(
+        "PUT", "/other/x.ics", headers=ICS_HEADERS, body=ics_secret
+    )
+    assert put_a.status == 201 and put_b.status == 201 and put_s.status == 201
+    etag_a = put_a.header("ETag")
+    etag_b = put_b.header("ETag")
+    assert etag_a is not None and etag_b is not None
+
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Content-Type": "application/xml"},
+        body=_build_multiget_body(
+            [
+                "/work/a.ics",
+                "/work/b.ics",
+                "/work/a.ics",
+                "/work/%61.ics",
+                "/work/missing.ics",
+                "/work/missing.ics",
+                "/other/x.ics",
+                "/other/x.ics",
+            ],
+            props=["<D:getetag/>", "<C:calendar-data/>"],
+        ),
+    )
+    assert rep.status == 207
+    assert b"SecretOther" not in rep.body
+    ms = parse_multistatus_verbatim(rep.body)
+    assert [e.href for e in ms.entries] == [
+        "/work/a.ics",
+        "/work/b.ics",
+        "/work/missing.ics",
+        "/other/x.ics",
+    ]
+    assert (
+        evaluate_raw(
+            "query_multiget_depth_and_prop_projection",
+            policy=spec_policy,
+            operation={
+                "requested_hrefs": ["/work/a.ics", "/work/b.ics"],
+                "requested_props": [DAV_GETETAG, CALDAV_DATA],
+                "expected_values": {
+                    "/work/a.ics": {
+                        DAV_GETETAG: etag_a,
+                        CALDAV_DATA: ics_a.decode("utf-8").replace("\r\n", "\n"),
+                    },
+                    "/work/b.ics": {
+                        DAV_GETETAG: etag_b,
+                        CALDAV_DATA: ics_b.decode("utf-8").replace("\r\n", "\n"),
+                    },
+                },
+            },
+            response={
+                "status": rep.status,
+                "entries": [_multiget_ok_entry_dict(e) for e in ms.entries[:2]],
+            },
+        )
+        == []
+    )
+    for err_entry in ms.entries[2:]:
+        assert not err_entry.propstats
+        assert len(err_entry.statuses) == 1
+        assert parse_http_status_code(err_entry.statuses[0]) == 404
+
+    allprop_rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Content-Type": "application/xml"},
+        body=(
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:allprop/><D:href>/work/a.ics</D:href><D:href>/work/a.ics</D:href>"
+            b"<D:href>/work/missing.ics</D:href><D:href>/work/missing.ics</D:href>"
+            b"</C:calendar-multiget>"
+        ),
+    )
+    assert allprop_rep.status == 207
+    assert [e.href for e in parse_multistatus_verbatim(allprop_rep.body).entries] == [
+        "/work/a.ics",
+        "/work/missing.ics",
+    ]
+
+
 @pytest.mark.spec_invariant("I-QUERY-002")
 async def test_i_query_002_multiget_scoping_never_leaks_other_collections(
     bridge: CalDavWireBridge,
@@ -2738,22 +2835,36 @@ async def test_i_query_010_supported_report_set_by_target(
 @pytest.mark.spec_invariant("I-QUERY-014")
 @pytest.mark.parametrize(
     "depth_headers",
-    [{}, {"Depth": "0"}, {"Depth": "1"}, {"Depth": "infinity"}],
-    ids=["omitted", "depth-0", "depth-1", "depth-infinity"],
+    [
+        [],
+        [("Depth", "0")],
+        [("Depth", "1")],
+        [("Depth", "infinity")],
+        [("Depth", "bogus")],
+        [("Depth", "0"), ("Depth", "1")],
+    ],
+    ids=[
+        "omitted",
+        "depth-0",
+        "depth-1",
+        "depth-infinity",
+        "bogus-ignored",
+        "duplicate-ignored",
+    ],
 )
 async def test_i_query_014_leaf_calendar_query_depth_and_filter(
     bridge: CalDavWireBridge,
-    depth_headers: dict[str, str],
+    depth_headers: list[tuple[str, str]],
     spec_policy: PolicyConfig,
 ) -> None:
-    """I-QUERY-014: calendar-query on a leaf resource evaluates matching and non-matching filters at all Depths."""
+    """I-QUERY-014: calendar-query on a leaf resource ignores Depth and evaluates filters."""
     assert (await bridge.request("MKCALENDAR", "/lcq/")).status == 201
     assert (
         await bridge.request(
             "PUT", "/lcq/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-lcq", "Leaf")
         )
     ).status == 201
-    headers = {"Content-Type": "application/xml", **depth_headers}
+    headers = [("Content-Type", "application/xml"), *depth_headers]
     for comp, expected in (("VEVENT", ["/lcq/ev.ics"]), ("VTODO", [])):
         body = (
             '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
@@ -2771,17 +2882,6 @@ async def test_i_query_014_leaf_calendar_query_depth_and_filter(
             )
             == []
         )
-    bad_depth = await bridge.request(
-        "REPORT",
-        "/lcq/ev.ics",
-        headers={"Content-Type": "application/xml", "Depth": "bogus"},
-        body=(
-            b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-            b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
-            b"</C:calendar-query>"
-        ),
-    )
-    assert bad_depth.status == 400
 
 
 @pytest.mark.spec_invariant("I-QUERY-001", "I-QUERY-014")

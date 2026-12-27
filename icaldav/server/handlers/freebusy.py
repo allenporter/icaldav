@@ -170,16 +170,18 @@ async def handle_free_busy_query(
     body_bytes: bytes,
 ) -> web.Response:
     """Evaluate a CALDAV:free-busy-query REPORT (RFC 4791 §7.10)."""
-    depth = parse_depth_header(request)
     try:
         query = parse_free_busy_query(body_bytes)
     except ValueError as err:
         return web.Response(status=400, text=str(err))
 
     if resource_id:
+        # RFC 4918 §10.2: ignore Depth on non-collection leaf targets.
         return await _handle_leaf_free_busy(
             ctx, webdav_ctx, request, collection_id, resource_id
         )
+
+    depth = parse_depth_header(request)
 
     if not collection_id:
         return await _handle_root_or_principal_free_busy(

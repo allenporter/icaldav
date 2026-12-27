@@ -44,9 +44,9 @@ sections:
     requirements:
       - id: "REQ-4918-13-1"
         summary: "Must emit valid 207 Multi-Status responses with unique <DAV:href> entries per <DAV:response> and grouped <DAV:propstat> elements."
-        status: "partially_implemented"
+        status: "implemented"
         maturity: "prototype"
-        details: "Multi-Status formatting emits canonical <DAV:response>, percent-encoded <DAV:href>, and grouped <DAV:propstat> blocks (200/403/404); calendar-multiget (fetch_multiget_resources) does not yet deduplicate duplicate request <DAV:href> values per §14.24, and litmus/caldavtester parity remains pending."
+        details: "Multi-Status formatting emits canonical <DAV:response>, percent-encoded <DAV:href>, and grouped <DAV:propstat> blocks (200/403/404); collection calendar-multiget (fetch_multiget_resources) deduplicates canonicalized request <DAV:href> values preserving first-seen order (including same-origin absolute, percent-encoded, missing, and out-of-scope duplicates) while leaf calendar-multiget keeps duplicate-href rejection per RFC 4791 §7.9 / I-QUERY-014; litmus/caldavtester parity remains pending."
 
   - id: "14.3"
     covers: ["14.5", "14.17", "16"]
@@ -84,9 +84,9 @@ sections:
     requirements:
       - id: "REQ-4918-8.5-1"
         summary: "Must update cache validators on namespace operations (§8.8) and ignore Depth on non-collection resources (§10.2)."
-        status: "partially_implemented"
+        status: "implemented"
         maturity: "prototype"
-        details: "ETag and Last-Modified validator recalculation on mutations are implemented (§8.8); Depth is currently validated rather than ignored on leaf resources (§10.2)."
+        details: "ETag and Last-Modified validator recalculation on mutations are implemented (§8.8). Non-collection leaf resources ignore Depth across PROPFIND, DELETE, COPY, MOVE, calendar-query, calendar-multiget, expand-property, free-busy-query, and LOCK refresh (§10.2, §9.10.2); LOCK creation keeps §9.10.3 Depth 0/infinity validation, and RFC 3744 §9.2-§9.5 / RFC 6578 §3.2 keep their explicit Depth: 0 overrides. Remains prototype pending litmus/caldavtester parity."
 
   - id: "10.1"
     covers: ["18"]
@@ -96,7 +96,7 @@ sections:
         summary: "Must accurately advertise WebDAV compliance classes in the DAV response header (§10.1, §18)."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "OPTIONS advertises DAV: 1, 2, access-control, calendar-access; remains prototype until all Class 1/2 MUST requirements (including remaining §8.1/§8.4/§10.2/§9.10 gaps) reach production_grade."
+        details: "OPTIONS advertises DAV: 1, 2, access-control, calendar-access; remains prototype until all Class 1/2 MUST requirements (including remaining §8.1/§8.4/§9.10 gaps) reach production_grade."
 
   - id: "8.3"
     title: "URL Handling & Percent-Encoding"

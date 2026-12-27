@@ -231,7 +231,12 @@ class ReportHandler:
         body_bytes: bytes,
     ) -> web.Response:
         """Evaluate an RFC 3253 §3.8 DAV:expand-property REPORT on any resource."""
-        depth_str = parse_depth_header(request, default=Depth.ZERO)
+        # RFC 4918 §10.2: ignore Depth on non-collection leaf targets.
+        depth_str = (
+            Depth.ZERO
+            if resource_id
+            else parse_depth_header(request, default=Depth.ZERO)
+        )
         try:
             specs = parse_expand_property(body_bytes)
         except ValueError as err:
@@ -452,14 +457,13 @@ class ReportHandler:
         is_leaf: bool = False,
     ) -> web.Response:
         """Evaluate a calendar-query REPORT against a collection or single calendar object resource."""
-        depth = parse_depth_header(request)
+        # RFC 4918 §10.2: ignore Depth on leaf targets and evaluate the target resource itself.
+        effective_depth = Depth.ONE if is_leaf else parse_depth_header(request)
         try:
             query = parse_calendar_query(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
 
-        # Pass depth="1" for leaf targets so Depth:0/omitted evaluates the target resource.
-        effective_depth = Depth.ONE if is_leaf else depth
         coll = CollectionPath(path=f"/{collection_id}" if collection_id else "/")
         target_href = canonical_target_href(request)
         (
