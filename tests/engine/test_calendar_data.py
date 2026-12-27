@@ -1239,3 +1239,27 @@ def test_limit_recurrence_set_preserves_raw_params_with_vtimezone_and_x_wr_timez
     assert "DTSTART:20260715T100000" in out
     assert "DTSTART;TZID=" not in out
     assert "BEGIN:VTIMEZONE" in out
+
+
+def test_limit_recurrence_set_rejects_backward_shifted_thisandfuture_dos() -> None:
+    """Backward-shifted THISANDFUTURE override on FREQ=SECONDLY triggers pre-window DoS guard."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:dos-taf\r\nDTSTAMP:20250101T000000Z\r\n"
+        "DTSTART:20250101T000000Z\r\nDURATION:PT1S\r\n"
+        "RRULE:FREQ=SECONDLY\r\nSUMMARY:Master\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:dos-taf\r\nDTSTAMP:20250101T000000Z\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20250101T000020Z\r\n"
+        "DTSTART:20241230T000020Z\r\nDURATION:PT1S\r\n"
+        "SUMMARY:Shifted Back\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    with pytest.raises(ExpansionLimitError):
+        apply_calendar_data_spec(
+            ics,
+            CalendarDataSpec(
+                limit_recurrence_set=TimeRange(
+                    start="20250101T000000Z", end="20250101T000010Z"
+                )
+            ),
+        )

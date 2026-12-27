@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 
@@ -10,6 +10,7 @@ from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
+from ical.parse_context import retain_raw_properties
 from ical.parsing.component import ParsedComponent
 from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
 from ical.timeline import generic_timeline
@@ -18,7 +19,6 @@ from ical.types.recur import RecurrenceId
 
 from icaldav.engine.duration import (
     check_pre_window_recurrence,
-    is_this_and_future,
     pad_time_window,
     prepare_dated_timeline_items,
 )
@@ -207,17 +207,17 @@ def _normalize_expanded_component(
 
 
 # Preserves RFC 5545 §3.2 X-* parameters dropped by ical on typed fields (e.g. DTSTART, ATTENDEE).
-def _merge_x_params(encoded: ParsedComponent, source: ParsedComponent) -> None:
-    """Preserve `X-*` property parameters dropped by `ical` model validation."""
-    source_by_name: dict[str, list[ParsedProperty]] = {}
-    for prop in source.properties:
-        source_by_name.setdefault(prop.name.upper(), []).append(prop)
+def _merge_x_params(
+    encoded: ParsedComponent,
+    raw_props: Mapping[str, tuple[ParsedProperty, ...]],
+) -> None:
+    """Preserve `X-*` property parameters retained via `ical.parse_context.retain_raw_properties`."""
     seen: dict[str, int] = {}
     for prop in encoded.properties:
-        pname = prop.name.upper()
+        pname = prop.name.lower()
         idx = seen.get(pname, 0)
         seen[pname] = idx + 1
-        candidates = source_by_name.get(pname)
+        candidates = raw_props.get(pname)
         if not candidates or idx >= len(candidates):
             continue
         x_params = [
@@ -231,62 +231,6 @@ def _merge_x_params(encoded: ParsedComponent, source: ParsedComponent) -> None:
             prop.params = [*(prop.params or ()), *missing]
 
 
-type _RidKey = tuple[bool, bool, datetime]
-
-
-def _rid_source_key(rid: RecurrenceId, default_tz: tzinfo) -> _RidKey:
-    """Key a RECURRENCE-ID by `(is_datetime, is_floating, utc_dt)` so mismatched kinds cannot collide."""
-    val = RecurrenceId.to_value(rid)
-    is_dt = isinstance(val, datetime)
-    is_floating = is_dt and val.tzinfo is None
-    return is_dt, is_floating, to_utc_clamped(val, default_tz)
-
-
-def _pick_source_raw(
-    inst: RecurringItem,
-    master_raw: ParsedComponent | None,
-    override_by_rid: dict[_RidKey, ParsedComponent],
-    future_overrides: list[tuple[datetime, ParsedComponent]],
-    default_tz: tzinfo,
-) -> ParsedComponent | None:
-    if inst.recurrence_id is not None:
-        try:
-            rid_key = _rid_source_key(inst.recurrence_id, default_tz)
-            if rid_key in override_by_rid:
-                return override_by_rid[rid_key]
-            for anchor_utc, raw_ov in reversed(future_overrides):
-                if rid_key[2] >= anchor_utc:
-                    return raw_ov
-        except ValueError:
-            pass
-    return master_raw
-
-
-def _index_group_sources(
-    group: Sequence[tuple[ParsedComponent, RecurringItem]], default_tz: tzinfo
-) -> tuple[
-    ParsedComponent | None,
-    dict[_RidKey, ParsedComponent],
-    list[tuple[datetime, ParsedComponent]],
-]:
-    master_raw: ParsedComponent | None = None
-    override_by_rid: dict[_RidKey, ParsedComponent] = {}
-    future_overrides: list[tuple[datetime, ParsedComponent]] = []
-    for raw_comp, item in group:
-        if item.recurrence_id is None:
-            master_raw = raw_comp
-            continue
-        try:
-            rid_key = _rid_source_key(item.recurrence_id, default_tz)
-        except ValueError:
-            continue
-        override_by_rid[rid_key] = raw_comp
-        if is_this_and_future(item):
-            future_overrides.append((rid_key[2], raw_comp))
-    future_overrides.sort(key=lambda entry: entry[0])
-    return master_raw, override_by_rid, future_overrides
-
-
 def _is_excluded_standalone(item: RecurringItem, default_tz: tzinfo) -> bool:
     if item.dtstart is None or not item.exdate:
         return False
@@ -297,9 +241,6 @@ def _is_excluded_standalone(item: RecurringItem, default_tz: tzinfo) -> bool:
 def _expand_dated_items(
     comp_name: str,
     dated_items: Sequence[RecurringItem],
-    master_raw: ParsedComponent | None,
-    override_by_rid: dict[_RidKey, ParsedComponent],
-    future_overrides: list[tuple[datetime, ParsedComponent]],
     start_dt: datetime,
     end_dt: datetime,
     vtimezones: dict[str, tzinfo],
@@ -318,12 +259,9 @@ def _expand_dated_items(
             budget.consume()
             if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
                 continue
-            source = _pick_source_raw(
-                inst, master_raw, override_by_rid, future_overrides, default_tz
-            )
             encoded = inst.__encode_component__(comp_name)
-            if source is not None:
-                _merge_x_params(encoded, source)
+            if inst.raw_properties:
+                _merge_x_params(encoded, inst.raw_properties)
             out.append(
                 _normalize_expanded_component(encoded, inst, vtimezones, default_tz)
             )
@@ -363,9 +301,6 @@ def _expand_group(
             and item_overlaps_window(item, start_dt, end_dt, default_tz)
         ]
 
-    master_raw, override_by_rid, future_overrides = _index_group_sources(
-        group, default_tz
-    )
     out = [
         _normalize_expanded_component(raw_comp, item, vtimezones, default_tz)
         for raw_comp, item in group
@@ -379,9 +314,6 @@ def _expand_group(
             _expand_dated_items(
                 comp_name,
                 dated_items,
-                master_raw,
-                override_by_rid,
-                future_overrides,
                 start_dt,
                 end_dt,
                 vtimezones,
@@ -464,7 +396,8 @@ def apply_expand(
     )
     vtimezones = resolve_vtimezones(root_comp)
     try:
-        calendar = IcsCalendarStream.calendar_from_ics(ics_data)
+        with retain_raw_properties():
+            calendar = IcsCalendarStream.calendar_from_ics(ics_data)
     except (CalendarError, ValueError):
         return root_comp
     grouped = _group_components(root_comp, calendar)

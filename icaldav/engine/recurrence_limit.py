@@ -8,7 +8,6 @@ from datetime import date, datetime, timedelta, tzinfo
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
-from ical.journal import Journal
 from ical.parsing.component import ParsedComponent
 from ical.timeline import generic_timeline
 from ical.todo import Todo
@@ -21,8 +20,7 @@ from icaldav.engine.calendar_expand import (
     ExpansionBudget,
 )
 from icaldav.engine.duration import (
-    MAX_DT_US,
-    MIN_DT,
+    MAX_DT,
     check_pre_window_recurrence,
     is_this_and_future,
     pad_time_window,
@@ -36,28 +34,8 @@ from icaldav.engine.time_range import (
     MAX_EXPANSION_RANGE,
     ExpansionLimitError,
     TimeRange,
-    clamp_shifted_window,
     parse_time_range,
-    to_micros,
 )
-
-
-def _model_duration(ref: RecurringItem, default_tz: tzinfo) -> timedelta | None:
-    if isinstance(ref, Event):
-        if ref.duration is not None:
-            return ref.duration
-        if ref.dtstart is not None and ref.dtend is not None:
-            return to_utc_clamped(ref.dtend, default_tz) - to_utc_clamped(
-                ref.dtstart, default_tz
-            )
-    elif isinstance(ref, Todo):
-        if ref.duration is not None:
-            return ref.duration
-        if ref.dtstart is not None and ref.due is not None:
-            return to_utc_clamped(ref.due, default_tz) - to_utc_clamped(
-                ref.dtstart, default_tz
-            )
-    return None
 
 
 def _pair_slot_duration(
@@ -141,134 +119,6 @@ def _original_slot_overlaps(
     )
 
 
-def _effective_duration(ref: RecurringItem, default_tz: tzinfo) -> timedelta:
-    dur = _model_duration(ref, default_tz)
-    if dur is not None:
-        return dur
-    if (
-        isinstance(ref, (Event, Journal))
-        and ref.dtstart is not None
-        and not isinstance(ref.dtstart, datetime)
-    ):
-        return timedelta(days=1)
-    return timedelta(0)
-
-
-def _min_base_duration(master: RecurringItem, default_tz: tzinfo) -> timedelta:
-    """Return shortest duration among `master` and any `RDATE;VALUE=PERIOD` entries."""
-    best = _effective_duration(master, default_tz)
-    for rdate in master.rdate:
-        if not isinstance(rdate, Period):
-            continue
-        p_dur = (
-            to_utc_clamped(rdate.end, default_tz)
-            - to_utc_clamped(rdate.start, default_tz)
-            if rdate.end is not None
-            else (rdate.duration or timedelta(0))
-        )
-        if p_dur < best:
-            best = p_dur
-    return best
-
-
-def _shift_occurrence_start(
-    inst_orig: date | datetime,
-    override_dtstart: date | datetime | None,
-    shift: timedelta,
-    day_shift: int | None,
-    default_tz: tzinfo,
-) -> date | datetime:
-    if (
-        day_shift is not None
-        and isinstance(inst_orig, date)
-        and not isinstance(inst_orig, datetime)
-    ):
-        clamped_ord = max(
-            date.min.toordinal(),
-            min(date.max.toordinal(), inst_orig.toordinal() + day_shift),
-        )
-        return date.fromordinal(clamped_ord)
-    base = to_utc_clamped(inst_orig, default_tz)
-    shifted_us = to_micros(base - MIN_DT) + to_micros(shift)
-    shifted_utc = MIN_DT + timedelta(microseconds=max(0, min(MAX_DT_US, shifted_us)))
-    # Preserve the override's TZID or floating semantics so nominal DURATION (e.g. P1D) uses local days.
-    if isinstance(override_dtstart, datetime):
-        try:
-            if override_dtstart.tzinfo is not None:
-                return shifted_utc.astimezone(override_dtstart.tzinfo)
-            return shifted_utc.astimezone(default_tz).replace(tzinfo=None)
-        except OverflowError:
-            return shifted_utc
-    return shifted_utc
-
-
-def _clamp_shifted_window(
-    start_dt: datetime,
-    end_dt: datetime,
-    shift: timedelta,
-    extra_back: timedelta,
-    extra_fwd: timedelta,
-) -> tuple[datetime, datetime] | None:
-    shift_us = to_micros(shift)
-    return clamp_shifted_window(
-        start_dt,
-        end_dt,
-        shift_us + to_micros(extra_back),
-        shift_us - to_micros(extra_fwd),
-    )
-
-
-def _occurrence_matches_future_override(
-    master: RecurringItem,
-    override: RecurringItem,
-    inst_orig: date | datetime,
-    orig_utc: datetime,
-    shift: timedelta,
-    day_shift: int | None,
-    start_dt: datetime,
-    end_dt: datetime,
-    default_tz: tzinfo,
-) -> bool:
-    if to_utc_clamped(inst_orig, default_tz) < orig_utc:
-        return False
-    if _original_slot_overlaps(
-        master,
-        override,
-        inst_orig,
-        start_dt,
-        end_dt,
-        default_tz,
-    ):
-        return True
-    shifted_start = _shift_occurrence_start(
-        inst_orig, override.dtstart, shift, day_shift, default_tz
-    )
-    return _original_slot_overlaps(
-        None,
-        override,
-        shifted_start,
-        start_dt,
-        end_dt,
-        default_tz,
-    )
-
-
-def _has_nominal_duration(item: RecurringItem) -> bool:
-    """Return True if `item` (or a Period RDATE on it) carries nominal calendar days."""
-    if (
-        isinstance(item, (Event, Todo))
-        and isinstance(item.duration, Duration)
-        and item.duration.nominal_days != 0
-    ):
-        return True
-    return any(
-        isinstance(r, Period)
-        and isinstance(r.duration, Duration)
-        and r.duration.nominal_days != 0
-        for r in item.rdate
-    )
-
-
 def _this_and_future_impacts(
     master: RecurringItem | None,
     override: RecurringItem,
@@ -287,61 +137,34 @@ def _this_and_future_impacts(
     if master is None or (master.rrule is None and not master.rdate):
         return min(orig_utc, cur_utc) < end_dt
 
-    # Preserve calendar-day deltas for all-day VALUE=DATE overrides across DST transitions.
-    is_date_shift = (
-        isinstance(orig_start, date)
-        and not isinstance(orig_start, datetime)
-        and override.dtstart is not None
-        and not isinstance(override.dtstart, datetime)
+    # Delegate RANGE=THISANDFUTURE slicing, DST wall-clock shifting, and nominal-day
+    # lookback to ical's native generic_timeline across both original and shifted slots.
+    w_start, w_end = pad_time_window(start_dt, end_dt, timedelta(seconds=1))
+    # Backward-shifted THISANDFUTURE overrides scan master occurrences up to w_start + |shift|.
+    back_shift = orig_utc - cur_utc
+    override_cutoff = (
+        (w_start + back_shift if MAX_DT - w_start > back_shift else MAX_DT)
+        if back_shift > timedelta(0)
+        else w_start
     )
-    day_shift = (override.dtstart - orig_start).days if is_date_shift else None
-    shift = cur_utc - orig_utc
-    extra_back = max(
-        timedelta(0),
-        _effective_duration(override, default_tz)
-        - _min_base_duration(master, default_tz),
-    )
-    window_shift = timedelta(days=day_shift) if day_shift is not None else shift
-    # Nominal-day durations (P1D/P1W) on either master or override can differ from
-    # timedelta(days=N) by ±1h..2h across DST transitions.
-    dst_margin = (
-        timedelta(days=1)
-        if day_shift is not None
-        or _has_nominal_duration(master)
-        or _has_nominal_duration(override)
-        else timedelta(0)
-    )
-    window_back = extra_back + dst_margin
-    windows = [pad_time_window(start_dt, end_dt, timedelta(seconds=1))]
-    if (
-        window_shift != timedelta(0)
-        or window_back > timedelta(0)
-        or dst_margin > timedelta(0)
-    ) and (
-        shifted := _clamp_shifted_window(
-            start_dt, end_dt, window_shift, window_back, dst_margin
-        )
+    for items, check_rid, pre_cutoff in (
+        ([master], False, w_start),
+        ([master, override], True, override_cutoff),
     ):
-        windows.append(shifted)
-
-    # Check both replaced original slots and shifted/resized override slots.
-    for w_start, w_end in windows:
         try:
-            check_pre_window_recurrence([master], w_start, default_tz)
-            for inst in generic_timeline([master], default_tz).overlapping(
-                w_start, w_end
-            ):
+            check_pre_window_recurrence(items, pre_cutoff, default_tz)
+            for inst in generic_timeline(items, default_tz).overlapping(w_start, w_end):
                 budget.consume()
-                if inst.dtstart is not None and _occurrence_matches_future_override(
-                    master,
-                    override,
-                    inst.dtstart,
-                    orig_utc,
-                    shift,
-                    day_shift,
-                    start_dt,
-                    end_dt,
-                    default_tz,
+                if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
+                    continue
+                anchor = (
+                    RecurrenceId.to_value(inst.recurrence_id)
+                    if check_rid and inst.recurrence_id is not None
+                    else (None if check_rid else inst.dtstart)
+                )
+                if (
+                    anchor is not None
+                    and to_utc_clamped(anchor, default_tz) >= orig_utc
                 ):
                     return True
         except ExpansionLimitError:
