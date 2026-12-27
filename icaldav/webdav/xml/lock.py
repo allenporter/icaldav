@@ -32,6 +32,7 @@ from icaldav.webdav.xml.namespaces import (
     qname,
 )
 
+_DAV_PREFIX = f"{{{DAV}}}"
 _DAV_LOCKINFO = qname(DAV, DavTag.LOCKINFO)
 _DAV_LOCKSCOPE = qname(DAV, DavTag.LOCKSCOPE)
 _DAV_LOCKTYPE = qname(DAV, DavTag.LOCKTYPE)
@@ -109,13 +110,21 @@ def parse_lock_request(xml_bytes: bytes) -> LockRequest:
 
     Accepts `<DAV:lockscope>` and `<DAV:locktype>` in either order (matching
     RFC 4918 §9.10.9 and real-world clients) plus optional `<DAV:owner>`.
+    Unrecognized non-`DAV:` extension child elements (and their subtrees) are
+    ignored per RFC 4918 §17, while unexpected, missing, malformed, or duplicate
+    `DAV:` children are rejected.
 
     Raises:
         ValueError: If XML is empty, malformed, unsafe, or violates the lockinfo DTD.
     """
     root = parse_xml(xml_bytes, expected_root=_DAV_LOCKINFO)
     assert_element_only(root, "DAV:lockinfo")
-    unexpected = [c.tag for c in root if c.tag not in _ALLOWED_LOCKINFO_CHILDREN]
+    # RFC 4918 §17: ignore foreign-namespace extensions; DAV: is reserved for WebDAV RFCs.
+    unexpected = [
+        c.tag
+        for c in root
+        if c.tag.startswith(_DAV_PREFIX) and c.tag not in _ALLOWED_LOCKINFO_CHILDREN
+    ]
     if unexpected:
         raise ValueError(f"Unexpected child element in DAV:lockinfo: {unexpected[0]!r}")
     scope_el = require_single_child(

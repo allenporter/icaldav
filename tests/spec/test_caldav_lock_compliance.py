@@ -595,3 +595,72 @@ async def test_i_lock_002_unlock_unauthorized_non_creator_returns_403(
         )
         == []
     )
+
+
+@pytest.mark.spec_invariant("I-LOCK-002")
+async def test_i_lock_002_lockinfo_ignores_foreign_extension_and_rejects_bad_dav(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """RFC 4918 §17: LOCK ignores unknown non-DAV extension children and rejects invalid DAV children."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    ics = make_ics("lock-ext-1", "Extension Event")
+    assert (
+        await bridge.request("PUT", "/cal/ev.ics", headers=ICS_HEADERS, body=ics)
+    ).status == 201
+
+    for bad_body in (
+        b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:extra/></D:lockinfo>',
+        b'<D:lockinfo xmlns:D="DAV:" xmlns:X="urn:example:ext"><X:only-ext/></D:lockinfo>',
+        b'<D:lockinfo xmlns:D="DAV:" xmlns:X="urn:example:ext"><X:ext/><D:lockscope><D:exclusive/></D:lockscope><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>',
+    ):
+        bad_resp = await bridge.request(
+            "LOCK", "/cal/ev.ics", headers={"Depth": "0", **XML_HEADERS}, body=bad_body
+        )
+        assert bad_resp.status == 400
+    pf_before = await bridge.request(
+        "PROPFIND",
+        "/cal/ev.ics",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=_LOCKDISCOVERY_PROPFIND,
+    )
+    assert pf_before.status == 207
+    assert _extract_active_tokens(pf_before.body.decode("utf-8")) == []
+
+    ext_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:lockinfo xmlns:D="DAV:" xmlns:X="urn:example:ext" X:hint="1">'
+        b"<X:ext>ignored<D:lockscope><D:shared/></D:lockscope>"
+        b"<D:owner>decoy</D:owner></X:ext>"
+        b"<null-ext/>"
+        b"<D:lockscope><D:exclusive/></D:lockscope>"
+        b"<D:locktype><D:write/></D:locktype>"
+        b"<D:owner><D:href>mailto:alice@example.com</D:href></D:owner>"
+        b"</D:lockinfo>"
+    )
+    ok_resp = await bridge.request(
+        "LOCK", "/cal/ev.ics", headers={"Depth": "0", **XML_HEADERS}, body=ext_body
+    )
+    assert (
+        evaluate_raw(
+            "lock_lifecycle_and_compatibility",
+            policy=spec_policy,
+            before={
+                "parent_exists": True,
+                "existing_scopes": [],
+                "existing_tokens": [],
+            },
+            operation={
+                "kind": "lock_create",
+                "scope": "exclusive",
+                "depth": "0",
+                "owner_xml": _OWNER_XML,
+            },
+            response={
+                "status": ok_resp.status,
+                "lock_token_header": ok_resp.header("Lock-Token"),
+                "body_xml": ok_resp.body.decode("utf-8", errors="replace"),
+            },
+        )
+        == []
+    )

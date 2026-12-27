@@ -18,6 +18,7 @@ from icaldav.webdav.xml.codec import (
     append_href,
     append_prop_elements,
     append_propstat,
+    assert_element_only,
     effective_xml_lang,
     encode_infoset,
     parse_clark_tag,
@@ -133,6 +134,7 @@ def parse_property_update(
         for prop_wrapper in action:
             if prop_wrapper.tag != DAV_PROP:
                 continue
+            assert_element_only(prop_wrapper, "DAV:prop")
             wrapper_lang = effective_xml_lang(prop_wrapper, action_lang)
             for prop_elem in prop_wrapper:
                 _apply_prop_element(

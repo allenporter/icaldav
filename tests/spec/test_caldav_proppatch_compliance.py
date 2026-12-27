@@ -691,3 +691,106 @@ async def test_i_proppatch_001_cache_control_401_and_413(target: str) -> None:
         )
         assert oversized.status == 413
         assert oversized.header("Cache-Control") == "no-cache"
+
+
+@pytest.mark.spec_invariant("I-PROPPATCH-002")
+@pytest.mark.parametrize(
+    "target", ["/work/", "/work/ev.ics"], ids=["collection", "member"]
+)
+async def test_i_proppatch_002_rejects_mixed_text_in_prop_and_preserves_mixed_value(
+    bridge: CalDavWireBridge,
+    target: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """RFC 4918 §4.3 & §14.18: reject text/tail directly inside <DAV:prop> while preserving mixed dead-property values."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-mix", "Mix")
+        )
+    ).status == 201
+
+    for prop_inner in (
+        "<X:label>should-not-save</X:label>stray",
+        "stray<X:label>should-not-save</X:label>",
+    ):
+        bad_body = (
+            f'<?xml version="1.0" encoding="utf-8"?>'
+            f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
+            f"<D:set><D:prop>{prop_inner}</D:prop></D:set>"
+            f"</D:propertyupdate>"
+        ).encode()
+        bad_resp = await bridge.request(
+            "PROPPATCH", target, headers=XML_HEADERS, body=bad_body
+        )
+        assert bad_resp.status == 400
+        assert bad_resp.header("Cache-Control") == "no-cache"
+    assert await _propfind_dead_props(bridge, target, ["label"]) == {}
+
+    expected_author_xml = (
+        f'<X:author xmlns:X="{NS_X}" xml:lang="en">Jane <X:em>Doe</X:em>!</X:author>'
+    )
+    good_body = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">\n'
+        f"  <D:set>\n"
+        f"    <D:prop>\n"
+        f"      {expected_author_xml}\n"
+        f"    </D:prop>\n"
+        f"  </D:set>\n"
+        f"</D:propertyupdate>"
+    ).encode()
+    good_resp = await bridge.request(
+        "PROPPATCH", target, headers=XML_HEADERS, body=good_body
+    )
+    assert good_resp.status == 207
+    pf_body = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:propfind xmlns:D="DAV:" xmlns:X="{NS_X}">'
+        f"<D:prop><X:author/></D:prop>"
+        f"</D:propfind>"
+    ).encode()
+    pf = await bridge.request(
+        "PROPFIND", target, headers={"Depth": "0", **XML_HEADERS}, body=pf_body
+    )
+    assert pf.status == 207
+    ms = parse_multistatus_verbatim(pf.body)
+    actual_status = 404
+    actual_xml = ""
+    for ps in ms.entries[0].propstats:
+        matches = ps.props_by_tag(f"{{{NS_X}}}author")
+        if matches:
+            actual_status = _parse_status_code(ps.status)
+            actual_xml = matches[0].xml
+    assert (
+        evaluate_raw(
+            "proppatch_persistence_and_etag_sync",
+            policy=spec_policy,
+            operation={
+                "kind": "infoset_roundtrip",
+                "expected_xml": expected_author_xml,
+            },
+            response={"status": actual_status, "actual_xml": actual_xml},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-PROPPATCH-002")
+async def test_i_proppatch_002_mkcalendar_rejects_mixed_text_in_prop(
+    bridge: CalDavWireBridge,
+) -> None:
+    """RFC 4918 §14.18: MKCALENDAR rejects character data directly inside <DAV:prop> without creating the collection."""
+    bad_mkcal = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:set><D:prop>stray<D:displayname>Bad</D:displayname></D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    mk_resp = await bridge.request(
+        "MKCALENDAR", "/bad-cal/", headers=XML_HEADERS, body=bad_mkcal
+    )
+    assert mk_resp.status == 400
+    assert (
+        await bridge.request("PROPFIND", "/bad-cal/", headers={"Depth": "0"})
+    ).status == 404

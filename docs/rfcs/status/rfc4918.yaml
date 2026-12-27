@@ -26,7 +26,7 @@ sections:
         summary: "Must preserve dead-property XML Infosets and enforce valid <DAV:prop> element structure."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "Dead-property XML Infoset preservation (namespaces, xml:lang, element children) is implemented; <DAV:prop> request parsers do not yet reject mixed text content (§14.18)."
+        details: "Dead-property XML Infoset preservation (namespaces, xml:lang, element children, mixed content) is implemented and request <DAV:prop> parsers (PROPFIND, PROPPATCH, MKCALENDAR, REPORT) reject non-whitespace character data directly inside <DAV:prop> (§14.18) with 400 Bad Request; remaining gaps: dedicated §14.18 invariant, strict XML 1.0 S whitespace check (assert_element_only uses str.strip(), which accepts non-XML Unicode whitespace like U+00A0), and litmus/caldavtester parity."
 
   - id: "8.2"
     covers: ["17", "19"]
@@ -36,7 +36,7 @@ sections:
         summary: "Must process UTF-8 namespace-aware XML, reject DTDs, and ignore unknown extension elements per §17."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "UTF-8/xml:lang handling and DTD/XXE rejection are implemented; <DAV:lockinfo> currently rejects unknown extension children instead of ignoring them (§17)."
+        details: "UTF-8/UTF-16/xml:lang handling, DTD/XXE rejection, and ignoring unknown foreign-namespace direct extension children in <DAV:lockinfo>, <DAV:propfind>, <DAV:acl>, and principal REPORTs are implemented (unexpected DAV:-namespace elements remain rejected per §17 namespace reservation); remaining gaps: foreign-namespace extension children inside <DAV:lockscope>/<DAV:locktype>/EMPTY lock children, unknown DAV: children and stray text in <DAV:propertyupdate>/<DAV:set>/<DAV:remove>, §17 audit of lock response/sync/report parsers, dedicated §17 invariant, and litmus/caldavtester parity."
 
   - id: "13"
     covers: ["14.7", "14.22", "14.24"]
@@ -321,7 +321,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-LOCK-002"]
-        details: "LOCK creation parses <DAV:lockinfo> and returns Lock-Token and <DAV:prop><DAV:lockdiscovery> responses (I-LOCK-002 passing); <DAV:lockinfo> unknown extension child handling (§17) remains tracked under REQ-4918-8.2-1."
+        details: "LOCK creation parses <DAV:lockinfo> (ignoring foreign-namespace direct extension children per §17) and returns Lock-Token and <DAV:prop><DAV:lockdiscovery> responses (I-LOCK-002 passing); nested <DAV:lockscope>/<DAV:locktype>/EMPTY extension handling (§17) remains tracked under REQ-4918-8.2-1, and litmus/caldavtester parity remains pending."
 
   - id: "9.10.2"
     covers: ["7.7"]

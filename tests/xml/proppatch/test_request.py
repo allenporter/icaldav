@@ -123,6 +123,63 @@ def test_parse_proppatch_remove_rejects_non_empty_property() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "xml_bytes",
+    [
+        b'<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>stray</D:prop></D:set></D:propertyupdate>',
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop>stray<X:a>v</X:a></D:prop></D:set></D:propertyupdate>',
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop><X:a>v</X:a>stray</D:prop></D:set></D:propertyupdate>',
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:remove><D:prop><X:a/>stray</D:prop></D:remove></D:propertyupdate>',
+    ],
+    ids=[
+        "set-text-only",
+        "set-leading-text",
+        "set-trailing-tail",
+        "remove-trailing-tail",
+    ],
+)
+def test_parse_proppatch_rejects_character_data_in_prop(xml_bytes: bytes) -> None:
+    """RFC 4918 §14.18: non-whitespace text or tail directly inside DAV:prop is rejected."""
+    with pytest.raises(ValueError, match="DAV:prop must not contain character data"):
+        parse_proppatch_request(xml_bytes)
+
+
+def test_parse_mkcalendar_rejects_character_data_in_prop() -> None:
+    """RFC 4918 §14.18: MKCALENDAR rejects character data directly inside DAV:prop."""
+    xml_bytes = (
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:set><D:prop>stray<D:displayname>Work</D:displayname></D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    with pytest.raises(ValueError, match="DAV:prop must not contain character data"):
+        parse_mkcalendar_request(xml_bytes)
+
+
+def test_parse_proppatch_allows_prop_indentation_and_mixed_property_value() -> None:
+    """RFC 4918 §4.3 & §14.18: whitespace inside DAV:prop and mixed XML inside a property value are preserved."""
+    author_tag = PropertyTag("urn:x", "author")
+    xml_bytes = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+        b"  <D:set>\n"
+        b"    <D:prop>\n"
+        b'      <X:author xml:lang="en">Jane <X:em>Doe</X:em>!</X:author>\n\t'
+        b"    </D:prop>\n"
+        b"  </D:set>\n"
+        b"</D:propertyupdate>"
+    )
+    set_props, remove_props = parse_proppatch_request(xml_bytes)
+    assert remove_props == []
+    assert is_infoset_value(set_props[author_tag])
+    elem = decode_infoset(set_props[author_tag])
+    assert elem.get(qname(XML_NS, "lang")) == "en"
+    assert elem.text == "Jane "
+    assert elem[0].tag == qname("urn:x", "em")
+    assert elem[0].text == "Doe"
+    assert elem[0].tail == "!"
+    assert elem.tail is None
+
+
 def test_parse_mkcalendar_request_and_extract_plain_text() -> None:
     """RFC 4791 §5.3.1: parse MKCALENDAR XML body and unwrap PCDATA-only Infoset values."""
     assert parse_mkcalendar_request(b"") == {}
