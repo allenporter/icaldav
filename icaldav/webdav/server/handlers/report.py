@@ -277,13 +277,10 @@ class ReportHandler:
             request, self.ctx, [(target_href, priv) for priv in required_privs]
         )
         req_target = request.get(REQUEST_TARGET_KEY)
-        is_leaf = (
-            req_target is not None
-            and not req_target.is_collection
-            and not req_target.is_principal
-        )
         depth_str = (
-            Depth.ZERO if is_leaf else parse_depth_header(request, default=Depth.ZERO)
+            Depth.ZERO
+            if req_target is not None and req_target.is_leaf
+            else parse_depth_header(request, default=Depth.ZERO)
         )
         await evaluate_if_header(
             request,

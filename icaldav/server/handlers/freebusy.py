@@ -135,12 +135,7 @@ async def handle_free_busy_query(
     req_target = request.get(REQUEST_TARGET_KEY)
     target_href = canonical_target_href(request)
 
-    if (
-        req_target is not None
-        and req_target.segments
-        and not req_target.is_collection
-        and not req_target.is_principal
-    ):
+    if req_target is not None and req_target.is_leaf:
         # RFC 4918 §10.2: ignore Depth on non-collection leaf targets.
         res_path = req_target.resource_path
         if await webdav_ctx.store.get_resource_meta(res_path) is None:

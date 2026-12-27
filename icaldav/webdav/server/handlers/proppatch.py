@@ -14,8 +14,7 @@ from icaldav.webdav.server.http import (
     xml_response,
 )
 from icaldav.webdav.server.locks import (
-    collect_locks_for_paths,
-    enforce_write_locks,
+    enforce_locks_for_paths,
     evaluate_if_header,
 )
 from icaldav.webdav.server.streams import read_xml_request_body
@@ -134,8 +133,7 @@ async def _check_proppatch_target_state(
         if existing is None:
             raise DavHttpError(404, "Resource Not Found")
         evaluate_preconditions(request, existing)
-    required_locks = await collect_locks_for_paths(ctx, (target.canonical,))
-    enforce_write_locks(request, ctx, required_locks, parsed_if)
+    await enforce_locks_for_paths(request, ctx, (target.canonical,), parsed_if)
 
 
 async def handle_proppatch_target(

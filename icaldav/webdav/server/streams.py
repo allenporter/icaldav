@@ -7,7 +7,6 @@ import inspect
 import tempfile
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from typing import IO
 
 from aiohttp import web
 
@@ -141,65 +140,50 @@ class StagedUpload:
     """RAM-first bounded upload buffer spilling to a temp file off the event loop."""
 
     def __init__(self) -> None:
-        self._buf = bytearray()
-        self._file: IO[bytes] | None = None
+        self._file: tempfile.SpooledTemporaryFile[bytes] = (
+            tempfile.SpooledTemporaryFile(max_size=_IN_MEMORY_STAGE_LIMIT)
+        )
         self._lock = threading.Lock()
+        self._written = 0
         self._spilled = False
         self._closed = False
 
-    def _write_file_sync(self, initial: bytes | None, chunk: bytes) -> None:
+    def _write_sync(self, chunk: bytes) -> None:
         with self._lock:
-            if self._closed:
-                return
-            if self._file is None:
-                f = tempfile.TemporaryFile()
-                try:
-                    if initial:
-                        f.write(initial)
-                    f.write(chunk)
-                except BaseException:
-                    f.close()
-                    raise
-                self._file = f
-            else:
+            if not self._closed:
                 self._file.write(chunk)
 
     def _seek_sync(self) -> bool:
         with self._lock:
-            if self._closed or self._file is None:
+            if self._closed:
                 return False
             self._file.seek(0)
             return True
 
     def _read_sync(self) -> bytes:
         with self._lock:
-            if self._closed or self._file is None:
-                return b""
-            return self._file.read(STREAM_CHUNK_SIZE)
+            return b"" if self._closed else self._file.read(STREAM_CHUNK_SIZE)
 
     def _close_sync(self) -> None:
         with self._lock:
-            self._closed = True
-            f = self._file
-            self._file = None
-            if f is not None:
-                f.close()
+            if not self._closed:
+                self._closed = True
+                self._file.close()
 
     async def write(self, chunk: bytes) -> None:
-        if not self._spilled and len(self._buf) + len(chunk) <= _IN_MEMORY_STAGE_LIMIT:
-            self._buf.extend(chunk)
+        self._written += len(chunk)
+        if not self._spilled and self._written <= _IN_MEMORY_STAGE_LIMIT:
+            if not self._closed:
+                self._file.write(chunk)
             return
-        initial: bytes | None = None
-        if not self._spilled:
-            initial = bytes(self._buf)
-            self._buf.clear()
-            self._spilled = True
-        await asyncio.to_thread(self._write_file_sync, initial, chunk)
+        self._spilled = True
+        await asyncio.to_thread(self._write_sync, chunk)
 
     async def iter_chunks(self) -> AsyncGenerator[bytes]:
         if not self._spilled:
-            if self._buf:
-                yield bytes(self._buf)
+            if not self._closed and self._written:
+                self._file.seek(0)
+                yield self._file.read()
             return
         if not await asyncio.to_thread(self._seek_sync):
             return
@@ -208,7 +192,7 @@ class StagedUpload:
 
     async def aclose(self) -> None:
         if not self._spilled:
-            self._closed = True
+            self._close_sync()
             return
         task = asyncio.ensure_future(asyncio.to_thread(self._close_sync))
         cancelled = False

@@ -29,7 +29,6 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, resolve_canonical_uri_path
 from icaldav.webdav.store.types import (
     CollectionPath,
-    LockRecord,
     PropertyTag,
     ResourcePath,
 )
@@ -188,37 +187,30 @@ async def evaluate_if_header(
     return parsed
 
 
-async def collect_locks_for_paths(
+async def enforce_locks_for_paths(
+    request: web.Request,
     ctx: WebDavContext,
     scope_paths: Sequence[str],
+    parsed_if: ParsedIfHeader | None,
     *,
     subtree_paths: Sequence[str] = (),
-) -> list[LockRecord]:
-    """Collect active locks covering `scope_paths` and rooted beneath `subtree_paths`."""
+) -> None:
+    """Collect active locks covering `scope_paths`/subtrees and enforce tokens and creator identity."""
     if ctx.lock_store is None:
-        return []
-    by_token: dict[str, LockRecord] = {}
-    for path in scope_paths:
-        for lock in await ctx.lock_store.get_locks_in_scope(path):
-            by_token[lock.token] = lock
+        return
+    by_token = {
+        lock.token: lock
+        for path in scope_paths
+        for lock in await ctx.lock_store.get_locks_in_scope(path)
+    }
     for path in subtree_paths:
         for lock in await ctx.lock_store.get_locks_in_subtree(path):
             by_token[lock.token] = lock
-    return list(by_token.values())
-
-
-def enforce_write_locks(
-    request: web.Request,
-    ctx: WebDavContext,
-    required_locks: Sequence[LockRecord],
-    parsed_if: ParsedIfHeader | None,
-) -> None:
-    """Enforce lock-token submission and lock-creator identity for `required_locks`."""
-    if not required_locks:
+    if not by_token:
         return
     submitted = parsed_if.submitted_tokens if parsed_if is not None else frozenset()
     missing, non_creator = check_write_locks(
-        required_locks,
+        list(by_token.values()),
         submitted,
         current_user(request),
         allow_anonymous_creator=(ctx.acl_store is None),

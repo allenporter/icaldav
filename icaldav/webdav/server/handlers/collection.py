@@ -6,6 +6,9 @@ RFC References:
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+from typing import NoReturn
+
 from aiohttp import web
 
 from icaldav.webdav.protocol import Depth, HttpHeader, HttpMethod
@@ -33,8 +36,7 @@ from icaldav.webdav.server.http import (
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import (
-    collect_locks_for_paths,
-    enforce_write_locks,
+    enforce_locks_for_paths,
     evaluate_if_header,
 )
 from icaldav.webdav.server.observers import (
@@ -51,6 +53,40 @@ from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 _DEPTH_INFINITY_ONLY: frozenset[Depth] = frozenset({Depth.INFINITY})
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
+
+
+async def reject_reserved_collection_create(
+    request: web.Request,
+    ctx: WebDavContext,
+    segments: Sequence[str],
+    *,
+    mapped_error: Callable[[str, str], DavHttpError],
+    forbidden_error: Callable[[], DavHttpError],
+    missing_parent_error: Callable[[], DavHttpError] | None = None,
+) -> NoReturn:
+    """Reject `MKCOL`/`MKCALENDAR` on `/` or `/principals/*` after ACL and `If` checks."""
+    await check_privileges(request, ctx, [("/", _BIND_PRIV)])
+    allow = build_root_or_principal_allow_header(ctx)
+    if not segments:
+        await evaluate_if_header(request, ctx, "/", authorized_paths=("/",))
+        raise mapped_error(allow, "Method Not Allowed: Collection already exists")
+    p_path = f"/{'/'.join(segments)}/"
+    await evaluate_if_header(request, ctx, p_path, authorized_paths=(p_path, "/"))
+    if len(segments) == 1:
+        raise mapped_error(allow, "Method Not Allowed: Collection already exists")
+    if (
+        ctx.principal_store is not None
+        and await ctx.principal_store.get_principal_by_path(p_path) is not None
+    ):
+        raise mapped_error(allow, "Method Not Allowed: Principal already exists")
+    if missing_parent_error is not None and len(segments) >= 3:
+        parent_path = f"/{'/'.join(segments[:-1])}/"
+        if (
+            ctx.principal_store is None
+            or await ctx.principal_store.get_principal_by_path(parent_path) is None
+        ):
+            raise missing_parent_error()
+    raise forbidden_error()
 
 
 class CollectionHandler:
@@ -105,21 +141,27 @@ class CollectionHandler:
                     403, "Forbidden: Parent resource cannot accept collection members"
                 )
             raise DavHttpError(409, "Conflict: Parent collection does not exist")
-        required_locks = await collect_locks_for_paths(self.ctx, (parent.canonical,))
-        enforce_write_locks(request, self.ctx, required_locks, parsed_if)
+        await enforce_locks_for_paths(request, self.ctx, (parent.canonical,), parsed_if)
 
     async def handle_mkcol(self, request: web.Request) -> web.Response:
         """Handle `MKCOL` (RFC 4918 §9.3), rejecting non-empty request bodies with `415`."""
         segments = get_request_segments(request)
-        if not segments:
-            await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
-            await evaluate_if_header(request, self.ctx, "/", authorized_paths=("/",))
-            raise DavHttpError(
-                405,
-                "Method Not Allowed: Collection already exists",
-                headers={
-                    HttpHeader.ALLOW: build_root_or_principal_allow_header(self.ctx)
-                },
+        if not segments or (
+            self.ctx.principal_store is not None and segments[0] == "principals"
+        ):
+            await reject_reserved_collection_create(
+                request,
+                self.ctx,
+                segments,
+                mapped_error=lambda allow, text: DavHttpError(
+                    405, text, headers={HttpHeader.ALLOW: allow}
+                ),
+                forbidden_error=lambda: DavHttpError(
+                    403, "Forbidden: Cannot create collections under /principals/"
+                ),
+                missing_parent_error=lambda: DavHttpError(
+                    409, "Conflict: Parent collection does not exist"
+                ),
             )
         coll = CollectionPath(path=f"/{'/'.join(segments)}")
         parent = collection_parent(coll)
@@ -181,12 +223,13 @@ class CollectionHandler:
                 await evaluate_collection_preconditions(
                     request, self.ctx.store, coll, meta=meta
                 )
-            required_locks = await collect_locks_for_paths(
+            await enforce_locks_for_paths(
+                request,
                 self.ctx,
                 (parent.canonical, coll.canonical),
+                parsed_if,
                 subtree_paths=(coll.canonical,),
             )
-            enforce_write_locks(request, self.ctx, required_locks, parsed_if)
             await self.ctx.policy.check_delete(request, coll, is_collection=True)
             if not await self.ctx.store.delete_collection(coll):
                 return web.Response(status=404, text="Collection Not Found")

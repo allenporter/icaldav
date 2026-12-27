@@ -41,8 +41,7 @@ from icaldav.webdav.server.http import (
     xml_response,
 )
 from icaldav.webdav.server.locks import (
-    collect_locks_for_paths,
-    enforce_write_locks,
+    enforce_locks_for_paths,
     evaluate_if_header,
 )
 from icaldav.webdav.server.observers import notify_resource_put
@@ -85,12 +84,7 @@ def _resolve_target(request: web.Request) -> RequestTarget:
 
 
 def _is_resource_target(target: RequestTarget) -> bool:
-    return (
-        bool(target.segments)
-        and not target.is_collection
-        and not target.is_principal
-        and not target.has_trailing_slash
-    )
+    return target.is_leaf and not target.has_trailing_slash
 
 
 def _is_strict_descendant(lock_root: str, target_root: str) -> bool:
@@ -324,8 +318,7 @@ class LockHandler:
                 target, depth, conflicts, base_path=self.ctx.base_path
             )
         # RFC 4918 §7.4: creating a new member URL requires any covering parent collection lock token.
-        parent_locks = await collect_locks_for_paths(self.ctx, (parent.canonical,))
-        enforce_write_locks(request, self.ctx, parent_locks, parsed_if)
+        await enforce_locks_for_paths(request, self.ctx, (parent.canonical,), parsed_if)
         return await self.ctx.store.write_resource(
             res_path,
             empty_byte_stream(),

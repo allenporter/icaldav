@@ -42,7 +42,6 @@ from icaldav.webdav.server.handlers.resource import ResourceHandler
 from icaldav.webdav.server.http import (
     DEFAULT_MAX_XML_REQUEST_SIZE,
     REQUEST_TARGET_KEY,
-    DavHttpError,
     DomainErrorMapper,
     RequestTarget,
     create_error_middleware,
@@ -51,7 +50,6 @@ from icaldav.webdav.server.http import (
     get_request_segments,
     xml_response,
 )
-from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.server.observers import MutationObserver
 from icaldav.webdav.server.policy import (
     DefaultWebDavPolicy,
@@ -233,18 +231,18 @@ class WebDavRouter:
         self.client_max_size = client_max_size
         self._reserved_prefixes = reserved_prefixes
         self._allow_root_resources = allow_root_resources
-        self._method_handlers: dict[
-            str, Callable[[web.Request], Awaitable[web.StreamResponse]]
-        ] = {
-            HttpMethod.OPTIONS: self._handle_options,
-            HttpMethod.MKCOL: self._handle_mkcol,
-        }
         self.propfind_handler = PropfindHandler(self.ctx)
         self.report_handler = ReportHandler(self.ctx)
         self.resource_handler = ResourceHandler(self.ctx)
         self.collection_handler = CollectionHandler(self.ctx)
         self.acl_handler = AclHandler(self.ctx)
         self.lock_handler = LockHandler(self.ctx)
+        self._method_handlers: dict[
+            str, Callable[[web.Request], Awaitable[web.StreamResponse]]
+        ] = {
+            HttpMethod.OPTIONS: self._handle_options,
+            HttpMethod.MKCOL: self.collection_handler.handle_mkcol,
+        }
         self._dispatch_map: dict[
             tuple[str, bool], Callable[[web.Request], Awaitable[web.StreamResponse]]
         ] = {
@@ -275,47 +273,6 @@ class WebDavRouter:
     ) -> None:
         """Register an additional HTTP method handler (e.g. `MKCALENDAR`) on the catch-all router."""
         self._method_handlers[method] = handler
-
-    async def _handle_mkcol(self, request: web.Request) -> web.StreamResponse:
-        segments = get_request_segments(request)
-        if (
-            self.ctx.principal_store is not None
-            and segments
-            and segments[0] == "principals"
-        ):
-            await check_privileges(
-                request, self.ctx, [("/", PropertyTag(DAV, DavPrivilege.BIND))]
-            )
-            p_path = f"/{'/'.join(segments)}/"
-            await evaluate_if_header(
-                request, self.ctx, p_path, authorized_paths=(p_path, "/")
-            )
-            allow = build_root_or_principal_allow_header(self.ctx)
-            if len(segments) == 1:
-                raise DavHttpError(
-                    405,
-                    "Method Not Allowed: Collection already exists",
-                    headers={HttpHeader.ALLOW: allow},
-                )
-            if await self.ctx.principal_store.get_principal_by_path(p_path) is not None:
-                raise DavHttpError(
-                    405,
-                    "Method Not Allowed: Principal already exists",
-                    headers={HttpHeader.ALLOW: allow},
-                )
-            if len(segments) >= 3:
-                parent_path = f"/{'/'.join(segments[:-1])}/"
-                if (
-                    await self.ctx.principal_store.get_principal_by_path(parent_path)
-                    is None
-                ):
-                    raise DavHttpError(
-                        409, "Conflict: Parent collection does not exist"
-                    )
-            raise DavHttpError(
-                403, "Forbidden: Cannot create collections under /principals/"
-            )
-        return await self.collection_handler.handle_mkcol(request)
 
     async def _handle_options(self, request: web.Request) -> web.StreamResponse:
         if self.ctx.acl_store is not None:
