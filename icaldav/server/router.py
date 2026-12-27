@@ -14,7 +14,6 @@ from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
 from icaldav.server.extensions import build_caldav_extensions
 from icaldav.server.handlers.collection import CollectionHandler
-from icaldav.server.handlers.discovery import make_well_known_handler
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.policy import CalDavPolicy
@@ -299,7 +298,12 @@ class CalDavRouter:
         shutdown.
         """
         app = self.webdav_router.create_app()
-        well_known_handler = make_well_known_handler(self.base_path)
+        well_known_target = f"{self.base_path}/"
+
+        async def well_known_handler(request: web.Request) -> web.Response:
+            del request
+            raise web.HTTPMovedPermanently(location=well_known_target)
+
         # Run after WebDavRouter's error, auth, and path-validation middlewares.
         app.middlewares.append(
             _create_caldav_path_middleware(

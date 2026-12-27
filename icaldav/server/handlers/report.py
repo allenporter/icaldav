@@ -21,10 +21,7 @@ from icaldav.engine.filter import (
     validate_comp_filter,
 )
 from icaldav.engine.models import CalendarQuery
-from icaldav.engine.property_specs import (
-    load_calendar_resource_target,
-    required_privileges_for_props,
-)
+from icaldav.engine.property_specs import required_privileges_for_props
 from icaldav.engine.reports import (
     calendar_query_metadata_flags,
     calendar_query_props,
@@ -37,29 +34,26 @@ from icaldav.engine.validation import (
 )
 from icaldav.protocol import CalDavError
 from icaldav.server.collections import (
+    ensure_report_target,
     filter_collection_resources,
+    snapshot_calendar_resource_targets,
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.freebusy import handle_free_busy_query
 from icaldav.server.handlers.multiget import (
     handle_calendar_multiget,
     require_leaf_calendar_resource,
-    snapshot_all_resource_targets,
 )
 from icaldav.server.handlers.sync import (
     handle_sync_collection,
     validate_calendar_data_spec_http,
 )
 from icaldav.server.http import (
-    REQUEST_TARGET_KEY,
-    DavHttpError,
-    dav_error_response,
+    expansion_limit_response,
     multistatus_response,
-    parse_depth_header,
 )
-from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.store.types import CalendarResource
 from icaldav.webdav.engine.models import PropfindMode
-from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.access import (
@@ -69,6 +63,12 @@ from icaldav.webdav.server.access import (
     resolve_owner_href,
 )
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    dav_error_response,
+    parse_depth_header,
+)
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import peek_root_tag
@@ -100,11 +100,6 @@ _COLLECTION_REPORTS: frozenset[str] = frozenset(
         DAV_SYNC_COLLECTION,
     }
 )
-
-
-def _expansion_limit_response() -> web.Response:
-    """Return 507 Insufficient Storage with `<D:error><D:number-of-matches-within-limits/></D:error>`."""
-    return dav_error_response(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507)
 
 
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
@@ -215,33 +210,6 @@ class ReportHandler:
             self.ctx, webdav_ctx, request, collection_id, body_bytes
         )
 
-    async def _check_report_target(
-        self,
-        request: web.Request,
-        collection_id: str,
-        *,
-        allow_ordinary: bool,
-    ) -> None:
-        """Raise 404 for missing collection/principal targets and 403 for unsupported ordinary collections."""
-        if collection_id:
-            coll = CollectionPath(path=f"/{collection_id}")
-            coll_kind = await self.ctx.store.get_collection_kind(coll)
-            if coll_kind is None:
-                raise DavHttpError(404, "Collection not found")
-            if not allow_ordinary and coll_kind == CollectionKind.COLLECTION:
-                raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
-            return
-        target_href = canonical_target_href(request)
-        if (
-            target_href.startswith("/principals/")
-            and target_href != "/principals/"
-            and await self.ctx.principal_store.get_principal_by_path(target_href)
-            is None
-        ):
-            raise DavHttpError(404, "Collection not found")
-        if not allow_ordinary:
-            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
-
     async def _snapshot_resource_targets(
         self,
         resources: Sequence[CalendarResource] | None,
@@ -254,31 +222,29 @@ class ReportHandler:
         if resources is None:
             return None, None
         if prop_mode != PropfindMode.PROP:
-            return await snapshot_all_resource_targets(
-                self.ctx, resources, user_id, owner_href
+            return await snapshot_calendar_resource_targets(
+                self.ctx,
+                resources,
+                user_id,
+                owner_href,
+                include_props=True,
+                include_acl=True,
+                include_locks=True,
             )
         include_props, include_acl, include_locks = calendar_query_metadata_flags(
             requested_props
         )
         if not (include_props or include_acl or include_locks):
             return None, None
-        caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
-            self.ctx.principal_store, user_id
+        return await snapshot_calendar_resource_targets(
+            self.ctx,
+            resources,
+            user_id,
+            owner_href,
+            include_props=include_props,
+            include_acl=include_acl,
+            include_locks=include_locks,
         )
-        targets = {
-            res.href: await load_calendar_resource_target(
-                self.ctx.store,
-                res,
-                caller=caller,
-                owner_href=owner_href,
-                include_props=include_props,
-                include_acl=include_acl,
-                include_locks=include_locks,
-                principal_groups=caller_groups,
-            )
-            for res in resources
-        }
-        return targets, caller_known
 
     async def _calendar_query_access(
         self, webdav_ctx: WebDavContext, request: web.Request, query: CalendarQuery
@@ -332,7 +298,7 @@ class ReportHandler:
                 caller_known=caller_known,
             )
         except ExpansionLimitError:
-            return _expansion_limit_response()
+            return expansion_limit_response()
         except (
             UnsupportedFilterError,
             UnsupportedCollationError,
@@ -361,7 +327,13 @@ class ReportHandler:
                     self.ctx, webdav_ctx.store, ResourcePath(path=target_href)
                 )
             ]
-        await self._check_report_target(request, collection_id, allow_ordinary=False)
+        await ensure_report_target(
+            self.ctx,
+            webdav_ctx.store,
+            target_href,
+            collection_id,
+            allow_ordinary=False,
+        )
         if depth == Depth.ZERO:
             return None
         return await filter_collection_resources(

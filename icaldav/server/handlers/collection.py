@@ -14,17 +14,16 @@ from icaldav.server.collections import (
     mkcol_if_auth_paths,
 )
 from icaldav.server.context import ServerContext
-from icaldav.server.http import (
-    DavHttpError,
-    get_request_segments,
-    is_valid_collection_segment,
-    parent_collection,
-    xml_response,
-)
+from icaldav.server.http import is_valid_collection_segment
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import check_privileges
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import (
+    DavHttpError,
+    get_request_segments,
+    xml_response,
+)
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
     enforce_write_locks,
@@ -32,7 +31,12 @@ from icaldav.webdav.server.locks import (
 )
 from icaldav.webdav.server.observers import notify_collection_created
 from icaldav.webdav.server.streams import read_xml_request_body
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.store.types import (
+    CollectionPath,
+    PropertyTag,
+    ResourcePath,
+    parent_collection,
+)
 from icaldav.webdav.xml.proppatch import build_proppatch_response_xml
 from icaldav.xml.proppatch import (
     encode_supported_calendar_component_set,

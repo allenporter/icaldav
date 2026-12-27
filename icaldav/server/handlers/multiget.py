@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import UTC, tzinfo
 
 from aiohttp import web
@@ -10,7 +9,6 @@ from aiohttp import web
 from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import ExpansionLimitError
 from icaldav.engine.models import CalendarMultigetQuery
-from icaldav.engine.property_specs import load_calendar_resource_target
 from icaldav.engine.reports import (
     build_multiget_prop_mode_multistatus,
     fetch_multiget_resources,
@@ -18,20 +16,19 @@ from icaldav.engine.reports import (
     resolve_collection_default_tz,
     resolve_multiget_resource_path,
 )
-from icaldav.server.collections import ensure_report_target
+from icaldav.server.collections import (
+    ensure_report_target,
+    snapshot_calendar_resource_targets,
+)
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.sync import validate_calendar_data_spec_http
 from icaldav.server.http import (
-    DavHttpError,
-    dav_error_response,
+    expansion_limit_response,
     multistatus_response,
     report_response,
-    request_origin,
 )
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.models import PropfindMode
-from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
-from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError
 from icaldav.webdav.server.access import (
     canonical_target_href,
@@ -41,6 +38,7 @@ from icaldav.webdav.server.access import (
     resolve_owner_href,
 )
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import DavHttpError, request_origin
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
@@ -65,32 +63,6 @@ async def require_leaf_calendar_resource(
     if res is None:
         raise DavHttpError(404, "Resource not found")
     return res
-
-
-async def snapshot_all_resource_targets(
-    ctx: ServerContext,
-    resources: Sequence[CalendarResource],
-    user_id: str | None,
-    owner_href: str | None,
-) -> tuple[dict[str, WebDavResourceTarget], bool]:
-    """Snapshot full metadata (props, ACL, locks) for `allprop`/`propname` evaluation."""
-    caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
-        ctx.principal_store, user_id
-    )
-    targets = {
-        res.href: await load_calendar_resource_target(
-            ctx.store,
-            res,
-            caller=caller,
-            owner_href=owner_href,
-            include_props=True,
-            include_acl=True,
-            include_locks=True,
-            principal_groups=caller_groups,
-        )
-        for res in resources
-    }
-    return targets, caller_known
 
 
 async def _resolve_default_tz(
@@ -198,8 +170,14 @@ async def handle_calendar_multiget(
         default_tz = await _resolve_default_tz(ctx, coll, query.calendar_data_spec)
         if query.prop_mode != PropfindMode.PROP:
             owner_href = await resolve_owner_href(webdav_ctx)
-            prop_mode_targets, caller_known = await snapshot_all_resource_targets(
-                ctx, found, current_user(request), owner_href
+            prop_mode_targets, caller_known = await snapshot_calendar_resource_targets(
+                ctx,
+                found,
+                current_user(request),
+                owner_href,
+                include_props=True,
+                include_acl=True,
+                include_locks=True,
             )
             prop_mode_ms = build_multiget_prop_mode_multistatus(
                 found,
@@ -218,7 +196,5 @@ async def handle_calendar_multiget(
             found, missing, query, default_tz=default_tz
         )
     except ExpansionLimitError:
-        return dav_error_response(
-            DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-        )
+        return expansion_limit_response()
     return report_response(result, base_path=ctx.base_path)
