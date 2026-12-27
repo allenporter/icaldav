@@ -25,13 +25,17 @@ from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.access import (
     canonical_target_href,
-    collection_href,
     has_any_privilege,
 )
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.http import dav_error_response, parse_depth_header
+from icaldav.webdav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    dav_error_response,
+    parse_depth_header,
+)
 from icaldav.webdav.server.locks import evaluate_if_header
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.namespaces import CALDAV, CalDavPrivilege
 from icaldav.xml.report import parse_free_busy_query
@@ -42,48 +46,25 @@ _FREE_BUSY_PRIVS = (
 )
 
 
-def _calendar_response(ics_body: str) -> web.Response:
-    """Return a 200 OK `text/calendar` response."""
-    return web.Response(
-        status=200,
-        text=ics_body,
-        content_type=CALENDAR_CONTENT_TYPE,
-        charset="utf-8",
-    )
-
-
-async def _handle_leaf_free_busy(
-    ctx: ServerContext,
+async def _parse_and_check_if(
     webdav_ctx: WebDavContext,
     request: web.Request,
-    collection_id: str,
-    resource_id: str,
+    target_href: str,
     body_bytes: bytes,
-) -> web.Response:
-    """Return 404 for missing/unauthorized leaf resources and 403 when authorized (RFC 4791 §7.10)."""
-    res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
-    if await webdav_ctx.store.get_resource_meta(res_path) is None:
-        return web.Response(status=404, text="Resource not found")
-    if not await has_any_privilege(
-        request, webdav_ctx, res_path.canonical, _FREE_BUSY_PRIVS
-    ):
-        return web.Response(status=404, text="Resource not found")
+    *,
+    parse_depth: bool,
+    not_found_text: str,
+) -> tuple[FreeBusyQuery, Depth]:
+    # RFC 4791 §7.10 opacity: return 404 identical to missing-target body when unauthorized.
+    if not await has_any_privilege(request, webdav_ctx, target_href, _FREE_BUSY_PRIVS):
+        raise DavHttpError(404, not_found_text)
+    depth = parse_depth_header(request) if parse_depth else Depth.ZERO
     try:
-        parse_free_busy_query(body_bytes)
+        query = parse_free_busy_query(body_bytes)
     except ValueError as err:
-        return web.Response(status=400, text=str(err))
-    await evaluate_if_header(
-        request, webdav_ctx, res_path.canonical, authorized_paths=()
-    )
-    if (
-        await ctx.store.get_collection_kind(res_path.collection_path)
-        != CollectionKind.CALENDAR
-    ):
-        return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
-    return web.Response(
-        status=403,
-        text="CALDAV:free-busy-query REPORT cannot be run on a calendar object resource",
-    )
+        raise DavHttpError(400, str(err)) from err
+    await evaluate_if_header(request, webdav_ctx, target_href, authorized_paths=())
+    return query, depth
 
 
 async def _evaluate_free_busy_response(
@@ -137,37 +118,11 @@ async def _evaluate_free_busy_response(
         return expansion_limit_response()
     except ValueError as err:
         return web.Response(status=400, text=str(err))
-
-    return _calendar_response(ics_body)
-
-
-async def _handle_root_or_principal_free_busy(
-    ctx: ServerContext,
-    webdav_ctx: WebDavContext,
-    request: web.Request,
-    body_bytes: bytes,
-) -> web.Response:
-    """Handle free-busy-query on root `/`, `/principals/`, and principal resources."""
-    target_href = canonical_target_href(request)
-    is_principal = target_href not in ("/", "/principals/")
-    if (
-        is_principal
-        and await ctx.principal_store.get_principal_by_path(target_href) is None
-    ):
-        return web.Response(status=404, text="Collection not found")
-    if not await has_any_privilege(request, webdav_ctx, target_href, _FREE_BUSY_PRIVS):
-        return web.Response(status=404, text="Collection not found")
-    depth = parse_depth_header(request)
-    try:
-        query = parse_free_busy_query(body_bytes)
-    except ValueError as err:
-        return web.Response(status=400, text=str(err))
-    await evaluate_if_header(request, webdav_ctx, target_href, authorized_paths=())
-    if is_principal:
-        return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
-    effective_depth = Depth.ZERO if target_href == "/principals/" else depth
-    return await _evaluate_free_busy_response(
-        ctx, webdav_ctx, request, None, query, effective_depth
+    return web.Response(
+        status=200,
+        text=ics_body,
+        content_type=CALENDAR_CONTENT_TYPE,
+        charset="utf-8",
     )
 
 
@@ -175,39 +130,74 @@ async def handle_free_busy_query(
     ctx: ServerContext,
     webdav_ctx: WebDavContext,
     request: web.Request,
-    collection_id: str,
-    resource_id: str,
     body_bytes: bytes,
 ) -> web.Response:
     """Evaluate a CALDAV:free-busy-query REPORT (RFC 4791 §7.10)."""
-    if resource_id:
+    req_target = request.get(REQUEST_TARGET_KEY)
+    target_href = canonical_target_href(request)
+
+    if (
+        req_target is not None
+        and req_target.segments
+        and not req_target.is_collection
+        and not req_target.is_principal
+    ):
         # RFC 4918 §10.2: ignore Depth on non-collection leaf targets.
-        return await _handle_leaf_free_busy(
-            ctx, webdav_ctx, request, collection_id, resource_id, body_bytes
+        res_path = req_target.resource_path
+        if await webdav_ctx.store.get_resource_meta(res_path) is None:
+            return web.Response(status=404, text="Resource not found")
+        await _parse_and_check_if(
+            webdav_ctx,
+            request,
+            res_path.canonical,
+            body_bytes,
+            parse_depth=False,
+            not_found_text="Resource not found",
+        )
+        if (
+            await ctx.store.get_collection_kind(res_path.collection_path)
+            != CollectionKind.CALENDAR
+        ):
+            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
+        return web.Response(
+            status=403,
+            text="CALDAV:free-busy-query REPORT cannot be run on a calendar object resource",
         )
 
-    if not collection_id:
-        return await _handle_root_or_principal_free_busy(
-            ctx, webdav_ctx, request, body_bytes
+    if req_target is None or req_target.is_principal or not req_target.segments:
+        is_principal = target_href not in ("/", "/principals/")
+        if (
+            is_principal
+            and await ctx.principal_store.get_principal_by_path(target_href) is None
+        ):
+            return web.Response(status=404, text="Collection not found")
+        query, depth = await _parse_and_check_if(
+            webdav_ctx,
+            request,
+            target_href,
+            body_bytes,
+            parse_depth=True,
+            not_found_text="Collection not found",
+        )
+        if is_principal:
+            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
+        effective_depth = Depth.ZERO if target_href == "/principals/" else depth
+        return await _evaluate_free_busy_response(
+            ctx, webdav_ctx, request, None, query, effective_depth
         )
 
-    coll = CollectionPath(path=f"/{collection_id}")
+    coll = req_target.collection_path
     coll_kind = await ctx.store.get_collection_kind(coll)
     if coll_kind is None:
         return web.Response(status=404, text="Collection not found")
-
-    # RFC 4791 §7.10 opacity: return 404 rather than 403 when the caller
-    # lacks read-free-busy / read privilege on the target collection.
-    target_href = collection_href(coll)
-    if not await has_any_privilege(request, webdav_ctx, target_href, _FREE_BUSY_PRIVS):
-        return web.Response(status=404, text="Collection not found")
-    depth = parse_depth_header(request)
-    try:
-        query = parse_free_busy_query(body_bytes)
-    except ValueError as err:
-        return web.Response(status=400, text=str(err))
-    await evaluate_if_header(request, webdav_ctx, target_href, authorized_paths=())
-
+    query, depth = await _parse_and_check_if(
+        webdav_ctx,
+        request,
+        target_href,
+        body_bytes,
+        parse_depth=True,
+        not_found_text="Collection not found",
+    )
     return await _evaluate_free_busy_response(
         ctx,
         webdav_ctx,

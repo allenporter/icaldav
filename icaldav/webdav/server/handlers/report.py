@@ -97,6 +97,25 @@ _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 _ParsedT = TypeVar("_ParsedT")
 
 
+async def parse_report_or_deny(
+    request: web.Request,
+    ctx: WebDavContext,
+    parser: Callable[[bytes], _ParsedT],
+    body_bytes: bytes,
+    *,
+    required_privs: Sequence[PropertyTag] = (_READ_PRIV,),
+) -> tuple[str, _ParsedT]:
+    """Parse a REPORT XML body, checking `required_privs` before surfacing 400 (RFC 4918 §8.1)."""
+    target_href = canonical_target_href(request)
+    try:
+        return target_href, parser(body_bytes)
+    except ValueError as err:
+        await check_privileges(
+            request, ctx, [(target_href, priv) for priv in required_privs]
+        )
+        raise DavHttpError(400, str(err)) from err
+
+
 class ReportHandler:
     """Handler for WebDAV `REPORT` requests with pluggable custom report dispatch."""
 
@@ -265,12 +284,9 @@ class ReportHandler:
     async def _handle_expand_property(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
-        target_href = canonical_target_href(request)
-        try:
-            specs = parse_expand_property(body_bytes)
-        except ValueError as err:
-            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-            return web.Response(status=400, text=str(err))
+        target_href, specs = await parse_report_or_deny(
+            request, self.ctx, parse_expand_property, body_bytes
+        )
         required_privs = required_privileges_for_props(
             [spec.tag for spec in specs], self.ctx.property_specs
         )
@@ -325,14 +341,12 @@ class ReportHandler:
         required_privs: Sequence[PropertyTag] = (_READ_PRIV,),
     ) -> tuple[str, _ParsedT, PropfindDeps]:
         """Parse body, enforce privileges/Depth:0/If, and return `(target_href, parsed, deps)`."""
-        target_href = canonical_target_href(request)
-        priv_checks = [(target_href, priv) for priv in required_privs]
-        try:
-            parsed = parser(body_bytes)
-        except ValueError as err:
-            await check_privileges(request, self.ctx, priv_checks)
-            raise DavHttpError(400, str(err)) from err
-        await check_privileges(request, self.ctx, priv_checks)
+        target_href, parsed = await parse_report_or_deny(
+            request, self.ctx, parser, body_bytes, required_privs=required_privs
+        )
+        await check_privileges(
+            request, self.ctx, [(target_href, priv) for priv in required_privs]
+        )
         self._require_principal_store()
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
