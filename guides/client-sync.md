@@ -12,7 +12,7 @@ For server-specific auth quirks and RFC 6578 fallback triggers, see [Server Comp
 | :--- | :--- |
 | `BasicAuth` | Most common for CalDAV—used by iCloud, Fastmail, Nextcloud, Radicale, and Mailbox.org (typically with an app-specific password over HTTPS). |
 | `OAuthAuth` | Required by Google Calendar and Microsoft 365; refreshes expiring tokens automatically when backed by `AuthStore`. |
-| `DigestAuth` | Default on fresh Baïkal and SabreDAV installs (RFC 7616 `qop="auth"`). |
+| `DigestAuth` | Challenge-response auth (RFC 7616 `qop="auth"`) that hashes credentials with a server nonce instead of sending passwords in cleartext; default on fresh Baïkal and SabreDAV installs (still prefer HTTPS). |
 | `BearerAuth` | Static bearer tokens or OAuth tokens already managed by your host application. |
 
 ```python
