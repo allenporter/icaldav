@@ -22,8 +22,8 @@ from icaldav.client.exceptions import (
     CalDavError,
     CalDavResponseTooLargeError,
 )
+from icaldav.server import CalendarLimits, create_app
 from icaldav.server.auth import HttpAuthConfig
-from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
@@ -999,10 +999,12 @@ async def test_list_calendars_parses_optional_calendar_limits() -> None:
         principal_store=InMemoryPrincipalStore([alice]),
         default_user="alice",
         owner_href=alice.principal_path,
-        min_date_time=datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
-        max_date_time=datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
-        max_instances=5,
-        max_attendees_per_instance=12,
+        limits=CalendarLimits(
+            min_date_time=datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
+            max_date_time=datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
+            max_instances=5,
+            max_attendees_per_instance=12,
+        ),
     )
     async with _client_for(app) as (client, base):
         calendars = await client.list_calendars(f"{base}/")

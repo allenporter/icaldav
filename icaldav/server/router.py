@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
 
 from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
@@ -189,10 +188,7 @@ class CalDavRouter:
         principal_store: PrincipalStore | None = None,
         *,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
-        min_date_time: datetime | None = None,
-        max_date_time: datetime | None = None,
-        max_instances: int | None = None,
-        max_attendees_per_instance: int | None = None,
+        limits: CalendarLimits | None = None,
         max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
         max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
         client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
@@ -204,21 +200,23 @@ class CalDavRouter:
     ) -> None:
         """Initialize `CalDavRouter` composing `WebDavRouter` with `CalDavPolicy`.
 
-        `base_path` is an optional decoded path-absolute mount prefix (e.g.
-        `"/dav"`). Outbound `<DAV:href>` values and `/.well-known/caldav`
-        redirect `Location` headers are prefixed while store and ACL keys remain
-        canonical. Mount with `parent.add_subapp(base_path, app)` (aiohttp's
-        `add_subapp` does not match prefixes containing spaces) or behind a
-        proxy forwarding `base_path` unchanged.
+        `limits` configures optional RFC 4791 §5.2.6–§5.2.9 calendar limits
+        (`min_date_time`, `max_date_time`, `max_instances`,
+        `max_attendees_per_instance`). `base_path` is an optional decoded
+        path-absolute mount prefix (e.g. `"/dav"`). Outbound `<DAV:href>`
+        values and `/.well-known/caldav` redirect `Location` headers are
+        prefixed while store and ACL keys remain canonical. Mount with
+        `parent.add_subapp(base_path, app)` (aiohttp's `add_subapp` does not
+        match prefixes containing spaces) or behind a proxy forwarding
+        `base_path` unchanged.
 
         `observers` registers optional `MutationObserver` instances notified
         after committed mutations (see `MutationObserver` and `guides/server.md`).
 
-        Raises `ValueError` if `base_path` is invalid, if any calendar limit
-        argument is invalid (naive/sub-second datetime, `min_date_time >
-        max_date_time`, or non-positive/boolean int), or if neither `auth` nor
-        `default_user` is configured. Raises `TypeError` if `store` does not
-        implement both `WebDavStore` and `AclStore`.
+        Raises `ValueError` if `base_path` is invalid, if any limit argument
+        is invalid, or if neither `auth` nor `default_user` is configured.
+        Raises `TypeError` if `store` does not implement both `WebDavStore`
+        and `AclStore`.
         """
         _validate_caldav_router_args(
             max_resource_size=max_resource_size,
@@ -228,12 +226,7 @@ class CalDavRouter:
             auth=auth,
             default_user=default_user,
         )
-        limits = CalendarLimits(
-            min_date_time=min_date_time,
-            max_date_time=max_date_time,
-            max_instances=max_instances,
-            max_attendees_per_instance=max_attendees_per_instance,
-        )
+        resolved_limits = limits if limits is not None else CalendarLimits()
         webdav_store, acl_store = _validate_caldav_store(store)
 
         normalized_owner_href = normalize_owner_href(owner_href)
@@ -248,10 +241,7 @@ class CalDavRouter:
         self.store = store
         self.principal_store = resolved_principal_store
         self.max_resource_size = max_resource_size
-        self.min_date_time = limits.min_date_time
-        self.max_date_time = limits.max_date_time
-        self.max_instances = limits.max_instances
-        self.max_attendees_per_instance = limits.max_attendees_per_instance
+        self.limits = resolved_limits
         self.max_multiget_hrefs = max_multiget_hrefs
         self.max_free_busy_instances = max_free_busy_instances
         self.client_max_size = client_max_size
@@ -264,13 +254,13 @@ class CalDavRouter:
             store=store,
             principal_store=resolved_principal_store,
             max_resource_size=max_resource_size,
-            calendar_limits=limits,
+            calendar_limits=resolved_limits,
             max_multiget_hrefs=max_multiget_hrefs,
             max_free_busy_instances=max_free_busy_instances,
             base_path=normalized_base_path,
         )
         self.policy = CalDavPolicy(
-            store, max_resource_size=max_resource_size, limits=limits
+            store, max_resource_size=max_resource_size, limits=resolved_limits
         )
         self.report_handler = ReportHandler(self.ctx)
         extensions = build_caldav_extensions(self.ctx, self.report_handler)
@@ -346,10 +336,7 @@ def create_app(
     principal_store: PrincipalStore | None = None,
     *,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
-    min_date_time: datetime | None = None,
-    max_date_time: datetime | None = None,
-    max_instances: int | None = None,
-    max_attendees_per_instance: int | None = None,
+    limits: CalendarLimits | None = None,
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
     max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
     client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
@@ -361,22 +348,20 @@ def create_app(
 ) -> web.Application:
     """Instantiate a `CalDavRouter` `aiohttp.web.Application` for `store`.
 
-    `base_path` specifies an optional decoded path-absolute mount prefix (see
-    `CalDavRouter`). `observers` registers optional post-commit `MutationObserver`
-    listeners. Raises `ValueError` if `base_path` is invalid, if any calendar
-    limit argument is invalid, or if neither `auth` nor `default_user` is
-    configured. Raises `TypeError` if `store` does not implement both
-    `WebDavStore` and `AclStore`. The returned app closes `store` and
-    `principal_store` on shutdown.
+    `limits` configures optional RFC 4791 §5.2.6–§5.2.9 calendar limits (see
+    `CalendarLimits`). `base_path` specifies an optional decoded path-absolute
+    mount prefix (see `CalDavRouter`). `observers` registers optional
+    post-commit `MutationObserver` listeners. Raises `ValueError` if
+    `base_path` is invalid, if any limit argument is invalid, or if neither
+    `auth` nor `default_user` is configured. Raises `TypeError` if `store`
+    does not implement both `WebDavStore` and `AclStore`. The returned app
+    closes `store` and `principal_store` on shutdown.
     """
     return CalDavRouter(
         store,
         principal_store=principal_store,
         max_resource_size=max_resource_size,
-        min_date_time=min_date_time,
-        max_date_time=max_date_time,
-        max_instances=max_instances,
-        max_attendees_per_instance=max_attendees_per_instance,
+        limits=limits,
         max_multiget_hrefs=max_multiget_hrefs,
         max_free_busy_instances=max_free_busy_instances,
         client_max_size=client_max_size,
