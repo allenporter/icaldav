@@ -11,7 +11,12 @@ import aiohttp
 from ical.calendar_stream import IcsCalendarStream
 from ical.exceptions import CalendarError
 
-from icaldav.cli.auth import add_auth_flags, is_loopback_host, warn_argv_secret
+from icaldav.cli.auth import (
+    add_auth_flags,
+    is_loopback_host,
+    prompt_secret,
+    warn_argv_secret,
+)
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.protocol import ICalComponent
@@ -133,6 +138,24 @@ def _require_tls_for_url(url: str, *, allow_insecure_http: bool) -> bool:
     return True
 
 
+def _resolve_basic_cli_auth(
+    cli_user: str | None, cli_pass: str | None, *, require_tls: bool
+) -> BasicAuth:
+    """Resolve explicit Basic Auth flags, falling back to env vars or TTY prompt."""
+    if cli_user is not None and cli_pass is None:
+        cli_pass = os.environ.get("ICALDAV_PASSWORD") or prompt_secret("Password: ")
+    if cli_pass is not None and cli_user is None:
+        cli_user = os.environ.get("ICALDAV_USERNAME") or None
+    if cli_user is None or cli_pass is None:
+        raise ValueError(
+            "Both --username and --password (or ICALDAV_USERNAME / ICALDAV_PASSWORD) "
+            "are required for Basic authentication."
+        )
+    if not cli_user:
+        raise ValueError("--username must not be empty.")
+    return BasicAuth(cli_user, cli_pass, require_tls=require_tls)
+
+
 def _resolve_cli_auth(
     args: argparse.Namespace, *, require_tls: bool
 ) -> AuthProvider | None:
@@ -150,13 +173,7 @@ def _resolve_cli_auth(
             raise ValueError("--token must not be empty.")
         return BearerAuth(cli_token)
     if cli_user is not None or cli_pass is not None:
-        if cli_user is None or cli_pass is None:
-            raise ValueError(
-                "Both --username and --password are required for Basic authentication."
-            )
-        if not cli_user:
-            raise ValueError("--username must not be empty.")
-        return BasicAuth(cli_user, cli_pass, require_tls=require_tls)
+        return _resolve_basic_cli_auth(cli_user, cli_pass, require_tls=require_tls)
     return None
 
 
