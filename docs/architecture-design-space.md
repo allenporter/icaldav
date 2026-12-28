@@ -1,6 +1,9 @@
-# Architecture Design Space & Codebase Quality Framework
+# Architecture Design Space & Codebase Quality Framework (Historical)
 
-This document codifies the architectural vision, decoupled Intermediate Representation (IR) engine design, and quality validation rules for `icaldav`.
+> [!NOTE]
+> This historical design proposal predates completion of the IR refactor. For the live layer DAG, enforced AST rules, and storage schemas, see [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
+
+This document codifies the original architectural vision for the decoupled Intermediate Representation (IR) engine design in `icaldav`.
 
 ---
 
