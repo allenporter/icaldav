@@ -76,7 +76,7 @@ Use `cal.add_event(...)`, `cal.edit_event(...)`, and `cal.delete_event(...)` (pl
 
 ### Embed a CalDAV server in `aiohttp`
 
-`MemoryStore`, `SQLiteStore`, and `FilesystemStore` all implement `AclStore`, so `create_app` requires either `default_user` (single-user development mode) or `auth=HttpAuthConfig(...)` (authenticated or explicit anonymous access). Otherwise it raises `ValueError` at startup instead of failing every request closed with `403`.
+Built-in stores (`MemoryStore`, `SQLiteStore`, `FilesystemStore`) enforce ACLs by default, so `create_app` requires either `default_user` (single-user development mode) or `auth=HttpAuthConfig(...)` (authenticated or explicit anonymous access). Otherwise it raises `ValueError` at startup instead of failing every request closed with `403`.
 
 ```python
 from aiohttp import web
@@ -106,7 +106,8 @@ ICALDAV_PASSWORD=secret icaldav serve --store sqlite --db calendar.db --user ali
 icaldav auth probe https://caldav.fastmail.com/dav/
 
 # List resources at an HTTPS server root
-icaldav client propfind https://caldav.example.com/dav/ --depth 1 -u alice -p secret
+ICALDAV_USERNAME=alice ICALDAV_PASSWORD=secret \
+  icaldav client propfind https://caldav.example.com/dav/ --depth 1
 ```
 
 `icaldav serve` defaults to an unauthenticated in-memory server bound to `127.0.0.1:8080` with `default_user="user"`. Pass `--store sqlite --db <path>` for persistence and `--user` with `ICALDAV_PASSWORD` for HTTP Basic Auth.

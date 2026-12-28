@@ -9,7 +9,7 @@
 1. Async CalDAV client and local-first sync engine (`icaldav.client`): autodiscovery (`CalDavClient.discover_calendars`, optional DNS SRV/TXT via `icaldav[dns]`), auth providers (`BasicAuth`, `DigestAuth`, `BearerAuth`, `OAuthAuth`, `probe_auth`), incremental `CalDavSyncManager` backed by `SyncCache` (`SQLiteSyncCache` or `MemorySyncCache`), local `ical` timeline queries, typed write-through CRUD (`CalDavCalendar.add_event` / `edit_event` / `delete_event` plus `*_todo` / `*_journal` with strong ETag conflict detection), and stateless or low-level `CalDavClient` requests.
 2. Embeddable CalDAV/WebDAV server (`icaldav.server`): `CalDavRouter`, `create_app`, and `CalDavRouter.create_asgi_app()` (`icaldav.server.asgi.AsgiApp`) composed over `WebDavRouter`, supporting `base_path` prefix mounting, `HttpAuthConfig` (Basic, Digest, Bearer), `PrincipalStore` (`InMemoryPrincipalStore` / `SQLitePrincipalStore`), `SQLiteStore` / `FilesystemStore` / `MemoryStore`, fail-closed RFC 3744 ACLs, locking, RFC 6578 sync tokens, and post-commit `MutationObserver` hooks. Startup raises `ValueError` unless `auth` or `default_user` is configured. Apps close `store` (and distinct closable `principal_store`) on shutdown.
 3. Standalone async WebDAV stack (`icaldav.webdav`): `WebDavClient` (streaming `open_get`/`put_stream`, locks, retries, `sync_collection`) and extensible `WebDavRouter` (`WebDavPolicy`, `WebDavExtensions`) with zero `ical` dependency.
-4. Companion CLI (`icaldav.cli`): `icaldav auth` (`login`, `status`, `logout`, `probe`, `oauth`), `icaldav serve` (`--host`, `--port`, `--store {memory,sqlite}`, `--db`, `--user`, `--password` / `ICALDAV_PASSWORD`), `icaldav client` (`propfind`, `mkcalendar`, `get`, `put`, `delete`, `query`, `multiget`), and `icaldav calendar` (`list`, `add-event`, `add-todo`, etc.).
+4. Companion CLI (`icaldav.cli`): `icaldav auth` (`login`, `status`, `logout`, `probe`, `oauth`), `icaldav serve` (`--host`, `--port`, `--store {memory,sqlite}`, `--db`, `--user`, `--password` / `ICALDAV_PASSWORD`), `icaldav client` (`propfind`, `mkcalendar`, `get`, `put`, `delete`, `query`, `multiget`), and `icaldav calendar` (`list-events`, `add-event`, `edit-event`, `delete-event`, `list-todos`, `add-todo`, `edit-todo`, `delete-todo`).
 
 ## Canonical Imports
 
@@ -18,9 +18,9 @@ Import client, server, store, and WebDAV types from their subpackages:
 - `icaldav.client`: `CalDavClient`, `CalDavCalendar`, `CalDavSyncManager`, `CalendarInfo`, `CalendarItem`, `SyncItemError`, `SyncPath`, `SyncResult`, plus submodules `exceptions`, `srv`, `sync`
 - `icaldav.webdav.client`: `WebDavClient`, `WebDavStreamResponse`, `AddMemberResult`, `LockResult`, `OptionsResult`, `RetryPolicy`
 - `icaldav.webdav.client.auth`: `BasicAuth`, `BearerAuth`, `DigestAuth`, `OAuthAuth`, `AuthStore`, `AuthProfile`, `probe_auth`, `authorize_url`, `exchange_code`, `fetch_code_from_callback`, `refresh_token`, `discover_oauth_config`, `auth_from_profile` (plus `AuthMethod`, `AuthProvider`, `AuthScheme`, `OAuthConfig`, `OAuthToken`, `DEFAULT_AUTH_PATH`, `KNOWN_OAUTH_ISSUERS`)
-- `icaldav.server`: `CalDavRouter`, `HttpAuthConfig`, `MutationObserver`, `create_app`, `asgi`, `auth`, `policy`
+- `icaldav.server`: `CalDavRouter`, `CalendarLimits`, `HttpAuthConfig`, `MutationObserver`, `create_app`, `asgi`, `auth`, `policy`
 - `icaldav.webdav.server`: `WebDavRouter`, `create_app`, `HttpAuthConfig`, `MutationObserver`, `WebDavPolicy`, `DefaultWebDavPolicy`, `WebDavExtensions`, `DavHttpError`, `DigestAlgorithm`, `DigestAuthProvider`, `DigestHa1Lookup`, `dict_basic_verifier`, `dict_bearer_verifier`, `dict_digest_verifier`
-- `icaldav.webdav.store`: `WebDavStore`, `WebDavStorage`, `WebDavStorageProvider`, `SQLiteStore`, `MemoryStore`, `DirectoryStore`, `WebDavPrincipal`, `WebDavPrincipalStore`, `SQLitePrincipalStore`, `MemoryPrincipalStore`
+- `icaldav.webdav.store`: `WebDavStore`, `WebDavStorage`, `SQLiteStore`, `MemoryStore`, `DirectoryStore`, `WebDavPrincipal`, `WebDavPrincipalStore`, `SQLitePrincipalStore`, `MemoryPrincipalStore`
 - `icaldav.store`: `CalendarStore`, `FilesystemStore`, `MemoryStore`, `SQLiteStore`, `PrincipalInfo`, `PrincipalStore`, `InMemoryPrincipalStore`, `SQLitePrincipalStore`, `default_principal`, `SyncCache`, `MemorySyncCache`, `SQLiteSyncCache`, `principal`, `sqlite_principal`, `types`
 
 ## Documentation
@@ -37,3 +37,4 @@ Import client, server, store, and WebDAV types from their subpackages:
 - [Contributor Rules](AGENTS.md): Engineering hygiene, RFC grounding, and test conventions.
 - [Spec Verification](tests/spec/README.md): Clean-room invariants, predicates, reference oracles, and quality ratchets.
 - [Live Interop Tests](tests/integration/README.md): Running client interop and spec checks against Radicale and Baïkal.
+- [API Reference](https://allenporter.github.io/icaldav/): Hosted `pdoc` reference for exact signatures, types, and module docstrings.
