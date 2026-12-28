@@ -13,7 +13,7 @@ import pytest
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.webdav.server import MutationObserver, WebDavRouter
 from icaldav.webdav.server.observers import MutationRecorder, emit_mutations
-from icaldav.webdav.store.memory_sidecars import MemoryLockStore
+from icaldav.webdav.store import MemoryLockStore, WebDavStorage
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -328,7 +328,9 @@ async def test_lock_unmapped_commit_conflict_and_unobserved_methods(
     """Unmapped LOCK emits put on commit and nothing on conflict; mapped LOCK/PROPPATCH stay silent."""
     obs = RecordingObserver()
     store = SQLiteStore(":memory:")
-    router = WebDavRouter(store, lock_store=MemoryLockStore(), observers=[obs])
+    router = WebDavRouter(
+        WebDavStorage(files=store, locks=MemoryLockStore()), observers=[obs]
+    )
     lock_body = build_lock_request_xml()
     proppatch_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'

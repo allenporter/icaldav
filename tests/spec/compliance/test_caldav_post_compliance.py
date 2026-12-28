@@ -24,9 +24,12 @@ from icaldav.webdav.protocol import (
 )
 from icaldav.webdav.server.auth import dict_basic_verifier
 from icaldav.webdav.server.router import WebDavRouter
-from icaldav.webdav.store.memory import MemoryWebDavStore
-from icaldav.webdav.store.memory_sidecars import MemoryAclStore
-from icaldav.webdav.store.types import CollectionPath
+from icaldav.webdav.store import (
+    CollectionPath,
+    MemoryAclStore,
+    MemoryWebDavStore,
+    WebDavStorage,
+)
 
 from ..caldav_bridge import (
     CalDavWireBridge,
@@ -665,8 +668,7 @@ async def test_i_post_001_webdav_router_top_level_slashless_non_leak() -> None:
     store = MemoryWebDavStore()
     await store.create_collection(CollectionPath(path="/private"))
     app = WebDavRouter(
-        store,
-        acl_store=MemoryAclStore(),
+        WebDavStorage(files=store, acls=MemoryAclStore()),
         principal_store=ps,
         auth=_STRICT_AUTH,
         owner_href="/principals/alice/",

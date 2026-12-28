@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
 from icaldav.webdav.protocol import Depth
@@ -446,3 +447,69 @@ class TransactionalStore(Protocol):
     def transaction(self, *, write: bool = False) -> AbstractAsyncContextManager[None]:
         """Run one or more store operations inside an atomic transaction."""
         ...
+
+
+@dataclass(frozen=True)
+class WebDavStorage:
+    """Explicit bundle of a `WebDavStore` with optional RFC sidecars and transaction coordinator.
+
+    When `transaction` is `None` and `files` implements `TransactionalStore` with
+    no external sidecars, `resolve_storage()` uses `files` as the transaction
+    coordinator automatically. Only pass an explicit `transaction` alongside
+    external sidecars when those sidecars share the same underlying connection
+    and are already initialized (passing a separate same-file SQLite sidecar
+    under an outer SQLite write transaction can deadlock).
+    """
+
+    files: WebDavStore
+    properties: PropertyStore | None = None
+    locks: LockStore | None = None
+    acls: AclStore | None = None
+    sync: SyncStore | None = None
+    transaction: TransactionalStore | None = None
+
+
+@runtime_checkable
+class WebDavStorageProvider(Protocol):
+    """Contract for all-in-one stores that build a unified `WebDavStorage` bundle."""
+
+    def as_storage(
+        self,
+        *,
+        properties: bool = True,
+        locks: bool = True,
+        acls: bool = False,
+        sync: bool = True,
+    ) -> WebDavStorage:
+        """Return a `WebDavStorage` wiring this store's enabled capabilities."""
+        ...
+
+
+def resolve_storage(
+    storage: WebDavStorage | WebDavStorageProvider | WebDavStore,
+    *,
+    enable_acls: bool,
+) -> WebDavStorage:
+    """Normalize a `WebDavStorage`, `WebDavStorageProvider`, or bare `WebDavStore`."""
+    if isinstance(storage, WebDavStorage):
+        if (
+            storage.transaction is None
+            and isinstance(storage.files, TransactionalStore)
+            and all(
+                sidecar is None or sidecar is storage.files
+                for sidecar in (
+                    storage.properties,
+                    storage.locks,
+                    storage.acls,
+                    storage.sync,
+                )
+            )
+        ):
+            return replace(storage, transaction=storage.files)
+        return storage
+    if isinstance(storage, WebDavStorageProvider):
+        return storage.as_storage(acls=enable_acls)
+    return WebDavStorage(
+        files=storage,
+        transaction=storage if isinstance(storage, TransactionalStore) else None,
+    )

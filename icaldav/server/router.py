@@ -40,6 +40,9 @@ from icaldav.webdav.store.protocols import (
     LockStore,
     PropertyStore,
     SyncStore,
+    TransactionalStore,
+    WebDavStorage,
+    WebDavStorageProvider,
     WebDavStore,
 )
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
@@ -284,12 +287,20 @@ class CalDavRouter:
         self.report_handler = ReportHandler(self.ctx)
         extensions = build_caldav_extensions(self.ctx, self.report_handler)
 
+        storage = (
+            store.as_storage(acls=True)
+            if isinstance(store, WebDavStorageProvider)
+            else WebDavStorage(
+                files=webdav_store,
+                properties=store if isinstance(store, PropertyStore) else None,
+                locks=store if isinstance(store, LockStore) else None,
+                acls=acl_store,
+                sync=store if isinstance(store, SyncStore) else None,
+                transaction=store if isinstance(store, TransactionalStore) else None,
+            )
+        )
         self.webdav_router = WebDavRouter(
-            webdav_store,
-            property_store=store if isinstance(store, PropertyStore) else None,
-            lock_store=store if isinstance(store, LockStore) else None,
-            acl_store=acl_store,
-            sync_store=store if isinstance(store, SyncStore) else None,
+            storage,
             principal_store=resolved_principal_store,
             policy=self.policy,
             extensions=extensions,

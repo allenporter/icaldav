@@ -41,6 +41,7 @@ from icaldav.store.sqlite_webdav import (
 )
 from icaldav.store.types import CalendarResource, CollectionKind, SyncChanges
 from icaldav.webdav.protocol import Depth
+from icaldav.webdav.store.protocols import WebDavStorage
 from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE, SQLiteBase
 from icaldav.webdav.store.sqlite_sidecars import (
     SQLiteAclMixin,
@@ -424,3 +425,21 @@ class SQLiteStore(
                 max_age=self._tombstone_max_age,
                 max_per_collection=self._tombstone_max_per_collection,
             )
+
+    def as_storage(
+        self,
+        *,
+        properties: bool = True,
+        locks: bool = True,
+        acls: bool = False,
+        sync: bool = True,
+    ) -> WebDavStorage:
+        """Return a unified `WebDavStorage` bundle sharing this store's transaction."""
+        return WebDavStorage(
+            files=self,
+            properties=self if properties else None,
+            locks=self if locks else None,
+            acls=self if acls else None,
+            sync=self if sync else None,
+            transaction=self,
+        )

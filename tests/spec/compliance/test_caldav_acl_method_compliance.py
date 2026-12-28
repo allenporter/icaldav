@@ -418,7 +418,6 @@ async def test_i_acl_003_no_abstract_privilege_rejected(
     )
     app = WebDavRouter(
         store,
-        acl_store=store,
         principal_store=principals,
         default_user="user",
         extensions=WebDavExtensions(supported_privileges=abstract_tree),

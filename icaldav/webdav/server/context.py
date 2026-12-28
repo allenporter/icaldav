@@ -41,10 +41,10 @@ class WebDavContext:
           `COPY`, `MOVE`, `PROPPATCH`, `LOCK`, `UNLOCK`, `ACL`) enter
           `locked_transaction(write=True)`, which acquires `write_lock`
           (preventing in-process ancestor/descendant hierarchy races such as
-          `DELETE /a` racing `PUT /a/b.txt`) and, when `store` implements
-          `TransactionalStore` with no external sidecars, opens
-          `store.transaction(write=True)` (serializing separate router
-          instances or processes sharing a database file). Root
+          `DELETE /a` racing `PUT /a/b.txt`) and, when `self.transaction` is
+          configured, opens `self.transaction.transaction(write=True)`
+          (serializing separate router instances or processes sharing a database
+          file). Root
           `MKCOL`/`DELETE` rejections and reserved `COPY`/`MOVE` rejections do
           not enter `write=True`, and `GET`, `HEAD`, `PROPFIND`, and `REPORT`
           reads remain lock-free.
@@ -63,6 +63,7 @@ class WebDavContext:
     lock_store: LockStore | None = None
     acl_store: AclStore | None = None
     sync_store: SyncStore | None = None
+    transaction: TransactionalStore | None = None
     principal_store: WebDavPrincipalStore | None = None
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
     owner_href: str | None = None
@@ -78,23 +79,13 @@ class WebDavContext:
 
     @asynccontextmanager
     async def locked_transaction(self, *, write: bool) -> AsyncGenerator[None]:
-        """Acquire `write_lock` and, for unified transactional stores, a DB transaction.
-
-        Skips opening `store.transaction(...)` when external sidecars are wired
-        so separate sidecars sharing a database file without `base=` cannot
-        self-deadlock on SQLite's single writer lock, and uninitialized
-        `base=store` sidecars cannot hit read-only init errors or
-        `_schema_lock` inversion.
-        """
-        unified_tx = (
-            isinstance(self.store, TransactionalStore)
-            and self.external_property_store is None
-            and self.external_acl_store is None
-            and self.external_lock_store is None
-            and self.external_sync_store is None
-        )
+        """Acquire `write_lock` and, when configured, `self.transaction`."""
         async with self.write_lock:
-            tx = self.store.transaction(write=write) if unified_tx else nullcontext()
+            tx = (
+                self.transaction.transaction(write=write)
+                if self.transaction is not None
+                else nullcontext()
+            )
             async with tx:
                 yield
 

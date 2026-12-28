@@ -13,8 +13,13 @@ from icaldav.webdav.server import (
     DefaultWebDavPolicy,
     WebDavRouter,
 )
-from icaldav.webdav.store.memory_sidecars import MemoryLockStore
-from icaldav.webdav.store.types import CollectionPath, ResourceMeta, ResourcePath
+from icaldav.webdav.store import (
+    CollectionPath,
+    MemoryLockStore,
+    ResourceMeta,
+    ResourcePath,
+    WebDavStorage,
+)
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
 from tests.webdav.test_minimal_virtual_fs import MinimalVirtualFsStore
 
@@ -108,8 +113,7 @@ async def test_virtual_fs_streaming_range_nosniff_locks_and_policy(
     await store.create_collection(CollectionPath(path="/Archive"))
 
     router = WebDavRouter(
-        store,
-        lock_store=MemoryLockStore(),
+        WebDavStorage(files=store, locks=MemoryLockStore()),
         policy=SupernotePolicy(),
         max_resource_size=4 * 1024 * 1024,
     )

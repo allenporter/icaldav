@@ -34,12 +34,13 @@ from pathlib import Path
 
 from aiohttp import web
 
-from icaldav.webdav.server.router import create_app
-from icaldav.webdav.store.memory import MemoryWebDavStore
-from icaldav.webdav.store.memory_sidecars import (
+from icaldav.webdav.server import create_app
+from icaldav.webdav.store import (
     MemoryLockStore,
     MemoryPropertyStore,
     MemorySyncStore,
+    MemoryWebDavStore,
+    WebDavStorage,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -217,10 +218,12 @@ async def _run_suite_async(
 ) -> tuple[SuiteResult, str]:
     """Run one `litmus` suite against a fresh in-process `WebDavRouter`."""
     app = create_app(
-        MemoryWebDavStore(),
-        property_store=MemoryPropertyStore(),
-        lock_store=MemoryLockStore(),
-        sync_store=MemorySyncStore(),
+        WebDavStorage(
+            files=MemoryWebDavStore(),
+            properties=MemoryPropertyStore(),
+            locks=MemoryLockStore(),
+            sync=MemorySyncStore(),
+        ),
         default_user="user",
     )
     runner = web.AppRunner(app)
