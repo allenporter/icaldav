@@ -4,36 +4,36 @@ Six design trade-offs guide `icaldav`'s public API, protocol behavior, architect
 
 ## High-Level Defaults With Low-Level Escape Hatches
 
-Keep the common case concise, typed, and hard to misuse while keeping protocol primitives accessible. High-level entry points (`CalDavCalendar`, `discover_calendars`, `create_app`, `SQLiteSyncCache`) handle discovery, sync fallbacks, strong ETags, and store cleanup automatically. Callers who need raw `.ics` control or custom WebDAV wiring can drop down directly to `CalDavClient`, `CalDavRouter`, `WebDavClient`, and `WebDavRouter`. Public APIs return typed `ical` models and `StrEnum` wire tokens rather than raw XML or unparsed strings.
+Keep the common case concise, strongly typed, and hard to misuse while keeping protocol primitives accessible. High-level entry points handle discovery, sync fallbacks, conflict safety, and resource cleanup automatically; callers who need raw iCalendar control or custom DAV wiring can drop down to the lower-level client and server layers without fighting the abstraction. Prefer typed domain models and wire tokens over raw XML or unparsed strings.
 
 ## Strict Server, Tolerant Client
 
-Ground protocol behavior in verbatim RFC text (RFC 4791, 4918, 3744, 6578, 5397, 6764, 7809) rather than folklore. When standards and real-world servers diverge, the server and client follow different rules:
+Ground protocol behavior in verbatim RFC text rather than folklore. When standards and real-world deployments diverge, the server and client follow different rules:
 
 | Side | Rule |
 | :--- | :--- |
-| Server (`CalDavRouter`, `WebDavRouter`) | Emit and enforce verbatim RFC `MUST`/`SHALL` requirements. Never relax server correctness to mirror a broken client or server. |
-| Client (`CalDavClient`, `CalDavSyncManager`) | Absorb documented provider quirks at the edges through explicit fallbacks (RFC 6578 to ETag diff, combined or missing `WWW-Authenticate` headers, weak-ETag resolution, redirect chains) without silently losing or corrupting data. |
+| Server | Emit and enforce verbatim RFC `MUST`/`SHALL` requirements. Never relax server correctness to mirror a broken client or server. |
+| Client | Absorb documented third-party server quirks at the edges through explicit fallbacks without silently losing or corrupting data. |
 
-Model RFC-permitted choices (`SHOULD`/`MAY`) explicitly as policy modes, treat `ical` as the single source of truth for RFC 5545 validity, and prove compliance externally (`litmus`, `CalDAVTester`, `caldav-server-tester`, live Radicale and Baïkal interop) without masking wire bugs in tests.
+Model RFC-permitted choices (`SHOULD`/`MAY`) explicitly rather than baking in silent assumptions, treat `ical` as the single source of truth for iCalendar validity, and prove compliance against external test suites and live servers without masking wire bugs in tests.
 
 ## Local-First Predictability for Synced Clients
 
-Real-world CalDAV servers disagree widely on server-side `calendar-query` filtering and recurrence expansion. For synced clients, `icaldav` spends modest local SQLite storage to pull raw `.ics` incrementally into a `SyncCache` and evaluates timelines locally via `ical`. Single malformed `.ics` items surface in `SyncResult.errors` so they never abort valid items or stall sync-token progress.
+Real-world CalDAV servers disagree widely on server-side filtering and recurrence expansion. For synced clients, `icaldav` spends modest local storage to pull changes incrementally and evaluates timelines locally via `ical`. Single malformed items surface as per-item errors so one bad entry never aborts valid items or stalls sync progress.
 
-Callers who want stateless live requests can omit `store` on `CalDavCalendar`, and `CalDavRouter` implements spec-compliant `calendar-query` and `free-busy-query` on the server side.
+Stateless live requests remain available for callers that do not want local state, and the server implements spec-compliant query and free-busy evaluation.
 
 ## Embeddable by Design, Minimal by Scope
 
-`icaldav` fits inside a host Python application's framework, authentication, and storage layer. Mount it under any `base_path` in `aiohttp` or ASGI 3.0 applications, supply custom `CalendarStore` or `PrincipalStore` implementations decoupled from HTTP, and subscribe to post-commit `MutationObserver` hooks so the host app owns its domain state.
+`icaldav` fits inside a host Python application's web framework, authentication, and storage layer. It mounts under any URL prefix, keeps storage contracts decoupled from HTTP, and exposes post-commit mutation hooks so the host app owns its domain state.
 
-Keep runtime dependencies lean (`aiohttp`, `aiosqlite`, `ical`, plus optional `dnspython`), require a concrete caller before adding new store backends or abstractions, and stay async-native on Python 3.12+.
+Keep runtime dependencies lean, require a concrete caller before adding new storage backends or abstractions, and stay async-native.
 
 | Explicit Non-Goal | Boundary |
 | :--- | :--- |
 | Turnkey groupware | No web UI, user-management admin panel, or built-in TLS termination (delegate TLS to reverse proxies or host servers). |
 | Synchronous wrapper API | Async-native only; no blocking compatibility layer. |
-| Scheduling or iCalendar parsing | RFC 6638 scheduling/iTIP is out of scope, and RFC 5545 parsing/recurrence evaluation belongs in `ical`. |
+| Scheduling or iCalendar parsing | Calendar scheduling/iTIP is out of scope, and iCalendar parsing and recurrence evaluation belong in `ical`. |
 
 ## Safe, Bounded Defaults
 
@@ -41,12 +41,12 @@ Refuse unsafe configurations at startup, surface concurrent edit conflicts loudl
 
 | Area | Default Behavior |
 | :--- | :--- |
-| Security | Require explicit `auth` or `default_user` on ACL-backed servers at startup, deny unknown authenticated principals (`403`), enforce TLS for HTTP Basic Auth, strip `Authorization` on cross-origin redirects, and route XML parsing through a single hardened codec entry point. |
-| Concurrency | Enforce strong `If-Match` ETags on client writes and raise `CalDavPreconditionError` on HTTP `412` rather than silently overwriting edits from another client. |
-| Resource bounds | Cap resource sizes, XML payloads, multiget href counts, free-busy recurrence expansions, request timeouts, redirect hops, and tombstone retention, and stream arbitrary WebDAV bodies. |
+| Security | Fail closed when authentication or access control is misconfigured, deny unknown authenticated principals, require TLS for cleartext credential schemes, strip credentials on cross-origin redirects, and route all XML parsing through a single hardened entry point. |
+| Concurrency | Enforce strong conditional-write checks on client edits and fail loudly on conflict rather than silently overwriting edits from another client. |
+| Resource bounds | Cap resource sizes, XML payloads, batch query sizes, recurrence expansions, request timeouts, redirect hops, and tombstone retention, and stream arbitrary WebDAV bodies. |
 
 ## Mechanically Enforced Boundaries and Narrow Public Contracts
 
-Enforce architectural boundaries in CI instead of relying on tribal knowledge. Keep layers acyclic (`protocol` -> `store` -> `engine` -> `xml` -> `server`/`client`) and keep `icaldav.webdav` free of any `ical` dependency so WebDAV stays independently reusable and testable.
+Enforce architectural boundaries in CI instead of relying on tribal knowledge. Keep package layers strictly acyclic and keep the generic WebDAV stack free of CalDAV or iCalendar dependencies so it stays independently reusable and testable.
 
-Only symbols exported in package `__all__` lists are public API; internal modules may change freely. Pre-1.0, fix flawed abstractions directly rather than layering compatibility shims.
+Only explicitly exported symbols are public API; internal modules may change freely. Pre-1.0, fix flawed abstractions directly rather than layering compatibility shims.
