@@ -592,7 +592,13 @@ async def test_sync_collection_403_keeps_auth_error(
     assert exc_info.value.status == 403
 
 
-@pytest.mark.parametrize("status", [409, 412])
+@pytest.mark.parametrize(
+    ("status", "expected_exc"),
+    [
+        (409, aiohttp.ClientResponseError),
+        (412, CalDavPreconditionError),
+    ],
+)
 @pytest.mark.parametrize(
     ("body", "headers"),
     [
@@ -600,18 +606,19 @@ async def test_sync_collection_403_keeps_auth_error(
         (b"not-valid-gzip", {"Content-Encoding": "gzip"}),
     ],
 )
-async def test_sync_collection_409_412_without_dav_error_keeps_response_error(
+async def test_sync_collection_409_412_without_dav_error_classification(
     status: int,
+    expected_exc: type[aiohttp.ClientResponseError] | type[CalDavPreconditionError],
     body: bytes,
     headers: dict[str, str],
 ) -> None:
-    """409/412 responses without a `<DAV:error>` body still raise aiohttp.ClientResponseError."""
+    """Bare 409 stays ClientResponseError while bare 412 raises CalDavPreconditionError."""
 
     async def handle_report(_request: web.Request) -> web.Response:
         return web.Response(status=status, body=body, headers=headers)
 
     async with _report_client(handle_report) as (client, url):
-        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+        with pytest.raises(expected_exc) as exc_info:
             await client.sync_collection(url, sync_token="data:,1")
 
     assert exc_info.value.status == status
@@ -1525,7 +1532,7 @@ async def test_xml_request_allows_unlimited_size_when_none() -> None:
         (403, CalDavAuthError, False),
         (409, aiohttp.ClientResponseError, False),
         (409, aiohttp.ClientResponseError, True),
-        (412, aiohttp.ClientResponseError, False),
+        (412, CalDavPreconditionError, False),
     ],
     ids=[
         "403-content-length",
@@ -1720,7 +1727,7 @@ async def test_client_put_if_none_match_star_loopback() -> None:
         await client.mkcalendar(cal_url)
         item_url = str(server.make_url("/cal/ev.ics"))
         assert await client.put_resource(item_url, ics, if_none_match="*")
-        with pytest.raises(aiohttp.ClientResponseError) as exc:
+        with pytest.raises(CalDavPreconditionError) as exc:
             await client.put_resource(item_url, ics, if_none_match="*")
 
     assert exc.value.status == 412

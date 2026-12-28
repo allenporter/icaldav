@@ -16,7 +16,11 @@ from ical.types import Range, Recur
 
 from icaldav.client.calendar import CalDavCalendar, CalendarItem
 from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import CalDavError, CalDavNeedPrivilegesError
+from icaldav.client.exceptions import (
+    CalDavError,
+    CalDavNeedPrivilegesError,
+    CalDavPreconditionError,
+)
 from icaldav.client.resources import (
     build_new_resource,
     parse_resource_components,
@@ -83,7 +87,7 @@ async def test_event_crud_roundtrip_and_vtimezone(harness: CalendarHarness) -> N
     assert updated.item.sequence == 1
     assert updated.etag != created.etag
 
-    with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+    with pytest.raises(CalDavPreconditionError) as exc_info:
         await harness.cal.edit_event(
             "ev-1", Event(summary="Stale"), href=created.href, etag=created.etag
         )
@@ -231,7 +235,7 @@ async def test_this_and_future_split_and_definite_412_rollback(
     assert orig.item.rrule is not None
     assert orig.item.rrule.until is not None
 
-    with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+    with pytest.raises(CalDavPreconditionError) as exc_info:
         await harness.cal.edit_event(
             "series-2",
             Event(uid="series-3", summary="Should Roll Back"),
@@ -340,7 +344,7 @@ async def test_this_and_future_retry_policy_412_keeps_split_resource() -> None:
     ):
         url = str(server.make_url("/work/"))
         cal = CalDavCalendar(client, url)
-        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+        with pytest.raises(CalDavPreconditionError) as exc_info:
             await cal.edit_event(
                 "ret-1",
                 Event(uid="ret-2", summary="Split"),

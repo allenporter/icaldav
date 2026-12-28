@@ -1,4 +1,4 @@
-"""Shared conditional PUT/DELETE, 412 conflict translation, and split-commit helpers."""
+"""Shared conditional PUT/DELETE and split-commit helpers."""
 
 from __future__ import annotations
 
@@ -51,17 +51,6 @@ class CommitResult[T: (Event, Todo, Journal)]:
     split: CommittedResource[T] | None = None
 
 
-def precondition_412_error(err: ClientResponseError) -> CalDavPreconditionError:
-    """Build a `CalDavPreconditionError` preserving the final URL from a bare HTTP 412."""
-    url = str(err.request_info.real_url)
-    message = (
-        f"Precondition failed for {url} (HTTP 412): {err.message}"
-        if err.message
-        else f"Precondition failed for {url} (HTTP 412)"
-    )
-    return CalDavPreconditionError(url=url, status=412, message=message)
-
-
 def _require_strong_etag(etag: str, *, context: str) -> str:
     """Require a non-empty strong ETag per RFC 4791 §5.3.4."""
     clean_etag = require_non_empty_etag(etag, context=context)
@@ -107,41 +96,6 @@ async def _rollback_split(
             split_url,
             exc_info=True,
         )
-
-
-async def put_with_conflict(
-    client: CalDavClient,
-    url: str,
-    ics_data: str,
-    *,
-    etag: str | None = None,
-    if_none_match: str | None = None,
-    translate_412: bool,
-) -> str:
-    """Execute conditional `PUT`, optionally translating bare HTTP 412 to `CalDavPreconditionError`."""
-    try:
-        return await client.put_resource(
-            url, ics_data, etag=etag, if_none_match=if_none_match
-        )
-    except ClientResponseError as err:
-        if translate_412 and err.status == 412:
-            raise precondition_412_error(err) from err
-        raise
-
-
-async def delete_with_conflict(
-    client: CalDavClient,
-    url: str,
-    *,
-    etag: str,
-) -> None:
-    """Execute conditional `DELETE`, translating bare HTTP 412 to `CalDavPreconditionError`."""
-    try:
-        await client.delete_resource(url, etag=etag)
-    except ClientResponseError as err:
-        if err.status == 412:
-            raise precondition_412_error(err) from err
-        raise
 
 
 async def fetch_strong_put_state(
@@ -193,17 +147,13 @@ async def commit_edit_plan[T: (Event, Todo, Journal)](
     orig_etag: str,
     *,
     new_resource_url: Callable[[], str],
-    refresh_split_on_non_strong: bool,
-    translate_412: bool,
 ) -> CommitResult[T]:
     """Commit a single-resource or `THIS_AND_FUTURE` split `EditPlan` with safe rollback."""
     if plan.split is None:
-        updated_etag = await put_with_conflict(
-            client,
+        updated_etag = await client.put_resource(
             orig_url,
             plan.primary.ics_data,
             etag=orig_etag,
-            translate_412=translate_412,
         )
         return CommitResult(
             primary=CommittedResource(
@@ -219,19 +169,15 @@ async def commit_edit_plan[T: (Event, Todo, Journal)](
             f"Cannot safely split recurring series at {orig_url} with weak ETag {orig_etag!r}"
         )
     split_url = new_resource_url()
-    split_etag = await put_with_conflict(
-        client,
+    split_etag = await client.put_resource(
         split_url,
         plan.split.ics_data,
         if_none_match="*",
-        translate_412=translate_412,
     )
     split_ics = plan.split.ics_data
     split_item = plan.split.item
     # Refresh weak/missing split ETags before the original PUT so definite-412 rollback can DELETE.
-    if refresh_split_on_non_strong and (
-        not split_etag.strip() or is_weak_etag(split_etag)
-    ):
+    if not split_etag.strip() or is_weak_etag(split_etag):
         split_ics, split_etag, split_item = await resolve_put_state(
             client,
             component_type,
@@ -243,12 +189,10 @@ async def commit_edit_plan[T: (Event, Todo, Journal)](
             recurrence_id=None,
         )
     try:
-        updated_orig_etag = await put_with_conflict(
-            client,
+        updated_orig_etag = await client.put_resource(
             orig_url,
             plan.primary.ics_data,
             etag=orig_etag,
-            translate_412=translate_412,
         )
     except Exception as err:
         if _can_safely_rollback(client, err):

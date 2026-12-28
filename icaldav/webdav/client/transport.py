@@ -79,7 +79,7 @@ class RetryPolicy:
     Non-replayable streaming request bodies and TLS/certificate errors are never retried.
     """
 
-    max_retries: int = 0
+    max_retries: int = 3
     backoff_factor: float = 0.5
     max_backoff: float = 30.0
     retry_statuses: AbstractSet[int] = DEFAULT_RETRY_STATUSES
@@ -553,13 +553,22 @@ class WebDavTransport:
         Raises:
             WebDavNeedPrivilegesError: On HTTP 403 carrying `<DAV:need-privileges>`
                 (subclass of `WebDavAuthError`).
-            WebDavPreconditionError: On HTTP 400/403/409/412/422/423/507 carrying a
-                matching `<DAV:error>` body (unrecognized 403 bodies stay `WebDavAuthError`).
+            WebDavPreconditionError: On HTTP 412 (with or without a `<DAV:error>` body),
+                and on HTTP 400/403/409/422/423/507 carrying a matching `<DAV:error>`
+                body (unrecognized 403 bodies stay `WebDavAuthError`).
             WebDavAuthError: If HTTP status is 401 or any remaining 403.
             aiohttp.ClientResponseError: For other 4xx/5xx or mismatched status codes.
         """
         if resp.status in _PRECONDITION_STATUSES:
             await _check_precondition_error(resp, self._error_classes)
+        if resp.status == 412:
+            url = str(resp.url)
+            message = (
+                f"Precondition failed for {url} (HTTP 412): {resp.reason}"
+                if resp.reason
+                else f"Precondition failed for {url} (HTTP 412)"
+            )
+            raise WebDavPreconditionError(url=url, status=412, message=message)
         if resp.status in (401, 403):
             challenges: list[str] = []
             if HttpHeader.WWW_AUTHENTICATE in resp.headers:

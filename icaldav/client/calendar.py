@@ -17,9 +17,7 @@ from ical.types import Range
 from icaldav.client.client import CalDavClient
 from icaldav.client.commit import (
     commit_edit_plan,
-    delete_with_conflict,
     fetch_strong_put_state,
-    put_with_conflict,
     resolve_put_state,
 )
 from icaldav.client.exceptions import CalDavError
@@ -258,13 +256,11 @@ class CalDavCalendar:
         etag: str | None = None,
         if_none_match: str | None = None,
     ) -> CalendarItem[_ComponentT]:
-        returned_etag = await put_with_conflict(
-            self.client,
+        returned_etag = await self.client.put_resource(
             url,
             built.ics_data,
             etag=etag,
             if_none_match=if_none_match,
-            translate_412=(self.store is not None),
         )
         if self.store is None:
             return CalendarItem(href=url, etag=returned_etag, item=built.item)
@@ -299,11 +295,9 @@ class CalDavCalendar:
         )
 
     async def _delete_and_uncache(self, url: str, etag: str) -> None:
+        await self.client.delete_resource(url, etag=etag)
         if self.store is not None:
-            await delete_with_conflict(self.client, url, etag=etag)
             await self.store.delete_resource(ResourcePath.parse(url))
-        else:
-            await self.client.delete_resource(url, etag=etag)
 
     async def _edit_recur_item[T: (Event, Todo, Journal)](
         self,
@@ -327,7 +321,6 @@ class CalDavCalendar:
             recurrence_id=recurrence_id,
             recurrence_range=recurrence_range,
         )
-        is_synced = self.store is not None
         committed = await commit_edit_plan(
             self.client,
             component_type,
@@ -335,8 +328,6 @@ class CalDavCalendar:
             orig_url,
             orig_etag,
             new_resource_url=self._new_resource_url,
-            refresh_split_on_non_strong=is_synced,
-            translate_412=is_synced,
         )
         if self.store is None:
             target = (
@@ -416,12 +407,10 @@ class CalDavCalendar:
             await self._delete_and_uncache(target_url, target_etag)
             return
 
-        returned_etag = await put_with_conflict(
-            self.client,
+        returned_etag = await self.client.put_resource(
             target_url,
             updated_ics,
             etag=target_etag,
-            translate_412=(self.store is not None),
         )
         if self.store is None:
             return

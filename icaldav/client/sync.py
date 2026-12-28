@@ -416,6 +416,12 @@ class CalDavSyncManager:
         except (CalDavAuthError, CalDavResponseTooLargeError):
             raise
         except CalDavPreconditionError as err:
+            if err.status == 412 and not err.conditions:
+                _LOGGER.debug(
+                    "RFC 6578 sync-collection returned bare HTTP 412; falling back to ETag diff (%s)",
+                    err,
+                )
+                return None, None
             if not any(tag in _SYNC_PRECONDITION_TAGS for tag in err.conditions):
                 raise
             _LOGGER.debug(

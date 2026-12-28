@@ -9,7 +9,7 @@ RFC References:
 import aiohttp
 import pytest
 
-from icaldav.client.exceptions import CalDavMultiStatusError
+from icaldav.client.exceptions import CalDavMultiStatusError, CalDavPreconditionError
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DAV, DavProp, Depth, Overwrite
 from icaldav.webdav.store.types import PropertyTag
@@ -97,7 +97,7 @@ async def test_loopback_calendar_collection_copy_depth_and_overwrite(
     assert {item.href for item in full_items} == {"/full/", "/full/e1.ics"}
 
     # Overwrite: F fails with 412 when destination already exists.
-    with pytest.raises(aiohttp.ClientResponseError) as exc_412:
+    with pytest.raises(CalDavPreconditionError) as exc_412:
         await client.copy_collection(src_url, full_url, overwrite=Overwrite.FALSE)
     assert exc_412.value.status == 412
 
@@ -132,7 +132,7 @@ async def test_loopback_calendar_collection_move_and_overwrite(
     assert {item.href for item in dst_items} == {"/cal-dst/", "/cal-dst/a.ics"}
 
     await client.mkcalendar(other_url)
-    with pytest.raises(aiohttp.ClientResponseError) as exc_412:
+    with pytest.raises(CalDavPreconditionError) as exc_412:
         await client.move_collection(dst_url, other_url, overwrite=Overwrite.FALSE)
     assert exc_412.value.status == 412
 
