@@ -39,7 +39,7 @@ web.run_app(app, host="127.0.0.1", port=8080)
 
 To turn off a capability on an all-in-one store, call `.as_storage(...)` explicitly (for example, `create_app(SQLiteStore("./dav.db").as_storage(locks=False))`).
 
-Use `WebDavRouter` directly when you want to customize the server before building the `aiohttp` app (for example, registering custom HTTP methods such as `MKCALENDAR` via `router.add_method_handler(...)`, or inspecting `router.ctx`) before calling `router.create_app()`.
+Use `WebDavRouter` directly when you want to customize the server before building the `aiohttp` app (for example, registering custom HTTP methods such as `MKCALENDAR` via `router.add_method_handler(...)`, wiring `WebDavExtensions`, tuning `client_max_size`, or inspecting `router.ctx`) before calling `router.create_app()`.
 
 ### Mounting Under a Path Prefix (`base_path`)
 
@@ -95,11 +95,11 @@ When using a minimal backend such as `DirectoryStore` or a custom `WebDavStore`,
 
 ### Atomicity, Concurrency, and Shutdown
 
-`WebDavRouter` serializes mutating requests through a router-level `asyncio.Lock` so concurrent operations cannot race across ancestor and descendant paths. Reads (`GET`, `HEAD`, `PROPFIND`, `REPORT`) remain lock-free.
+`WebDavRouter` allows one mutating request at a time across the entire server (via a single router-level `asyncio.Lock`) so concurrent writes cannot race across parent and child paths. Reads (`GET`, `HEAD`, `PROPFIND`, `REPORT`) run concurrently without acquiring the lock.
 
 All-in-one stores (`SQLiteStore`, `MemoryStore`, `FilesystemStore`) set `WebDavStorage.transaction` so file writes, dead properties, locks, ACLs, and sync entries commit in one atomic transaction. When composing separate external backends (such as `DirectoryStore` + `SQLiteLockStore`), `transaction` is `None` and there is no cross-store two-phase commit.
 
-`create_app()` registers an `on_cleanup` hook that closes every distinct closable store and sidecar wired into the router (including standalone SQLite sidecars and `principal_store`) on shutdown. By default, `max_resource_size` is 10 MiB (`None` disables the cap) and `client_max_size` (XML request bodies) is 1 MiB.
+`create_app()` registers an `on_cleanup` hook that closes every distinct closable store and sidecar wired into the router (including standalone SQLite sidecars and `principal_store`) on shutdown. By default, `max_resource_size` is 10 MiB (`None` disables the cap) and `WebDavRouter`'s `client_max_size` (XML request bodies) is 1 MiB.
 
 ## Authentication and Multi-User ACLs
 
@@ -111,42 +111,28 @@ from aiohttp import web
 from icaldav.webdav.server import HttpAuthConfig, create_app, dict_basic_verifier
 from icaldav.webdav.store import SQLitePrincipalStore, SQLiteStore, WebDavPrincipal
 
-
-async def build_app() -> web.Application:
-    db_path = "./dav.db"
-    principals = SQLitePrincipalStore(db_path)
-    store: SQLiteStore | None = None
-    try:
-        alice = await principals.ensure_principal(
-            WebDavPrincipal(user_id="alice", principal_path="/principals/alice/")
-        )
-        store = SQLiteStore(db_path)
-        auth = HttpAuthConfig(
-            basic_verifier=dict_basic_verifier({"alice": "change-me"}),
-            # Local plaintext HTTP example only; omit (default True) over TLS.
-            require_tls_for_basic=False,
-        )
-        return create_app(
-            store,
-            principal_store=principals,
-            auth=auth,
-            owner_href=alice.principal_path,
-        )
-    except BaseException:
-        if store is not None:
-            await store.close()
-        await principals.close()
-        raise
-
-
-web.run_app(build_app(), host="127.0.0.1", port=8080)
+db_path = "./dav.db"
+alice = WebDavPrincipal(user_id="alice", principal_path="/principals/alice/")
+principals = SQLitePrincipalStore(db_path, principals=[alice])
+auth = HttpAuthConfig(
+    basic_verifier=dict_basic_verifier({"alice": "change-me"}),
+    # Local plaintext HTTP example only; omit (default True) over TLS.
+    require_tls_for_basic=False,
+)
+app = create_app(
+    SQLiteStore(db_path),
+    principal_store=principals,
+    auth=auth,
+    owner_href=alice.principal_path,
+)
+web.run_app(app, host="127.0.0.1", port=8080)
 ```
 
-`SQLiteStore` and `SQLitePrincipalStore` in `icaldav.webdav.store` can share the same SQLite database file safely. `HttpAuthConfig` supports HTTP Basic, Bearer, and Digest authentication with the same verifier contracts described in [Embeddable Server & CLI](server.md#authentication-httpauthconfig), defaulting to `realm="WebDAV"` and `exempt_paths=frozenset()`.
+`SQLiteStore` and `SQLitePrincipalStore` in `icaldav.webdav.store` can share the same SQLite database file safely. Seed `principals=[...]` are inserted idempotently on first connect (missing `user_id`s only), so restarts never overwrite persisted edits. `HttpAuthConfig` supports HTTP Basic, Bearer, and Digest authentication with the same verifier contracts described in [Embeddable Server & CLI](server.md#authentication-httpauthconfig), defaulting to `realm="WebDAV"` and `exempt_paths=frozenset()`.
 
 When ACLs are active, `WebDavRouter` fails closed (unregistered users receive `403`) and validates startup configuration:
 
-1. Active `WebDavStorage.acls` without `principal_store` raises `ValueError`.
+1. Active `WebDavStorage.acls` without `principal_store` — or `principal_store` without active `WebDavStorage.acls` (such as `store.as_storage(locks=False)` without `acls=True`, or any store with `auth`/`default_user`) — raises `ValueError`.
 2. Active `WebDavStorage.acls` without either `auth` or `default_user` raises `ValueError`.
 3. Passing both `auth` and `default_user` raises `ValueError`.
 
