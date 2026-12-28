@@ -17,6 +17,7 @@ Import client, server, and store types from their subpackages:
 - `icaldav.client`: key exports `CalDavClient`, `CalDavCalendar`, `CalDavSyncManager`, `CalendarInfo`, `CalendarItem`, `SyncItemError`, `SyncPath`, `SyncResult`, plus submodules `exceptions`, `srv`, `sync`
 - `icaldav.webdav.client.auth`: key exports `BasicAuth`, `BearerAuth`, `DigestAuth`, `OAuthAuth`, `AuthStore`, `AuthProfile`, `probe_auth`, `authorize_url`, `exchange_code`, `fetch_code_from_callback`, `refresh_token`, `discover_oauth_config`, `auth_from_profile` (plus `AuthMethod`, `AuthProvider`, `AuthScheme`, `OAuthConfig`, `OAuthToken`, `DEFAULT_AUTH_PATH`, `KNOWN_OAUTH_ISSUERS`)
 - `icaldav.server`: `CalDavRouter`, `HttpAuthConfig`, `create_app`, `auth`, `policy`
+- `icaldav.webdav.server`: `WebDavRouter`, `create_app`, `HttpAuthConfig`, `WebDavPolicy`, `DefaultWebDavPolicy`, `WebDavExtensions`, `MutationObserver`, `DavHttpError`
 - `icaldav.store`: `CalendarStore`, `MemoryStore`, `SQLiteStore`, `SyncCache`, `MemorySyncCache`, `SQLiteSyncCache`, `principal`, `sqlite_principal`, `types`
 
 ## Documentation
@@ -25,6 +26,7 @@ Import client, server, and store types from their subpackages:
 - [Guides Index](guides/index.md): Navigation hub for all guides.
 - [Client & Local-First Sync](guides/client-sync.md): Autodiscovery, auth, sync engine, `result.errors`, local queries, and writes.
 - [Embeddable Server & CLI](guides/server.md): `CalDavRouter` / `create_app`, auth, principals, ACLs, store lifecycle, and `icaldav serve`.
+- [Embeddable WebDAV Server](guides/webdav-server.md): Standalone `WebDavRouter`, opt-in RFC sidecars, `WebDavPolicy` / `WebDavExtensions`, and custom `WebDavStore` contracts.
 - [Server Compatibility](guides/compatibility.md): RFC 6578 vs. ETag diff fallback, provider matrix, and server quirks.
 - [Architecture](ARCHITECTURE.md): Layer DAG, `icaldav.webdav` composition, store protocols, schema, and compliance commands.
 - [Contributor Rules](AGENTS.md): Engineering hygiene, RFC grounding, and test conventions.

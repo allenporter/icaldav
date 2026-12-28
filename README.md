@@ -127,6 +127,7 @@ icaldav client propfind https://caldav.example.com/dav/ --depth 1 -u alice -p se
 | [Guides Index](guides/index.md) | Overview of all task-oriented guides |
 | [Client & Local-First Sync](guides/client-sync.md) | Autodiscovery, auth providers, `CalDavSyncManager`, `result.errors`, local `ical` queries, and writes |
 | [Embeddable Server & CLI](guides/server.md) | `CalDavRouter` / `create_app`, `HttpAuthConfig`, `SQLitePrincipalStore`, ACL defaults, store lifecycle, and `icaldav serve` |
+| [Embeddable WebDAV Server](guides/webdav-server.md) | Standalone `WebDavRouter`, opt-in RFC sidecars, `WebDavPolicy` / `WebDavExtensions`, and custom `WebDavStore` contracts |
 | [Server Compatibility](guides/compatibility.md) | RFC 6578 vs. ETag diff fallback, real-world provider matrix, and server quirks |
 | [Architecture](ARCHITECTURE.md) | Layer DAG, `icaldav.webdav` composition, storage protocols, and compliance commands |
 | [Contributor Rules](AGENTS.md) | Engineering hygiene, RFC grounding rules, and test conventions |

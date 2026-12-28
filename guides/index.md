@@ -6,6 +6,7 @@ Documentation for integrating `icaldav` in Python applications and understanding
 
 - [Client & Local-First Sync](client-sync.md): Discover calendars, configure authentication, run `CalDavSyncManager`, handle `result.errors`, query locally with `ical`, and write resources with `CalDavClient`.
 - [Embeddable Server & CLI](server.md): Embed `create_app` or `CalDavRouter` in `aiohttp`, configure `HttpAuthConfig` and `SQLitePrincipalStore`, understand fail-closed RFC 3744 ACLs and store shutdown, and run `icaldav serve`.
+- [Embeddable WebDAV Server](webdav-server.md): Mount standalone `WebDavRouter` in `aiohttp` without CalDAV, wire opt-in RFC sidecars, customize `WebDavPolicy` and `WebDavExtensions`, and implement a custom `WebDavStore`.
 - [Server Compatibility](compatibility.md): Understand RFC 6578 `sync-collection` vs. ETag diff fallback, auth probing, real-world provider quirks, and live interop tests.
 
 ## Architecture & Contributors
