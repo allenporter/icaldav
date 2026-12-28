@@ -1,6 +1,6 @@
 # Agent Handoff & Execution Blueprint
 
-Onboarding and verification guide for contributors and agents resuming work on `icaldav`. See [../ARCHITECTURE.md](../ARCHITECTURE.md) for the module DAG, storage protocols, and full command reference, and [../AGENTS.md](../AGENTS.md) for engineering and PR hygiene rules.
+Onboarding and verification guide for contributors and agents resuming work on `icaldav`. See [../CONTRIBUTING.md](../CONTRIBUTING.md) for end-to-end developer workflows, [../ARCHITECTURE.md](../ARCHITECTURE.md) for the module DAG, storage protocols, and full command reference, and [../AGENTS.md](../AGENTS.md) for engineering and PR hygiene rules.
 
 ## 1. Environment & Verification Quickstart
 
