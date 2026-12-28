@@ -13,12 +13,14 @@ from icaldav.webdav.client.auth import (
     AuthStore,
     BasicAuth,
     BearerAuth,
+    DigestAuth,
     OAuthAuth,
     auth_from_profile,
     probe_auth,
 )
 
 basic = BasicAuth("alice", "app-specific-password")
+digest = DigestAuth("alice", "password")  # RFC 7616 SHA-256 / MD5 (qop="auth")
 bearer = BearerAuth("static-access-token")
 
 # Load any saved profile (Basic, Bearer, or OAuth with auto-refresh).
@@ -152,6 +154,31 @@ created = await cal.add_event(
 )
 updated = await cal.edit_event(created.item.uid, Event(summary="Team Standup"))
 await cal.delete_event(updated.item.uid)
+```
+
+### Handling Concurrent Edit Conflicts (`CalDavPreconditionError`)
+
+When another client modifies an event between your last sync and your edit, the server rejects the conditional `If-Match` write with HTTP `412`. `CalDavCalendar` raises `CalDavPreconditionError` without mutating the local cache; sync to pull the latest remote version before retrying or surfacing the conflict:
+
+```python
+from ical.event import Event
+from icaldav.client.exceptions import CalDavPreconditionError
+
+try:
+    await cal.edit_event(uid, Event(summary="Updated Summary"))
+except CalDavPreconditionError:
+    await cal.sync()
+    latest = await cal.get_event(uid)
+    # Inspect `latest` and either retry or report the conflict to the caller.
+```
+
+### Stateless Mode (`store=None`)
+
+For one-off scripts or stateless services that do not need a local SQLite cache, omit `store` when constructing `CalDavCalendar`. `list_*`, `get_*`, `add_*`, `edit_*`, and `delete_*` then issue live CalDAV requests directly:
+
+```python
+cal = CalDavCalendar(client, "https://caldav.example.com/calendars/alice/work/")
+events = await cal.list_events()
 ```
 
 For raw iCalendar strings or low-level WebDAV/CalDAV operations, `CalDavClient` also exposes `put_resource`, `delete_resource`, `mkcalendar`, `propfind`, `get_resource`, `copy_resource`, `move_resource`, `proppatch`, `calendar_query`, `calendar_multiget`, `free_busy_query`, `principal_property_search`, `sync_collection`, and `options`.
