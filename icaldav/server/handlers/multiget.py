@@ -2,23 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import UTC, tzinfo
 from functools import partial
 
 from aiohttp import web
 
-from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.duration import ExpansionLimitError
 from icaldav.engine.models import CalendarMultigetQuery
 from icaldav.engine.reports import (
     calendar_query_props,
     fetch_multiget_resources,
     project_calendar_resources,
-    resolve_collection_default_tz,
     resolve_multiget_resource_path,
 )
 from icaldav.server.collections import (
+    report_read_transaction,
     require_calendar_collection,
+    resolve_report_default_tz,
     snapshot_report_targets,
 )
 from icaldav.server.context import ServerContext
@@ -33,12 +32,7 @@ from icaldav.webdav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege
-from icaldav.webdav.server.access import (
-    check_privileges,
-    current_user,
-    filter_hrefs_by_privileges,
-    resolve_owner_href,
-)
+from icaldav.webdav.server.access import filter_hrefs_by_privileges
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.handlers.report import parse_report_or_deny
 from icaldav.webdav.server.http import (
@@ -70,16 +64,6 @@ async def require_leaf_calendar_resource(
     if res is None:
         raise DavHttpError(404, "Resource not found")
     return res
-
-
-async def _resolve_default_tz(
-    ctx: ServerContext,
-    coll: CollectionPath,
-    spec: CalendarDataSpec | None,
-) -> tzinfo:
-    if spec is None or not spec.needs_timezone:
-        return UTC
-    return await resolve_collection_default_tz(ctx.store, coll) or UTC
 
 
 async def _load_resources(
@@ -152,23 +136,24 @@ async def handle_calendar_multiget(
     target_href, query = await parse_report_or_deny(
         request, webdav_ctx, parser, body_bytes
     )
-    user_id = current_user(request)
-    owner_href = await resolve_owner_href(webdav_ctx)
     requested_props = (
         calendar_query_props(query.props)
         if query.prop_mode == PropfindMode.PROP
         else ()
     )
 
-    async with ctx.store.transaction(write=False):
-        await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
+    async with report_read_transaction(
+        ctx, webdav_ctx, request, target_href, (_READ_PRIV,)
+    ) as (user_id, owner_href):
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
         found, missing, coll = await _load_resources(
             ctx, webdav_ctx, request, req_target, target_href, query, is_leaf=is_leaf
         )
-        default_tz = await _resolve_default_tz(ctx, coll, query.calendar_data_spec)
+        default_tz = await resolve_report_default_tz(
+            ctx, coll, query.calendar_data_spec
+        )
         resource_targets, caller_known = await snapshot_report_targets(
             ctx,
             found,
