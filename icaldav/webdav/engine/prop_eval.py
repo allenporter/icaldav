@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from icaldav.webdav.engine.acl import flatten_non_abstract_privileges
@@ -142,29 +142,57 @@ def _collect_props(
     return collected
 
 
-def _resolve_all_props(
+def _check_tag_allowed(
+    tag: PropertyTag,
     ctx: WebDavResourceTarget,
-    include_props: Sequence[PropertyTag],
+    specs: Mapping[PropertyTag, PropertySpec],
+    granted: set[PropertyTag] | None,
+    lazy_granted: set[PropertyTag] | None,
+    caller_known: bool | None,
+) -> tuple[bool, set[PropertyTag] | None]:
+    if granted is not None:
+        return (
+            not ctx.acl_enabled or required_privilege_for_prop(tag, specs) in granted
+        ), lazy_granted
+    if caller_known is not None:
+        return _is_prop_allowed(
+            specs.get(tag), lazy_granted, ctx, caller_known=caller_known
+        )
+    return True, lazy_granted
+
+
+def _project_requested_props(
+    ctx: WebDavResourceTarget,
+    tags: Iterable[PropertyTag],
     specs: Mapping[PropertyTag, PropertySpec],
     *,
-    caller_known: bool,
+    initial_ok: Mapping[PropertyTag, PropertyValue] | None = None,
+    granted: set[PropertyTag] | None = None,
+    caller_known: bool | None = None,
+    overrides: Mapping[PropertyTag, PropertyValue] | None = None,
 ) -> tuple[
     dict[PropertyTag, PropertyValue],
     dict[PropertyTag, PropertyValue | None],
     dict[PropertyTag, PropertyValue | None],
 ]:
-    ok_props = _collect_props(ctx, specs, caller_known=caller_known, names_only=False)
+    """Resolve `tags`, returning `(ok_props, forbidden_props, err_props)`."""
+    ok_props: dict[PropertyTag, PropertyValue] = (
+        dict(initial_ok) if initial_ok is not None else {}
+    )
     forbidden_props: dict[PropertyTag, PropertyValue | None] = {}
     err_props: dict[PropertyTag, PropertyValue | None] = {}
-    granted: set[PropertyTag] | None = None
-    for tag in include_props:
+    lazy_granted: set[PropertyTag] | None = None
+    for tag in tags:
         if tag in ok_props:
             continue
-        allowed, granted = _is_prop_allowed(
-            specs.get(tag), granted, ctx, caller_known=caller_known
+        allowed, lazy_granted = _check_tag_allowed(
+            tag, ctx, specs, granted, lazy_granted, caller_known
         )
         if not allowed:
             forbidden_props[tag] = None
+            continue
+        if overrides is not None and tag in overrides:
+            ok_props[tag] = overrides[tag]
             continue
         val = resolve_single_prop(ctx, tag, specs)
         if val is not None:
@@ -200,26 +228,27 @@ def evaluate_target(
     caller_known: bool,
 ) -> WebDavResourceStatus:
     """Evaluate a `PropfindRequest` against `ctx`, returning status-grouped propstats."""
-    forbidden_props: dict[PropertyTag, PropertyValue | None] = {}
-    err_props: dict[PropertyTag, PropertyValue | None] = {}
-    ok_props: Mapping[PropertyTag, PropertyValue | None]
     if request.mode == PropfindMode.PROPNAME:
         ok_props = _collect_props(
             ctx, specs, caller_known=caller_known, names_only=True
         )
-    elif request.mode == PropfindMode.ALLPROP:
-        ok_props, forbidden_props, err_props = _resolve_all_props(
-            ctx, request.props, specs, caller_known=caller_known
+        return WebDavResourceStatus(
+            href=ctx.href, propstats=build_propstat_blocks(ok_props, {}, {})
+        )
+    if request.mode == PropfindMode.ALLPROP:
+        ok_props, forbidden_props, err_props = _project_requested_props(
+            ctx,
+            request.props,
+            specs,
+            initial_ok=_collect_props(
+                ctx, specs, caller_known=caller_known, names_only=False
+            ),
+            caller_known=caller_known,
         )
     else:
-        found: dict[PropertyTag, PropertyValue] = {}
-        for tag in request.props:
-            val = resolve_single_prop(ctx, tag, specs)
-            if val is not None:
-                found[tag] = val
-            else:
-                err_props[tag] = None
-        ok_props = found
+        ok_props, forbidden_props, err_props = _project_requested_props(
+            ctx, request.props, specs
+        )
     return WebDavResourceStatus(
         href=ctx.href,
         propstats=build_propstat_blocks(ok_props, forbidden_props, err_props),
@@ -237,33 +266,14 @@ def evaluate_resource_properties(
     empty_200: bool = False,
 ) -> WebDavResourceStatus:
     """Evaluate deduplicated explicit properties on `ctx`, enforcing ACL grants if supplied."""
-    ok_props: dict[PropertyTag, PropertyValue] = {}
-    forbidden_props: dict[PropertyTag, PropertyValue | None] = {}
-    err_props: dict[PropertyTag, PropertyValue | None] = {}
-    lazy_granted: set[PropertyTag] | None = None
-    for tag in dict.fromkeys(requested_props):
-        if granted is not None:
-            if (
-                ctx.acl_enabled
-                and required_privilege_for_prop(tag, specs) not in granted
-            ):
-                forbidden_props[tag] = None
-                continue
-        elif caller_known is not None:
-            allowed, lazy_granted = _is_prop_allowed(
-                specs.get(tag), lazy_granted, ctx, caller_known=caller_known
-            )
-            if not allowed:
-                forbidden_props[tag] = None
-                continue
-        if overrides is not None and tag in overrides:
-            ok_props[tag] = overrides[tag]
-            continue
-        val = resolve_single_prop(ctx, tag, specs)
-        if val is not None:
-            ok_props[tag] = val
-        else:
-            err_props[tag] = None
+    ok_props, forbidden_props, err_props = _project_requested_props(
+        ctx,
+        dict.fromkeys(requested_props),
+        specs,
+        granted=granted,
+        caller_known=caller_known,
+        overrides=overrides,
+    )
     return WebDavResourceStatus(
         href=ctx.href,
         propstats=build_propstat_blocks(
