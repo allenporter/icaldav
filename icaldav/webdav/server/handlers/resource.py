@@ -215,8 +215,7 @@ class ResourceHandler:
         )
         try:
             async for chunk in raw_stream:
-                if chunk:
-                    await staged.write(chunk)
+                await staged.write(chunk)
         except DavHttpError as err:
             if err.status in (403, 413):
                 async with self.ctx.locked_transaction(write=False):
@@ -325,6 +324,21 @@ class ResourceHandler:
             headers={HttpHeader.ETAG: format_etag(meta.etag)},
         )
 
+    async def _stage_and_commit(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        declared_length: int | None,
+        *,
+        recheck: Callable[[], Awaitable[None]],
+        commit: Callable[[StagedUpload], Awaitable[web.Response]],
+    ) -> web.Response:
+        """Enforce declared size, stage upload body outside `write_lock`, and commit."""
+        self._check_declared_max_size(request, path, declared_length)
+        async with StagedUpload() as staged:
+            await self._stage_upload_body(request, path, staged, recheck)
+            return await commit(staged)
+
     async def handle_put(self, request: web.Request) -> web.Response:
         """Stream a `PUT` upload with mid-stream `max_resource_size` enforcement."""
         path = get_request_target(request).resource_path
@@ -345,8 +359,6 @@ class ResourceHandler:
             declared_length,
             check_acl=False,
         )
-        self._check_declared_max_size(request, path, declared_length)
-        staged = StagedUpload()
 
         async def _recheck_put() -> None:
             latest = await self.ctx.store.get_resource_meta(path)
@@ -354,13 +366,15 @@ class ResourceHandler:
                 request, path, latest, content_type, declared_length, check_acl=True
             )
 
-        try:
-            await self._stage_upload_body(request, path, staged, _recheck_put)
-            return await self._commit_staged_put(
+        return await self._stage_and_commit(
+            request,
+            path,
+            declared_length,
+            recheck=_recheck_put,
+            commit=lambda staged: self._commit_staged_put(
                 request, path, content_type, declared_length, staged
-            )
-        finally:
-            await staged.aclose()
+            ),
+        )
 
     async def _check_post_collection_bind(
         self,
@@ -514,8 +528,6 @@ class ResourceHandler:
             content_length=declared_length,
             existing=None,
         )
-        self._check_declared_max_size(request, provisional_path, declared_length)
-        staged = StagedUpload()
 
         async def _recheck_post() -> None:
             await self._check_post_collection_state(
@@ -529,11 +541,12 @@ class ResourceHandler:
                 existing=None,
             )
 
-        try:
-            await self._stage_upload_body(
-                request, provisional_path, staged, _recheck_post
-            )
-            return await self._commit_staged_post(
+        return await self._stage_and_commit(
+            request,
+            provisional_path,
+            declared_length,
+            recheck=_recheck_post,
+            commit=lambda staged: self._commit_staged_post(
                 request,
                 target,
                 coll,
@@ -541,9 +554,8 @@ class ResourceHandler:
                 content_type,
                 declared_length,
                 staged,
-            )
-        finally:
-            await staged.aclose()
+            ),
+        )
 
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Delete a resource, clearing its sidecar properties, ACL, and locks."""

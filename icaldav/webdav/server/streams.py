@@ -189,6 +189,12 @@ class StagedUpload:
         while chunk := await asyncio.to_thread(self._read_sync):
             yield chunk
 
+    async def __aenter__(self) -> StagedUpload:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.aclose()
+
     async def aclose(self) -> None:
         if not self._spilled:
             self._close_sync()

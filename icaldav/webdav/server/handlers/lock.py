@@ -469,15 +469,18 @@ class LockHandler:
         caller = current_user(request)
         async with self.ctx.locked_transaction(write=False):
             await self._check_unlock_access(request, lock_store, target, token, caller)
-        has_body = await has_request_body(request)
+        if await has_request_body(request):
+            async with self.ctx.locked_transaction(write=False):
+                await self._check_unlock_access(
+                    request, lock_store, target, token, caller
+                )
+                raise DavHttpError(
+                    415, "Unsupported Media Type: UNLOCK body not supported"
+                )
         async with self.ctx.locked_transaction(write=True):
             covers = await self._check_unlock_access(
                 request, lock_store, target, token, caller
             )
-            if has_body:
-                raise DavHttpError(
-                    415, "Unsupported Media Type: UNLOCK body not supported"
-                )
             if parse_err is not None or token is None:
                 return web.Response(status=400, text=parse_err)
             await evaluate_if_header(
