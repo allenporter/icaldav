@@ -35,6 +35,11 @@ groundtruth_rfcs:
     rfc: 7809
     title: "Calendaring Extensions to WebDAV (CalDAV): Time Zones by Reference"
 
+  - file: "docs/rfcs/status/rfc4331.yaml"
+    local_txt: "docs/rfcs/rfc4331.txt"
+    rfc: 4331
+    title: "Quota and Size Properties for Distributed Authoring and Versioning (DAV) Collections"
+
 planned_rfcs:
   - spec: "RFC 8144"
     title: "Use of the Prefer Header Field in Web Distributed Authoring and Versioning (WebDAV)"
@@ -71,15 +76,6 @@ planned_rfcs:
     spec_url: "https://datatracker.ietf.org/doc/html/rfc7616"
     blocked_by: []
     notes: "Client-side (and optional server-side) HTTP Digest auth for interop with default Baikal/SabreDAV/Apache deployments (RFC 4918 §20.1)."
-
-  - spec: "RFC 4331"
-    title: "Quota and Size Properties for Distributed Authoring and Versioning (DAV) Collections"
-    track: "caldav"
-    priority: "p3"
-    state: "ready"
-    spec_url: "https://datatracker.ietf.org/doc/html/rfc4331"
-    blocked_by: []
-    notes: "Optional DAV:quota-available-bytes and DAV:quota-used-bytes live properties."
 
   - spec: "RFC 8620"
     title: "The JSON Meta Application Protocol (JMAP)"
