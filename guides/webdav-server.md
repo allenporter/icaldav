@@ -43,14 +43,16 @@ parent.add_subapp("/dav", dav_app)
 
 Optional WebDAV features are decoupled into four independent sidecar protocols in `icaldav.webdav.store.protocols`. Each capability activates only when you pass its sidecar to `WebDavRouter` or `create_app`:
 
-| Keyword argument | Protocol | What it enables | Built-in implementations |
+| Keyword argument | Protocol | What it enables | Standalone sidecars |
 | :--- | :--- | :--- | :--- |
-| `property_store` | `PropertyStore` | Lets clients attach and query custom metadata attributes ("dead properties") on files and folders (`PROPPATCH` / `PROPFIND`, RFC 4918 §9.2) | `MemoryPropertyStore`, `SQLitePropertyStore`, `SQLiteStore`, `FilesystemStore` |
-| `lock_store` | `LockStore` | Lets clients take exclusive or shared write locks on files and folders while editing so concurrent writers do not overwrite each other (`LOCK`, `UNLOCK`, `If`, RFC 4918 §6). Locks expire on a timeout and require clients to send their lock token back on writes | `MemoryLockStore`, `SQLiteLockStore`, `SQLiteStore`, `FilesystemStore` |
-| `acl_store` | `AclStore` | Restricts which users or groups (principals) can read, modify, or manage specific files and folders using per-path access control lists (`ACL`, RFC 3744). Requires `principal_store` and either `auth` or `default_user` | `MemoryAclStore`, `SQLiteAclStore`, `SQLiteStore`, `FilesystemStore` |
-| `sync_store` | `SyncStore` | Tracks changes and deletions with incremental sync tokens so clients can ask what changed since their last sync instead of listing every file in a folder (`DAV:sync-collection` REPORT, RFC 6578) | `MemorySyncStore`, `SQLiteSyncStore`, `SQLiteStore`, `FilesystemStore` |
+| `property_store` | `PropertyStore` | Lets clients attach and query custom metadata attributes ("dead properties") on files and folders (`PROPPATCH` / `PROPFIND`, RFC 4918 §9.2) | `MemoryPropertyStore`, `SQLitePropertyStore` |
+| `lock_store` | `LockStore` | Lets clients take exclusive or shared write locks on files and folders while editing so concurrent writers do not overwrite each other (`LOCK`, `UNLOCK`, `If`, RFC 4918 §6). Locks expire on a timeout and require clients to send their lock token back on writes | `MemoryLockStore`, `SQLiteLockStore` |
+| `acl_store` | `AclStore` | Restricts which users or groups (principals) can read, modify, or manage specific files and folders using per-path access control lists (`ACL`, RFC 3744). Requires `principal_store` and either `auth` or `default_user` | `MemoryAclStore`, `SQLiteAclStore` |
+| `sync_store` | `SyncStore` | Tracks changes and deletions with incremental sync tokens so clients can ask what changed since their last sync instead of listing every file in a folder (`DAV:sync-collection` REPORT, RFC 6578) | `MemorySyncStore`, `SQLiteSyncStore` |
 
-`WebDavRouter` does not auto-detect sidecar interfaces on `store`. If you use a unified persistent store such as `FilesystemStore` or `SQLiteStore` from `icaldav.store`, pass it explicitly for each capability you want to enable:
+`SQLiteStore` and `FilesystemStore` (from `icaldav.store`) are all-in-one stores that implement `WebDavStore` plus all four sidecar protocols. `FilesystemStore` stores uploaded file bodies as regular files on disk while keeping metadata, locks, dead properties, ACLs, and sync tokens in `<root_dir>/.icaldav/index.sqlite3`. Because `FilesystemStore` is an indexed store rather than a live directory mirror, pre-existing files on disk or edits made outside WebDAV do not appear; to expose an existing directory live, implement a custom `WebDavStore`.
+
+`WebDavRouter` does not auto-detect sidecar interfaces on `store`, so pass `store` explicitly for each capability you want to turn on:
 
 ```python
 from aiohttp import web
