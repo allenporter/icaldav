@@ -4,23 +4,14 @@
 [![PyPI version](https://img.shields.io/pypi/v/icaldav.svg)](https://pypi.org/project/icaldav/)
 [![Documentation](https://img.shields.io/badge/docs-allenporter.github.io%2Ficaldav-blue)](https://allenporter.github.io/icaldav/)
 
-An async Python library for CalDAV (RFC 4791) and WebDAV (RFC 4918, RFC 3744, RFC 6578), built on `aiohttp`, `aiosqlite`, and [`ical`](https://github.com/allenporter/ical). It gives you two equal capabilities: an async CalDAV client with a pull-only local-first sync engine, and an embeddable `aiohttp` CalDAV/WebDAV server router. An `icaldav` CLI ships alongside both for probing servers, issuing requests, and running a local server.
+An async Python library for syncing with CalDAV servers and embedding a CalDAV server in your own Python app, built on `aiohttp`, `aiosqlite`, and [`ical`](https://github.com/allenporter/ical).
 
-## Why `icaldav`?
-
-CalDAV servers differ widely in how they handle server-side `calendar-query` filtering and recurrence expansion. On the client side, `icaldav` downloads raw `.ics` objects into a local SQLite cache using RFC 6578 `sync-collection` (falling back automatically to `PROPFIND` ETag diffing plus `calendar-multiget`) and hands parsing and timeline evaluation to `ical`. The tradeoff is extra local disk usage in exchange for predictable offline queries and recurrence handling.
-
-On the server side, `CalDavRouter` mounts into any `aiohttp.web.Application` with SQLite or in-memory storage, RFC 3744 ACLs, locking, and sync tokens so native clients (iOS, macOS, Thunderbird, DAVx⁵) can talk directly to your Python service.
-
-| Capability | `icaldav` | `python-caldav` | Raw WebDAV clients |
-| :--- | :--- | :--- | :--- |
-| Concurrency | Async-native (`aiohttp`) | Sync-first with async wrappers | Varies (often sync-only) |
-| Data model | `ical` (Pydantic v2) | `icalendar` / `vobject` | Raw XML and strings |
-| Recurrence queries | Local via `ical` `Timeline` | Client-side or server-side | Manual |
-| Incremental sync | RFC 6578 with ETag diff fallback | Optional sync helpers | Manual |
-| Embeddable server | `CalDavRouter` (`aiohttp`) | Client only | Client only |
-| Typing | Strict `py.typed` | Partial | None |
-| Maturity & ecosystem | Pre-1.0, focused scope | Broad real-world mileage | Minimal dependencies |
+| Component | What it does | Guide |
+| :--- | :--- | :--- |
+| **CalDAV Client & Sync** | Incremental local-first sync into SQLite, offline `ical` recurrence queries, and conflict-safe typed writes (or stateless requests). | [Client & Local-First Sync](guides/client-sync.md) |
+| **Embeddable CalDAV Server** | Mount a CalDAV server inside `aiohttp` or ASGI 3.0 (FastAPI, Starlette) with SQLite, filesystem, or in-memory storage and fail-closed ACLs. | [Embeddable Server & CLI](guides/server.md) |
+| **Standalone WebDAV** | Async WebDAV client and extensible server stack (`icaldav.webdav`) with zero `ical` dependency. | [Embeddable WebDAV Server](guides/webdav-server.md) |
+| **Companion CLI** | Run a local server, probe server auth methods, and issue DAV requests from the terminal. | [Companion CLI](#companion-cli) |
 
 ## Installation
 
@@ -81,11 +72,11 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Use `cal.add_event(...)`, `cal.edit_event(...)`, and `cal.delete_event(...)` (plus `*_todo` / `*_journal`) for typed write-through updates against the same `CalDavCalendar`, or `client.put_resource(...)` / `client.delete_resource(...)` for raw `.ics` operations.
+Use `cal.add_event(...)`, `cal.edit_event(...)`, and `cal.delete_event(...)` (plus `*_todo` / `*_journal`) for conflict-safe write-through updates (strong `If-Match` ETags raise `CalDavPreconditionError` on HTTP `412`), `client.discover_calendars(url)` to locate calendar URLs automatically, or `CalDavClient` directly for raw `.ics` operations. See [Client & Local-First Sync](guides/client-sync.md) for OAuth/Digest auth, `412` conflict recovery, and stateless `store=None` usage.
 
 ### Embed a CalDAV server in `aiohttp`
 
-`MemoryStore` and `SQLiteStore` both implement `AclStore`, so `create_app` requires either `default_user` (single-user development mode) or `auth=HttpAuthConfig(...)` (authenticated or explicit anonymous access). Otherwise it raises `ValueError` at startup instead of failing every request closed with `403`.
+`MemoryStore`, `SQLiteStore`, and `FilesystemStore` all implement `AclStore`, so `create_app` requires either `default_user` (single-user development mode) or `auth=HttpAuthConfig(...)` (authenticated or explicit anonymous access). Otherwise it raises `ValueError` at startup instead of failing every request closed with `403`.
 
 ```python
 from aiohttp import web
@@ -101,7 +92,7 @@ app = create_app(store, default_user="user")
 web.run_app(app, host="127.0.0.1", port=8080)
 ```
 
-See [Embeddable Server & CLI](guides/server.md) for mounting under a URL prefix (`base_path`), authentication, `SQLitePrincipalStore`, and ACL configuration.
+See [Embeddable Server & CLI](guides/server.md) for mounting under a URL prefix (`base_path`), ASGI 3.0 (`CalDavRouter(...).create_asgi_app()`), `FilesystemStore`/`MemoryStore`, authentication, `SQLitePrincipalStore`, ACLs, and `MutationObserver` hooks.
 
 ## Companion CLI
 
@@ -120,16 +111,32 @@ icaldav client propfind https://caldav.example.com/dav/ --depth 1 -u alice -p se
 
 `icaldav serve` defaults to an unauthenticated in-memory server bound to `127.0.0.1:8080` with `default_user="user"`. Pass `--store sqlite --db <path>` for persistence and `--user` with `ICALDAV_PASSWORD` for HTTP Basic Auth.
 
+## Trade-offs & Comparison
+
+Synced clients trade modest local SQLite disk space for predictable offline queries and recurrence expansion in Python via `ical` rather than relying on inconsistent server-side filtering. `icaldav` enforces strict RFC compliance on its server while absorbing real-world provider quirks on its client. Web UIs, user-admin panels, TLS termination, synchronous wrapper APIs, and RFC 6638 scheduling/invites are explicit non-goals; see [Project Principles](docs/PRINCIPLES.md) for details.
+
+| Capability | `icaldav` | `python-caldav` | Raw WebDAV clients |
+| :--- | :--- | :--- | :--- |
+| Concurrency | Async-native (`aiohttp`) | Sync-first with async wrappers | Varies (often sync-only) |
+| Data model | `ical` (Pydantic v2) | `icalendar` / `vobject` | Raw XML and strings |
+| Recurrence queries | Local via `ical` `Timeline` | Client-side or server-side | Manual |
+| Incremental sync | RFC 6578 with ETag diff fallback | Optional sync helpers | Manual |
+| Embeddable server | `CalDavRouter` (`aiohttp` / ASGI 3.0) | Client only | Client only |
+| Typing | Strict `py.typed` | Partial | None |
+| Maturity & ecosystem | Pre-1.0, focused scope | Broad real-world mileage | Minimal dependencies |
+
 ## Documentation
 
 | Page | Audience & contents |
 | :--- | :--- |
 | [Guides Index](guides/index.md) | Overview of all task-oriented guides |
 | [Client & Local-First Sync](guides/client-sync.md) | Autodiscovery, auth providers, `CalDavSyncManager`, `result.errors`, local `ical` queries, and writes |
-| [Embeddable Server & CLI](guides/server.md) | `CalDavRouter` / `create_app`, `HttpAuthConfig`, `SQLitePrincipalStore`, ACL defaults, store lifecycle, and `icaldav serve` |
+| [Embeddable Server & CLI](guides/server.md) | `CalDavRouter` / `create_app`, ASGI 3.0 mounting, `HttpAuthConfig`, `SQLiteStore`/`FilesystemStore`, ACLs, `MutationObserver`, and `icaldav serve` |
 | [Embeddable WebDAV Server](guides/webdav-server.md) | Standalone `WebDavRouter`, `SQLiteStore`/`MemoryStore`/`DirectoryStore`, `WebDavStorage` sidecars, `WebDavPolicy`, and custom `WebDavStore` |
-| [Server Compatibility](guides/compatibility.md) | RFC 6578 vs. ETag diff fallback, real-world provider matrix, and server quirks |
+| [Server Compatibility](guides/compatibility.md) | RFC 6578 vs. ETag diff fallback, auth probing, real-world provider matrix, and server quirks |
+| [Project Principles](docs/PRINCIPLES.md) | Design trade-offs, strict-server/tolerant-client tie-breaker, and explicit non-goals |
 | [Architecture](ARCHITECTURE.md) | Layer DAG, `icaldav.webdav` composition, storage protocols, and compliance commands |
+| [Contributing](CONTRIBUTING.md) | End-to-end developer workflows for onboarding, RFC verification, interop, and releases |
 | [Contributor Rules](AGENTS.md) | Engineering hygiene, RFC grounding rules, and test conventions |
 | [Spec Verification](tests/spec/README.md) | Clean-room RFC invariants, predicates, reference oracles, and ratchets |
 | [Live Interop Tests](tests/integration/README.md) | Running interop suites against Radicale and Baïkal |
