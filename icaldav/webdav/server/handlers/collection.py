@@ -159,14 +159,14 @@ class CollectionHandler:
         coll = CollectionPath(path=f"/{'/'.join(segments)}")
         parent = parent_collection(coll)
         await self._check_mkcol_state(request, coll, parent)
-        has_body = await has_request_body(request)
+        if await has_request_body(request):
+            async with self.ctx.locked_transaction(write=False):
+                await self._check_mkcol_state(request, coll, parent)
+                raise DavHttpError(
+                    415, "Unsupported Media Type: MKCOL body not supported"
+                )
         async with self.ctx.locked_mutation() as mutations:
             await self._check_mkcol_state(request, coll, parent)
-            if has_body:
-                return web.Response(
-                    status=415,
-                    text="Unsupported Media Type: MKCOL body not supported",
-                )
             created_meta = await self.ctx.store.create_collection(coll)
             if self.ctx.external_sync_store is not None:
                 await self.ctx.external_sync_store.init_collection(coll)
