@@ -1,0 +1,212 @@
+{
+  "id": "I-TZREF-006",
+  "title": "CalDAV Client RFC 7809 Capability Detection, VTIMEZONE Stripping/Resolution, and TZID Properties/Queries",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7809,
+      "section": "3.1.1",
+      "line_start": 183,
+      "line_end": 184,
+      "quote": "Clients MUST check for the presence of that field in the DAV response header field before changing their behavior as per Section 4."
+    },
+    {
+      "rfc": 7809,
+      "section": "4",
+      "line_start": 382,
+      "line_end": 385,
+      "quote": "Clients MUST retrieve standard time zone definitions either from its own cache of standard time zones or from the set of time zone distribution servers advertised by the CalDAV server (see Section 3.1.2)."
+    },
+    {
+      "rfc": 7809,
+      "section": "4",
+      "line_start": 405,
+      "line_end": 410,
+      "quote": "5.  Clients MUST send time zone definitions in iCalendar data for any time zone identifiers not available via any of the server's advertised time zone distribution servers.  Clients MUST be prepared for the server to reject such data or map the time zone to one in the set of standard time zones provided by the server's associated time zone services (as per Section 3.1.4)."
+    }
+  ],
+  "statement": "Clients supporting RFC 7809 MUST detect server capability via OPTIONS DAV: calendar-no-timezone, MUST resolve omitted standard IANA time zones locally when reading with CalDAV-Timezones: F, MUST strip only standard VTIMEZONE definitions while preserving non-standard VTIMEZONEs on upload and surface CALDAV:valid-timezone rejections, and SHOULD support CALDAV:calendar-timezone-id and CALDAV:timezone-id.",
+  "rationale": "Client-side RFC 7809 parity ensures bandwidth reduction without corrupting non-standard time zones or losing local timestamp accuracy when standard VTIMEZONE components are omitted.",
+  "check": "tzref_client_behavior",
+  "positive_examples": [
+    {
+      "name": "client-detects-capability-sends-f-and-resolves-locally",
+      "operation": {
+        "kind": "client_capability_and_read",
+        "expected_supported": true,
+        "expected_header": "F",
+        "expected_utc_iso": "2026-07-15T14:00:00+00:00"
+      },
+      "response": {
+        "supported": true,
+        "sent_header": "F",
+        "received_vtimezone_tzids": [],
+        "resolved_utc_iso": "2026-07-15T14:00:00+00:00"
+      }
+    },
+    {
+      "name": "client-strips-standard-vtimezone-and-keeps-custom-on-upload",
+      "operation": {
+        "kind": "client_upload_stripping",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": ["Custom-Zone"],
+        "expect_rejected": false
+      },
+      "response": {
+        "uploaded_vtimezone_tzids": ["Custom-Zone"],
+        "rejected_valid_timezone": false
+      }
+    },
+    {
+      "name": "client-surfaces-valid-timezone-rejection",
+      "operation": {
+        "kind": "client_upload_stripping",
+        "standard_tzids": [],
+        "custom_tzids": ["Custom-Zone"],
+        "expect_rejected": true
+      },
+      "response": {
+        "uploaded_vtimezone_tzids": ["Custom-Zone"],
+        "rejected_valid_timezone": true
+      }
+    },
+    {
+      "name": "client-uses-calendar-timezone-id-and-query-timezone-id",
+      "operation": {
+        "kind": "client_timezone_id_usage",
+        "expected_tzid": "America/New_York",
+        "expected_hrefs": ["/calendars/work/floating.ics"]
+      },
+      "response": {
+        "collection_tzid": "America/New_York",
+        "matched_hrefs": ["/calendars/work/floating.ics"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "client-misreports-server-capability",
+      "operation": {
+        "kind": "client_capability_and_read",
+        "expected_supported": true,
+        "expected_header": "F",
+        "expected_utc_iso": "2026-07-15T14:00:00+00:00"
+      },
+      "response": {
+        "supported": false,
+        "sent_header": "F",
+        "received_vtimezone_tzids": [],
+        "resolved_utc_iso": "2026-07-15T14:00:00+00:00"
+      }
+    },
+    {
+      "name": "client-sends-wrong-caldav-timezones-header",
+      "operation": {
+        "kind": "client_capability_and_read",
+        "expected_supported": true,
+        "expected_header": "F",
+        "expected_utc_iso": "2026-07-15T14:00:00+00:00"
+      },
+      "response": {
+        "supported": true,
+        "sent_header": "T",
+        "received_vtimezone_tzids": [],
+        "resolved_utc_iso": "2026-07-15T14:00:00+00:00"
+      }
+    },
+    {
+      "name": "client-read-with-f-still-receives-standard-vtimezone",
+      "operation": {
+        "kind": "client_capability_and_read",
+        "expected_supported": true,
+        "expected_header": "F",
+        "expected_utc_iso": "2026-07-15T14:00:00+00:00"
+      },
+      "response": {
+        "supported": true,
+        "sent_header": "F",
+        "received_vtimezone_tzids": ["America/New_York"],
+        "resolved_utc_iso": "2026-07-15T14:00:00+00:00"
+      }
+    },
+    {
+      "name": "client-resolves-wrong-utc-instant",
+      "operation": {
+        "kind": "client_capability_and_read",
+        "expected_supported": true,
+        "expected_header": "F",
+        "expected_utc_iso": "2026-07-15T14:00:00+00:00"
+      },
+      "response": {
+        "supported": true,
+        "sent_header": "F",
+        "received_vtimezone_tzids": [],
+        "resolved_utc_iso": "2026-07-15T10:00:00+00:00"
+      }
+    },
+    {
+      "name": "client-upload-fails-to-strip-standard-vtimezone",
+      "operation": {
+        "kind": "client_upload_stripping",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": ["Custom-Zone"],
+        "expect_rejected": false
+      },
+      "response": {
+        "uploaded_vtimezone_tzids": ["America/New_York", "Custom-Zone"],
+        "rejected_valid_timezone": false
+      }
+    },
+    {
+      "name": "client-upload-strips-custom-vtimezone",
+      "operation": {
+        "kind": "client_upload_stripping",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": ["Custom-Zone"],
+        "expect_rejected": false
+      },
+      "response": {
+        "uploaded_vtimezone_tzids": [],
+        "rejected_valid_timezone": false
+      }
+    },
+    {
+      "name": "client-upload-swallows-valid-timezone-rejection",
+      "operation": {
+        "kind": "client_upload_stripping",
+        "standard_tzids": [],
+        "custom_tzids": ["Custom-Zone"],
+        "expect_rejected": true
+      },
+      "response": {
+        "uploaded_vtimezone_tzids": ["Custom-Zone"],
+        "rejected_valid_timezone": false
+      }
+    },
+    {
+      "name": "client-mkcalendar-timezone-id-mismatch",
+      "operation": {
+        "kind": "client_timezone_id_usage",
+        "expected_tzid": "America/New_York",
+        "expected_hrefs": ["/calendars/work/floating.ics"]
+      },
+      "response": {
+        "collection_tzid": "UTC",
+        "matched_hrefs": ["/calendars/work/floating.ics"]
+      }
+    },
+    {
+      "name": "client-query-timezone-id-href-mismatch",
+      "operation": {
+        "kind": "client_timezone_id_usage",
+        "expected_tzid": "America/New_York",
+        "expected_hrefs": ["/calendars/work/floating.ics"]
+      },
+      "response": {
+        "collection_tzid": "America/New_York",
+        "matched_hrefs": []
+      }
+    }
+  ]
+}

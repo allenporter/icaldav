@@ -83,6 +83,7 @@ CALDAV_HREF_SET_PROPS = frozenset(
     {
         _C(CalDavProp.CALENDAR_HOME_SET),
         _C(CalDavProp.CALENDAR_USER_ADDRESS_SET),
+        _C(CalDavProp.TIMEZONE_SERVICE_SET),
     }
 )
 

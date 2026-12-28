@@ -30,7 +30,8 @@ from icaldav.client.exceptions import (
     CalDavUidConflictError,
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
-from icaldav.protocol import CALDAV
+from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.protocol import CalDavError as CalDavErrorTag
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
@@ -2038,3 +2039,107 @@ async def test_caldav_client_add_member_loopback_with_base_path() -> None:
 
         with pytest.raises(CalDavPreconditionError):
             await client.add_member(coll_url, ics)
+
+
+async def test_client_rfc7809_headers_reports_and_validation() -> None:
+    """CalDavClient RFC 7809 helpers cover OPTIONS false, T/F/None headers, add_member stripping, and errors."""
+    # 1. Server without calendar-no-timezone -> supports_timezones_by_reference returns False.
+    no_tzref_app = web.Application()
+
+    async def _options_no_tzref(_request: web.Request) -> web.Response:
+        return web.Response(status=200, headers={"DAV": "1, calendar-access"})
+
+    no_tzref_app.router.add_route("OPTIONS", "/{tail:.*}", _options_no_tzref)
+    async with (
+        TestServer(no_tzref_app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        assert (
+            await client.supports_timezones_by_reference(str(server.make_url("/")))
+            is False
+        )
+
+    # 2. Live CalDavRouter: get_resource(T/None), calendar_query/multiget(F), add_member strip, error paths.
+    store = MemoryStore()
+    seen_headers: list[tuple[str, str | None]] = []
+
+    @web.middleware
+    async def _record(request: web.Request, handler: Handler) -> web.StreamResponse:
+        seen_headers.append((request.method, request.headers.get("CalDAV-Timezones")))
+        return await handler(request)
+
+    app = create_app(store, default_user="alice")
+    app.middlewares.append(_record)
+    ny_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+        "TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\nUID:client-unit-7809\r\nDTSTAMP:20260715T000000Z\r\n"
+        "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+        "DTEND;TZID=America/New_York:20260715T110000\r\n"
+        "SUMMARY:NY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        cal_url = str(server.make_url("/work/"))
+        assert await client.mkcalendar(cal_url, timezone_id="America/New_York") == 201
+
+        # mkcalendar validation guards
+        with pytest.raises(
+            ValueError, match="Cannot specify both timezone and timezone_id"
+        ):
+            await client.mkcalendar(
+                cal_url, timezone="BEGIN:VCALENDAR", timezone_id="UTC"
+            )
+        with pytest.raises(
+            ValueError, match="Cannot specify both timezone and timezone_id"
+        ):
+            await client.mkcalendar(
+                cal_url,
+                timezone_id="UTC",
+                set_props={PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE): "x"},
+            )
+        with pytest.raises(ValueError, match="Duplicate MKCALENDAR"):
+            await client.mkcalendar(
+                cal_url,
+                timezone_id="UTC",
+                set_props={PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID): "UTC"},
+            )
+        with pytest.raises(ValueError, match="timezone_id"):
+            await client.mkcalendar(cal_url, timezone_id=" ")
+
+        # add_member with strip_standard_timezones=True strips America/New_York VTIMEZONE
+        created = await client.add_member(
+            cal_url, ny_ics, strip_standard_timezones=True
+        )
+        get_t, _ = await client.get_resource(created.location, include_timezones=True)
+        assert "BEGIN:VTIMEZONE" in get_t
+        assert ("GET", "T") in seen_headers
+
+        get_none, _ = await client.get_resource(created.location)
+        assert "BEGIN:VTIMEZONE" in get_none
+        assert ("GET", None) in seen_headers
+
+        q_f = await client.calendar_query(cal_url, include_timezones=False)
+        assert len(q_f) == 1 and q_f[0].ics_data is not None
+        assert "BEGIN:VTIMEZONE" not in q_f[0].ics_data
+        assert ("REPORT", "F") in seen_headers
+
+        mg_f = await client.calendar_multiget(
+            cal_url, [q_f[0].href], include_timezones=False
+        )
+        assert len(mg_f) == 1 and mg_f[0].ics_data is not None
+        assert "BEGIN:VTIMEZONE" not in mg_f[0].ics_data
+
+        with pytest.raises(CalDavInvalidDataError) as exc_info:
+            await client.calendar_query(cal_url, timezone_id="Not/A_Zone")
+        assert (
+            PropertyTag(CALDAV, CalDavErrorTag.VALID_TIMEZONE)
+            in exc_info.value.conditions
+        )

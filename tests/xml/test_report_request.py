@@ -1126,3 +1126,25 @@ def test_parse_calendar_data_captures_content_type_and_version_attrs() -> None:
     assert empty_attr_cq.calendar_data_spec is not None
     assert empty_attr_cq.calendar_data_spec.content_type == ""
     assert empty_attr_cq.calendar_data_spec.version == ""
+
+
+def test_build_calendar_query_xml_timezone_and_timezone_id() -> None:
+    """build_calendar_query_xml serializes <C:timezone> or <C:timezone-id> and rejects both or blank."""
+    tz_xml = build_calendar_query_xml(timezone="BEGIN:VCALENDAR\r\nEND:VCALENDAR")
+    parsed_tz = parse_calendar_query(tz_xml)
+    assert parsed_tz.timezone == "BEGIN:VCALENDAR\nEND:VCALENDAR"
+    assert parsed_tz.timezone_id is None
+
+    tzid_xml = build_calendar_query_xml(timezone_id="America/New_York")
+    parsed_tzid = parse_calendar_query(tzid_xml)
+    assert parsed_tzid.timezone_id == "America/New_York"
+    assert parsed_tzid.timezone is None
+
+    with pytest.raises(
+        ValueError, match="Cannot specify both timezone and timezone_id"
+    ):
+        build_calendar_query_xml(timezone="BEGIN:VCALENDAR", timezone_id="UTC")
+
+    for bad in ("", " ", " America/New_York", "America/New_York "):
+        with pytest.raises(ValueError, match="timezone_id"):
+            build_calendar_query_xml(timezone_id=bad)

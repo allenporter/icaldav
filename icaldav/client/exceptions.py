@@ -1,6 +1,7 @@
 """CalDAV client exception aliases and CalDAV precondition classes."""
 
 from icaldav.protocol import CALDAV
+from icaldav.protocol import CalDavError as CalDavErrorTag
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError as CalDavAuthError,
 )
@@ -42,7 +43,7 @@ class CalDavUidConflictError(CalDavPreconditionError):
 
 
 class CalDavInvalidDataError(CalDavPreconditionError):
-    """Precondition error for invalid or unsupported iCalendar data/components (RFC 4791 §5.3.2.1)."""
+    """Precondition error for invalid/unsupported iCalendar data, components, or time zones (RFC 4791 §5.3.2.1, RFC 7809)."""
 
 
 class CalDavConstraintError(CalDavPreconditionError):
@@ -53,6 +54,7 @@ CALDAV_ERROR_CLASSES: dict[PropertyTag, type[CalDavPreconditionError]] = {
     PropertyTag(CALDAV, "no-uid-conflict"): CalDavUidConflictError,
     PropertyTag(CALDAV, "supported-calendar-data"): CalDavInvalidDataError,
     PropertyTag(CALDAV, "valid-calendar-data"): CalDavInvalidDataError,
+    PropertyTag(CALDAV, CalDavErrorTag.VALID_TIMEZONE): CalDavInvalidDataError,
     PropertyTag(CALDAV, "valid-calendar-object-resource"): CalDavInvalidDataError,
     PropertyTag(CALDAV, "supported-calendar-component"): CalDavInvalidDataError,
     PropertyTag(CALDAV, "calendar-collection-location-ok"): CalDavConstraintError,
