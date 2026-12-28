@@ -24,7 +24,7 @@ curl -s -u testuser:testpass -X MKCALENDAR http://localhost:5232/testuser/work/
 
 ## Automated Interop & RFC Spec Harness
 
-Use [`script/check-live-server`](../../script/check-live-server) to run either the client interoperability suite (`tests/integration/test_caldav_interop.py`) or the raw HTTP/XML RFC compliance suites (`tests/spec/test_caldav_*_compliance.py`) against a live CalDAV server:
+Use [`script/check-live-server`](../../script/check-live-server) to run either the client interoperability suite (`tests/integration/test_caldav_interop.py`) or the raw HTTP/XML RFC compliance suites (`tests/spec/compliance/test_caldav_*_compliance.py`) against a live CalDAV server:
 
 ```bash
 # Auto-launch Radicale via uvx (no Docker required) and run client interop tests:
