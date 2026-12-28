@@ -9,9 +9,7 @@ from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     default_owner_acl,
-    format_origin,
     normalize_principal_href,
-    parse_safe_href,
     principal_matches,
 )
 from icaldav.webdav.engine.expand import (
@@ -28,8 +26,10 @@ from icaldav.webdav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.webdav.engine.paths import (
+    format_origin,
     is_same_origin_url,
     normalize_decoded_local_path,
+    parse_safe_href,
     prefix_wire_href,
     resolve_local_href,
 )

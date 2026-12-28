@@ -12,7 +12,7 @@ import aiohttp
 from yarl import URL
 
 from icaldav.webdav.client.exceptions import WebDavError
-from icaldav.webdav.engine.acl import normalized_origin
+from icaldav.webdav.engine.paths import normalized_origin
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
 
 type BuildRequestKwargs = Callable[

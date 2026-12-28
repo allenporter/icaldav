@@ -16,8 +16,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
 from types import MappingProxyType
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import urlsplit
 
+from icaldav.webdav.engine.paths import (
+    format_origin,
+    normalized_origin,
+    parse_safe_href,
+)
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -264,50 +269,6 @@ def normalize_principal_href(href: str) -> str:
     return f"/{'/'.join(decoded_segs)}" if decoded_segs else "/"
 
 
-_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
-
-
-def normalized_origin(
-    scheme: str, host: str | None, port: int | None
-) -> tuple[str, str, int] | None:
-    """Return normalized `(scheme, host, port)` applying default HTTP/HTTPS ports."""
-    norm_scheme = scheme.lower()
-    norm_host = (host or "").lower()
-    eff_port = port if port is not None else _DEFAULT_PORTS.get(norm_scheme)
-    if not norm_scheme or not norm_host or eff_port is None:
-        return None
-    return norm_scheme, norm_host, eff_port
-
-
-def format_origin(scheme: str, host: str, port: int | None) -> str:
-    """Format `scheme://host[:port]`, bracketing IPv6 and omitting default HTTP/HTTPS ports."""
-    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
-    default_port = _DEFAULT_PORTS.get(scheme.lower())
-    if port is None or port == default_port:
-        return f"{scheme}://{formatted_host}"
-    return f"{scheme}://{formatted_host}:{port}"
-
-
-def parse_safe_href(raw: str) -> SplitResult | None:
-    """Parse `raw` via `urlsplit`, rejecting unsafe characters, query/fragment, userinfo, and bad ports."""
-    if (
-        not raw
-        or "?" in raw
-        or "#" in raw
-        or "\\" in raw
-        or any(ord(c) < 0x21 or ord(c) >= 0x7F for c in raw)
-    ):
-        return None
-    try:
-        parsed = urlsplit(raw)
-        _ = parsed.port
-    except ValueError:
-        return None
-    if parsed.username is not None or parsed.password is not None:
-        return None
-    return parsed
-
-
 def _normalize_validation_href(href: str) -> str | None:
     """Normalize a principal URL for ACL validation, preserving origin and rejecting unsafe URLs."""
     parsed = parse_safe_href(href)
@@ -318,10 +279,7 @@ def _normalize_validation_href(href: str) -> str | None:
         origin = normalized_origin(parsed.scheme, parsed.hostname, parsed.port)
         if origin is None or not parsed.path.startswith("/"):
             return None
-        scheme, host, port = origin
-        host_fmt = f"[{host}]" if ":" in host else host
-        port_fmt = "" if port == _DEFAULT_PORTS.get(scheme) else f":{port}"
-        return f"{scheme}://{host_fmt}{port_fmt}{norm_path}"
+        return f"{format_origin(*origin)}{norm_path}"
     if parsed.netloc or not parsed.path.startswith("/"):
         return None
     return norm_path

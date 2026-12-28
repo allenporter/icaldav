@@ -23,7 +23,11 @@ from ical.types import Range, RecurrenceId
 
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import ICalComponent, ICalParam
-from icaldav.webdav.engine.acl import format_origin, normalized_origin, parse_safe_href
+from icaldav.webdav.engine.paths import (
+    format_origin,
+    normalized_origin,
+    parse_safe_href,
+)
 from icaldav.webdav.protocol import decode_wire_path_segments
 
 type CalendarComponent = Event | Todo | Journal

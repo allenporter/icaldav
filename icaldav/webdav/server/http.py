@@ -15,9 +15,12 @@ from urllib.parse import SplitResult
 from aiohttp import web
 from multidict import CIMultiDict, MultiMapping
 
-from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
 from icaldav.webdav.engine.models import PropfindRequest, WebDavMultiStatus
-from icaldav.webdav.engine.paths import strip_base_path_segments
+from icaldav.webdav.engine.paths import (
+    normalized_origin,
+    parse_safe_href,
+    strip_base_path_segments,
+)
 from icaldav.webdav.protocol import (
     Depth,
     HttpHeader,
