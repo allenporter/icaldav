@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import pytest
 
 from icaldav.protocol import CALDAV, CalDavError, CalDavProp
-from icaldav.server.router import create_app
+from icaldav.server import CalendarLimits, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
@@ -190,10 +190,12 @@ async def limited_bridge(
     app = create_app(
         store,
         default_user="user",
-        min_date_time=_MIN_DT,
-        max_date_time=_MAX_DT,
-        max_instances=_MAX_INSTANCES,
-        max_attendees_per_instance=_MAX_ATTENDEES,
+        limits=CalendarLimits(
+            min_date_time=_MIN_DT,
+            max_date_time=_MAX_DT,
+            max_instances=_MAX_INSTANCES,
+            max_attendees_per_instance=_MAX_ATTENDEES,
+        ),
     )
     try:
         async with CalDavWireBridge(app=app) as wire_bridge:

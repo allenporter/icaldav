@@ -46,6 +46,7 @@ def test_import() -> None:
         pytest.param(
             "icaldav.server",
             {
+                "icaldav.engine.limits": ("CalendarLimits",),
                 "icaldav.server.auth": ("HttpAuthConfig",),
                 "icaldav.server.router": ("CalDavRouter", "create_app"),
                 "icaldav.webdav.server.observers": ("MutationObserver",),
