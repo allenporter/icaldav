@@ -84,7 +84,7 @@ By contrast, `FilesystemStore` (in `icaldav.store`) is an indexed managed direct
 
 ### Composing standalone sidecars (`WebDavStorage`)
 
-When using a minimal backend such as `DirectoryStore`, `MemoryWebDavStore`, or a custom `WebDavStore`, pass a bare store for basic file operations (`GET`/`HEAD` with `Range`, `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `POST`, `PROPFIND`, `OPTIONS`), or bundle standalone sidecars via `WebDavStorage(files=..., ...)`:
+When using a minimal backend such as `DirectoryStore` or a custom `WebDavStore`, pass a bare store for basic file operations (`GET`/`HEAD` with `Range`, `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `POST`, `PROPFIND`, `OPTIONS`), or bundle standalone sidecars via `WebDavStorage(files=..., ...)`:
 
 | Field | Protocol | What it enables | Standalone sidecars |
 | :--- | :--- | :--- | :--- |
@@ -103,7 +103,7 @@ All-in-one stores (`SQLiteStore`, `MemoryStore`, `FilesystemStore`) set `WebDavS
 
 ## Authentication and Multi-User ACLs
 
-Without `auth` or `acls`, every request runs unauthenticated and can access any path. Passing `auth=HttpAuthConfig(...)` requires clients to log in; adding `principal_store` (`SQLitePrincipalStore` or `InMemoryPrincipalStore` from `icaldav.webdav.store`) enables fail-closed per-path RFC 3744 ACL enforcement automatically on all-in-one stores:
+Without `auth` or `acls`, every request runs unauthenticated and can access any path. Passing `auth=HttpAuthConfig(...)` requires clients to log in; adding `principal_store` (`SQLitePrincipalStore` or `MemoryPrincipalStore` from `icaldav.webdav.store`) enables fail-closed per-path RFC 3744 ACL enforcement automatically on all-in-one stores:
 
 ```python
 from aiohttp import web
@@ -198,7 +198,7 @@ To expose your own backend (such as object storage, a database, or a virtual tre
 | `delete_collection(path)` | Delete a collection and its descendants (`ValueError` for `'/'`, `NotADirectoryError` for a resource) |
 | `close()` | Release underlying resources |
 
-If your backend supports native operations, you can also implement optional protocols from `icaldav.webdav.store`: `TransactionalStore` (atomic multi-step writes), `ResourceCopyMoveStore` and `CollectionCopyMoveStore` (server-side copy/move without re-streaming bytes), and `OverwriteDeleteStore` (preserving direct root locks on overwrite).
+If your backend supports native operations, you can also implement optional protocols from `icaldav.webdav.store.protocols`: `TransactionalStore` (atomic multi-step writes), `ResourceCopyMoveStore` and `CollectionCopyMoveStore` (server-side copy/move without re-streaming bytes), and `OverwriteDeleteStore` (preserving direct root locks on overwrite).
 
 ## Next Steps
 

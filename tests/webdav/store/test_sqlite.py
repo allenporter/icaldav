@@ -21,17 +21,19 @@ from icaldav.webdav.store import (
     LockStore,
     MemoryStore,
     NewLock,
-    OverwriteDeleteStore,
     PropertyStore,
     PropertyTag,
     ResourcePath,
     SQLitePrincipalStore,
     SQLiteStore,
     SyncStore,
-    TransactionalStore,
     WebDavPrincipal,
-    WebDavStorageProvider,
     WebDavStore,
+)
+from icaldav.webdav.store.protocols import (
+    OverwriteDeleteStore,
+    TransactionalStore,
+    WebDavStorageProvider,
 )
 from icaldav.webdav.xml.lock import build_lock_request_xml
 

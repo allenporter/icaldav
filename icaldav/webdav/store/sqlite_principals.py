@@ -217,13 +217,36 @@ async def _select_principal(
 class SQLitePrincipalStore(SQLiteBase):
     """Persistent WebDAV principal directory store backed by SQLite."""
 
-    def __init__(self, db_path: str | Path = ":memory:") -> None:
-        """Initialize `SQLitePrincipalStore` with a SQLite database file path."""
+    def __init__(
+        self,
+        db_path: str | Path = ":memory:",
+        *,
+        principals: Sequence[WebDavPrincipal] = (),
+    ) -> None:
+        """Initialize `SQLitePrincipalStore` with a SQLite database file path and optional seed principals.
+
+        Seed `principals` are inserted idempotently on first connection (matching
+        `ensure_principal`) so existing persisted records are never overwritten.
+        """
         super().__init__(db_path)
+        self._seed_principals = tuple(principals)
 
     async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
         for stmt in _SCHEMA_STATEMENTS:
             await conn.execute(stmt)
+
+    async def _on_connect(self, conn: aiosqlite.Connection) -> None:
+        if not self._seed_principals:
+            return
+        async with transaction_scope(conn, immediate=True):
+            for p in self._seed_principals:
+                async with conn.execute(
+                    "SELECT 1 FROM webdav_principals WHERE user_id = ?",
+                    (p.user_id,),
+                ) as cursor:
+                    exists = await cursor.fetchone() is not None
+                if not exists:
+                    await _upsert_principal(conn, p)
 
     async def add_principal(self, principal: WebDavPrincipal) -> None:
         """Register or update a `WebDavPrincipal` entry."""
@@ -348,19 +371,10 @@ class SQLitePrincipalStore(SQLiteBase):
 _DEFAULT_WEBDAV_PRINCIPAL = default_webdav_principal()
 
 
-class InMemoryPrincipalStore(SQLitePrincipalStore):
+class MemoryPrincipalStore(SQLitePrincipalStore):
     """In-memory WebDAV principal store backed by an inline SQLite `:memory:` database."""
 
     def __init__(self, principals: Sequence[WebDavPrincipal] | None = None) -> None:
         """Initialize store with an optional sequence of `WebDavPrincipal` records."""
-        super().__init__(db_path=":memory:")
-        self._principals = (
-            [_DEFAULT_WEBDAV_PRINCIPAL] if principals is None else list(principals)
-        )
-
-    async def _on_connect(self, conn: aiosqlite.Connection) -> None:
-        if not self._principals:
-            return
-        async with transaction_scope(conn, immediate=True):
-            for p in self._principals:
-                await _upsert_principal(conn, p)
+        seed = (_DEFAULT_WEBDAV_PRINCIPAL,) if principals is None else tuple(principals)
+        super().__init__(db_path=":memory:", principals=seed)

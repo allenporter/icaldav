@@ -1,4 +1,4 @@
-"""Tests for WebDAV-native `SQLitePrincipalStore` and `InMemoryPrincipalStore`."""
+"""Tests for WebDAV-native `SQLitePrincipalStore` and `MemoryPrincipalStore`."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from icaldav.store import SQLiteStore
 from icaldav.webdav.server import WebDavRouter
 from icaldav.webdav.store import (
     CollectionPath,
-    InMemoryPrincipalStore,
+    MemoryPrincipalStore,
     SQLitePrincipalStore,
     WebDavPrincipal,
     WebDavPrincipalStore,
@@ -84,7 +84,7 @@ async def test_recursive_group_membership_cycles_and_rename_cleanup() -> None:
         principal_path="/principals/org/",
         group_members=("/principals/team/",),
     )
-    store = InMemoryPrincipalStore([alice, team, org])
+    store = MemoryPrincipalStore([alice, team, org])
     try:
         assert await store.get_group_members("/principals/team/") == [
             "/principals/alice/",
@@ -111,16 +111,16 @@ async def test_recursive_group_membership_cycles_and_rename_cleanup() -> None:
         await store.close()
 
 
-async def test_in_memory_principal_store_default_seed() -> None:
-    """`InMemoryPrincipalStore()` seeds default user, `[]` starts empty, and `default_webdav_principal` validates."""
-    store = InMemoryPrincipalStore()
+async def test_memory_principal_store_default_seed() -> None:
+    """`MemoryPrincipalStore()` seeds default user, `[]` starts empty, and `default_webdav_principal` validates."""
+    store = MemoryPrincipalStore()
     try:
         user = await store.get_principal("user")
         assert user == default_webdav_principal("user")
     finally:
         await store.close()
 
-    empty = InMemoryPrincipalStore([])
+    empty = MemoryPrincipalStore([])
     try:
         assert await empty.list_principals() == []
     finally:
@@ -128,6 +128,39 @@ async def test_in_memory_principal_store_default_seed() -> None:
 
     at_user = default_webdav_principal("alice@example.com")
     assert at_user.email == "mailto:alice@example.com"
+
+
+async def test_sqlite_principal_store_seed_is_idempotent(tmp_path: Path) -> None:
+    """`SQLitePrincipalStore(principals=...)` seeds missing rows without overwriting persisted edits."""
+    db_path = tmp_path / "seeded.db"
+    alice = WebDavPrincipal(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        display_name="Initial Alice",
+    )
+    store = SQLitePrincipalStore(db_path, principals=[alice])
+    try:
+        loaded = await store.get_principal("alice")
+        assert loaded.display_name == "Initial Alice"
+        await store.add_principal(
+            WebDavPrincipal(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                display_name="Edited Alice",
+            )
+        )
+    finally:
+        await store.close()
+
+    bob = WebDavPrincipal(user_id="bob", principal_path="/principals/bob/")
+    reopened = SQLitePrincipalStore(db_path, principals=[alice, bob])
+    try:
+        loaded = await reopened.get_principal("alice")
+        assert loaded.display_name == "Edited Alice"
+        loaded_bob = await reopened.get_principal("bob")
+        assert loaded_bob.principal_path == "/principals/bob/"
+    finally:
+        await reopened.close()
 
 
 @pytest.mark.parametrize("bad_user", ["", " ", " user", "bad/user", ".."])
