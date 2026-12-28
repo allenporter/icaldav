@@ -147,6 +147,11 @@ class StagedUpload:
         self._spilled = False
         self._closed = False
 
+    @property
+    def size(self) -> int:
+        """Total bytes written to the staged upload."""
+        return self._written
+
     def _write_sync(self, chunk: bytes) -> None:
         with self._lock:
             if not self._closed:

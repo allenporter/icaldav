@@ -102,6 +102,8 @@ class DavProp(StrEnum):
     """Listing of active locks covering the resource. RFC 4918 §15.8."""
 
     ADD_MEMBER = "add-member"  # RFC 5995 §3.2.1.
+    QUOTA_AVAILABLE_BYTES = "quota-available-bytes"  # RFC 4331 §3.
+    QUOTA_USED_BYTES = "quota-used-bytes"  # RFC 4331 §4.
 
 
 class DavReport(StrEnum):
@@ -292,20 +294,15 @@ class DavError(StrEnum):
     LOCK_TOKEN_MATCHES_REQUEST_URI = "lock-token-matches-request-uri"
     """UNLOCK or lock refresh token does not match the Request-URI. RFC 4918 §16."""
 
-    PROPFIND_FINITE_DEPTH = "propfind-finite-depth"
-    """Server refused Depth: infinity PROPFIND on a collection. RFC 4918 §16."""
-
-    SUPPORTED_REPORT = "supported-report"
-    """Requested REPORT type is not supported on this resource. RFC 3253 §3.6."""
-
-    VALID_SYNC_TOKEN = "valid-sync-token"
-    """Submitted sync-token is invalid or expired. RFC 6578 §3.2."""
-
-    SYNC_TRAVERSAL_SUPPORTED = "sync-traversal-supported"
-    """Server does not support the requested sync-level traversal. RFC 6578 §3.2."""
+    PROPFIND_FINITE_DEPTH = "propfind-finite-depth"  # RFC 4918 §16.
+    SUPPORTED_REPORT = "supported-report"  # RFC 3253 §3.6.
+    VALID_SYNC_TOKEN = "valid-sync-token"  # RFC 6578 §3.2.
+    SYNC_TRAVERSAL_SUPPORTED = "sync-traversal-supported"  # RFC 6578 §3.2.
 
     NUMBER_OF_MATCHES_WITHIN_LIMITS = "number-of-matches-within-limits"
     """Result set exceeded server or client limit. RFC 3253 §3.8, RFC 6578 §3.7."""
+    QUOTA_NOT_EXCEEDED = "quota-not-exceeded"  # RFC 4331 §6.
+    SUFFICIENT_DISK_SPACE = "sufficient-disk-space"  # RFC 4331 §6.
 
     RESOURCE_MUST_BE_NULL = "resource-must-be-null"
     """MKCOL/MKCALENDAR target URI already maps to a resource. RFC 4791 §5.3.1, RFC 5689 §3.1."""

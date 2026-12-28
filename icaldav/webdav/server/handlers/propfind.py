@@ -28,6 +28,7 @@ from icaldav.webdav.server.http import (
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.quota import compute_quota_snapshot, propfind_needs_quota
 from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import parse_clark_tag
@@ -49,6 +50,9 @@ def _extra_report_tags(ctx: WebDavContext) -> tuple[PropertyTag, ...]:
 def build_propfind_deps(
     ctx: WebDavContext,
     owner_href: str | None,
+    *,
+    quota_used_bytes: int | None = None,
+    quota_available_bytes: int | None = None,
 ) -> PropfindDeps:
     """Construct `PropfindDeps` from `WebDavContext` for PROPFIND and principal REPORTs."""
     return PropfindDeps(
@@ -64,6 +68,8 @@ def build_propfind_deps(
         collection_classifier=ctx.extensions.collection_classifier,
         supported_privileges=ctx.extensions.supported_privileges,
         supported_reports_resolver=ctx.extensions.supported_reports_resolver,
+        quota_available_bytes=quota_available_bytes,
+        quota_used_bytes=quota_used_bytes,
     )
 
 
@@ -138,7 +144,18 @@ class PropfindHandler:
                 if self.ctx.acl_store is not None
                 else None
             )
-            deps = build_propfind_deps(self.ctx, owner_href)
+            quota_used: int | None = None
+            quota_avail: int | None = None
+            if self.ctx.quota_bytes is not None and propfind_needs_quota(propfind_req):
+                quota_used, quota_avail = await compute_quota_snapshot(
+                    self.ctx.store, self.ctx.quota_bytes
+                )
+            deps = build_propfind_deps(
+                self.ctx,
+                owner_href,
+                quota_used_bytes=quota_used,
+                quota_available_bytes=quota_avail,
+            )
             query = PropfindQuery(
                 href=href,
                 depth=depth,

@@ -66,6 +66,7 @@ class WebDavContext:
     transaction: TransactionalStore | None = None
     principal_store: WebDavPrincipalStore | None = None
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
+    quota_bytes: int | None = None
     owner_href: str | None = None
     default_user: str | None = None
     reserved_prefixes: tuple[str, ...] = ()

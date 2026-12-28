@@ -49,6 +49,7 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
+from icaldav.webdav.server.quota import check_put_quota, check_quota_for_delta
 from icaldav.webdav.server.streams import (
     StagedUpload,
     bounded_upload_stream,
@@ -327,6 +328,9 @@ class ResourceHandler:
             await self._check_put_access(
                 request, path, existing, content_type, declared_length, check_acl=True
             )
+            await check_put_quota(
+                self.ctx.store, self.ctx.quota_bytes, path, staged.size, existing
+            )
             meta = await self._write_staged_upload(
                 request,
                 path,
@@ -507,6 +511,9 @@ class ResourceHandler:
                 content_type=content_type,
                 content_length=declared_length,
                 existing=None,
+            )
+            await check_quota_for_delta(
+                self.ctx.store, self.ctx.quota_bytes, staged.size
             )
             meta = await self._write_staged_upload(
                 request,

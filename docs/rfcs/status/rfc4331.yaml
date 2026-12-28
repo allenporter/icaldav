@@ -11,51 +11,58 @@ sections:
     requirements:
       - id: "REQ-4331-2-1"
         summary: "Quota properties SHOULD NOT be returned by bare DAV:allprop and MUST be returned by DAV:propname on resources that support them (except under infinite limits)."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Requires registering DAV:quota-available-bytes and DAV:quota-used-bytes with include_in_allprop=False in WebDAV property specs."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUOTA-001"]
+        details: "DAV:quota-available-bytes and DAV:quota-used-bytes are registered in WEBDAV_PROPERTY_SPECS with include_in_allprop=False, omitted under infinite limits (quota_bytes=None), and returned by DAV:propname and DAV:allprop+DAV:include when quota_bytes is configured."
 
   - id: "3"
     title: "DAV:quota-available-bytes"
     requirements:
       - id: "REQ-4331-3-1"
         summary: "Must expose DAV:quota-available-bytes (base-10 non-negative integer octets per §9) on collections when a quota is configured, or omit (404) when no quota is enforced."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Requires configurable quota byte limit on WebDavRouter/CalDavRouter (and optional client helper); RFC 4331 §3 permits 404 under infinite limits (model in oracle_policy.py)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUOTA-001"]
+        details: "WebDavRouter/CalDavRouter accept optional quota_bytes (validated non-negative int); PropfindHandler computes max(0, quota_bytes - used) as base-10 ASCII octets on collections and returns 404 when quota_bytes is None (QuotaInfiniteLimitMode.OMIT_404)."
 
       - id: "REQ-4331-3-2"
         summary: "DAV:quota-available-bytes must be protected against PROPPATCH (403 <DAV:cannot-modify-protected-property/>)."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Register with protected=True in WebDAV property specs."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUOTA-001"]
+        details: "Registered with protected=True in WEBDAV_PROPERTY_SPECS; PROPPATCH set/remove returns 207 Multi-Status with 403 <DAV:cannot-modify-protected-property/>."
 
   - id: "4"
     title: "DAV:quota-used-bytes"
     requirements:
       - id: "REQ-4331-4-1"
         summary: "Must expose DAV:quota-used-bytes (base-10 non-negative integer octets per §9) on collections including storage usage derived from sub-resources."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Requires computing total stored bytes across collection and descendant resources."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUOTA-001"]
+        details: "compute_store_used_bytes in icaldav/webdav/server/quota.py sums stored resource octets across all collections and sub-resources, exposed on collections when quota_bytes is configured."
 
       - id: "REQ-4331-4-2"
         summary: "DAV:quota-used-bytes must be computed/protected against PROPPATCH (403 <DAV:cannot-modify-protected-property/>)."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Register with protected=True in WebDAV property specs."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUOTA-001"]
+        details: "Registered with protected=True in WEBDAV_PROPERTY_SPECS; PROPPATCH set/remove returns 207 Multi-Status with 403 <DAV:cannot-modify-protected-property/>."
 
   - id: "6"
     title: "Error Reporting"
     requirements:
       - id: "REQ-4331-6-1"
         summary: "Requests that would exceed the allocated quota MUST be rejected (507 Insufficient Storage with <DAV:quota-not-exceeded/>) without mutating existing state, while equal-or-smaller overwrites at 0 available bytes remain permitted."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Enforce net-delta quota checks on PUT, POST, and COPY (allowing equal-or-smaller overwrites per §3 and same-store MOVEs) returning 507 <DAV:quota-not-exceeded/>."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUOTA-002"]
+        details: "Net-delta quota checks in icaldav/webdav/server/quota.py enforce quota_bytes inside locked_mutation on PUT, POST, and resource/collection COPY, returning 507 <DAV:quota-not-exceeded/> while allowing equal-or-smaller overwrites and same-store MOVEs at 0 available bytes."
 
       - id: "REQ-4331-6-2"
         summary: "Requests that fail due to insufficient physical disk space SHOULD return 507 Insufficient Storage with <DAV:sufficient-disk-space/>."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Map storage OSError(ENOSPC) write failures to 507 <DAV:sufficient-disk-space/>."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUOTA-002"]
+        details: "create_error_middleware in icaldav/webdav/server/middleware.py translates OSError with errno.ENOSPC to 507 Insufficient Storage with <DAV:sufficient-disk-space/>."

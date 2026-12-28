@@ -50,3 +50,34 @@ class PropfindOmittedDepthMode(StrEnum):
 
     TREAT_AS_INFINITY = "TREAT_AS_INFINITY"
     MAY_DEFAULT_FINITE = "MAY_DEFAULT_FINITE"
+
+
+class QuotaInfiniteLimitMode(StrEnum):
+    """RFC 4331 §2/§3 (MAY/RECOMMENDS): quota properties under infinite limits.
+
+    RFC 4331 §3 states that if a resource has no quota enforced or unlimited
+    storage, the server MAY choose not to return `DAV:quota-available-bytes`
+    (404 Not Found in Multi-Status), although the specification RECOMMENDS
+    returning some appropriate value. RFC 4331 §2 similarly exempts infinite
+    limits from `DAV:propname` inclusion.
+    - `OMIT_404`: Under infinite limits, quota properties return `404` and are
+      omitted from `DAV:propname`.
+    - `MAY_REPORT_VALUE`: Under infinite limits, quota properties may either
+      return `404` or return valid base-10 non-negative integer values (`200`).
+    """
+
+    OMIT_404 = "OMIT_404"
+    MAY_REPORT_VALUE = "MAY_REPORT_VALUE"
+
+
+class QuotaAllpropMode(StrEnum):
+    """RFC 4331 §2 (SHOULD NOT): quota properties in bare `DAV:allprop` requests.
+
+    RFC 4331 §2 states that a `<DAV:allprop>` PROPFIND request SHOULD NOT
+    return `DAV:quota-available-bytes` or `DAV:quota-used-bytes`.
+    - `EXCLUDE`: Bare `DAV:allprop` MUST omit both quota properties.
+    - `MAY_INCLUDE`: Bare `DAV:allprop` may omit or include quota properties.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"

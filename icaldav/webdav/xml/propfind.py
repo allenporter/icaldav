@@ -84,6 +84,8 @@ _DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
 _DAV_LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
 _DAV_SUPPORTEDLOCK_TAG = PropertyTag(DAV, DavProp.SUPPORTEDLOCK)
 _DAV_ADD_MEMBER_TAG = PropertyTag(DAV, DavProp.ADD_MEMBER)
+_DAV_QUOTA_AVAILABLE_TAG = PropertyTag(DAV, DavProp.QUOTA_AVAILABLE_BYTES)
+_DAV_QUOTA_USED_TAG = PropertyTag(DAV, DavProp.QUOTA_USED_BYTES)
 _DAV_COLLECTION_TAG = PropertyTag(DAV, DavTag.COLLECTION)
 
 _SINGLE_HREF_PROPS = frozenset(
@@ -112,6 +114,8 @@ _TEXT_DAV_PROPS = frozenset(
         DavProp.GETCONTENTLENGTH,
         DavProp.GETCONTENTTYPE,
         DavProp.GETLASTMODIFIED,
+        DavProp.QUOTA_AVAILABLE_BYTES,
+        DavProp.QUOTA_USED_BYTES,
     }
 )
 _ALLOWED_PROPFIND_CHILDREN = frozenset(
@@ -179,6 +183,26 @@ class PropfindItem:
     def add_member(self) -> str | None:
         """Return the DAV:add-member URI if present in a 200 OK status (RFC 5995 §3.2.1)."""
         return self._first_ok_prop(_DAV_ADD_MEMBER_TAG)
+
+    @property
+    def quota_available_bytes(self) -> int | None:
+        """Return parsed DAV:quota-available-bytes if present in a 200 OK status (RFC 4331 §3)."""
+        raw = self._first_ok_prop(_DAV_QUOTA_AVAILABLE_TAG)
+        return (
+            int(raw)
+            if isinstance(raw, str) and raw.isascii() and raw.isdigit()
+            else None
+        )
+
+    @property
+    def quota_used_bytes(self) -> int | None:
+        """Return parsed DAV:quota-used-bytes if present in a 200 OK status (RFC 4331 §4)."""
+        raw = self._first_ok_prop(_DAV_QUOTA_USED_TAG)
+        return (
+            int(raw)
+            if isinstance(raw, str) and raw.isascii() and raw.isdigit()
+            else None
+        )
 
     @property
     def resource_path(self) -> ResourcePath:

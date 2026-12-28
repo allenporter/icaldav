@@ -1,0 +1,126 @@
+{
+  "id": "I-QUOTA-002",
+  "title": "RFC 4331 Quota Enforcement, Equal-Size Overwrites at Zero, and Disk Space Preconditions",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4331,
+      "section": "3",
+      "line_start": 157,
+      "line_end": 162,
+      "quote": "Clients SHOULD expect that as the DAV:quota-available-bytes on a resource approaches 0, further allocations to that resource may be refused.  A value of 0 indicates that users will probably not be able to perform operations that write additional information (e.g., a PUT inside a collection), but may be able to replace through overwrite an existing resource of equal size."
+    },
+    {
+      "rfc": 4331,
+      "section": "6",
+      "line_start": 289,
+      "line_end": 295,
+      "quote": "WebDAV [RFC2518] defines the status code 507 (Insufficient Storage).  This status code SHOULD be used when a client request (e.g., a PUT, PROPFIND, MKCOL, MOVE, or COPY) fails because it would exceed their quota or physical storage limits.  In order to differentiate the response from other storage problems, the server SHOULD include an XML error body as defined by DeltaV [RFC3253] with the appropriate precondition tag."
+    },
+    {
+      "rfc": 4331,
+      "section": "6",
+      "line_start": 299,
+      "line_end": 303,
+      "quote": "(DAV:quota-not-exceeded): the request MUST NOT cause the allocated quota to be exceeded.\n\n   (DAV:sufficient-disk-space): there is sufficient physical space to execute the request."
+    }
+  ],
+  "statement": "Requests that would exceed the configured quota MUST be rejected with 507 Insufficient Storage and <DAV:quota-not-exceeded/> without mutating existing state, equal-or-smaller overwrites when DAV:quota-available-bytes is 0 MUST succeed, and physical disk space exhaustion MUST return 507 Insufficient Storage with <DAV:sufficient-disk-space/> without mutating state.",
+  "rationale": "Clients need 507 with explicit DAV:quota-not-exceeded vs DAV:sufficient-disk-space preconditions to distinguish administrative quota limits from disk full errors, and must be able to overwrite existing resources without growing storage when at zero available bytes.",
+  "check": "quota_enforcement",
+  "positive_examples": [
+    {
+      "name": "quota-exceeded-returns-507-with-precondition-and-preserves-state",
+      "operation": {"kind": "quota_exceeded_rejection"},
+      "response": {
+        "status": 507,
+        "error_conditions": ["{DAV:}quota-not-exceeded"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "equal-or-smaller-overwrite-at-zero-available-bytes-succeeds",
+      "operation": {"kind": "quota_zero_overwrite_allowed"},
+      "response": {"status": 204},
+      "after": {"available_bytes": 0}
+    },
+    {
+      "name": "enospc-returns-507-with-sufficient-disk-space-and-preserves-state",
+      "operation": {"kind": "sufficient_disk_space_rejection"},
+      "response": {
+        "status": 507,
+        "error_conditions": ["{DAV:}sufficient-disk-space"]
+      },
+      "after": {"unchanged": true}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "quota-exceeded-wrong-status-403",
+      "operation": {"kind": "quota_exceeded_rejection"},
+      "response": {
+        "status": 403,
+        "error_conditions": ["{DAV:}quota-not-exceeded"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "quota-exceeded-missing-precondition",
+      "operation": {"kind": "quota_exceeded_rejection"},
+      "response": {
+        "status": 507,
+        "error_conditions": []
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "quota-exceeded-mutates-state",
+      "operation": {"kind": "quota_exceeded_rejection"},
+      "response": {
+        "status": 507,
+        "error_conditions": ["{DAV:}quota-not-exceeded"]
+      },
+      "after": {"unchanged": false}
+    },
+    {
+      "name": "zero-overwrite-rejected-507",
+      "operation": {"kind": "quota_zero_overwrite_allowed"},
+      "response": {"status": 507},
+      "after": {"available_bytes": 0}
+    },
+    {
+      "name": "zero-overwrite-negative-available-bytes",
+      "operation": {"kind": "quota_zero_overwrite_allowed"},
+      "response": {"status": 204},
+      "after": {"available_bytes": -1}
+    },
+    {
+      "name": "disk-space-wrong-status-500",
+      "operation": {"kind": "sufficient_disk_space_rejection"},
+      "response": {
+        "status": 500,
+        "error_conditions": ["{DAV:}sufficient-disk-space"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "disk-space-wrong-precondition",
+      "operation": {"kind": "sufficient_disk_space_rejection"},
+      "response": {
+        "status": 507,
+        "error_conditions": ["{DAV:}quota-not-exceeded"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "disk-space-mutates-state",
+      "operation": {"kind": "sufficient_disk_space_rejection"},
+      "response": {
+        "status": 507,
+        "error_conditions": ["{DAV:}sufficient-disk-space"]
+      },
+      "after": {"unchanged": false}
+    }
+  ]
+}

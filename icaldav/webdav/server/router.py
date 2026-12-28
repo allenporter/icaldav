@@ -63,6 +63,7 @@ from icaldav.webdav.server.policy import (
     WebDavExtensions,
     WebDavPolicy,
 )
+from icaldav.webdav.server.quota import validate_quota_bytes
 from icaldav.webdav.store.principals import WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
     AclStore,
@@ -150,12 +151,14 @@ def validate_router_args(
     client_max_size: int,
     auth: HttpAuthConfig | None,
     default_user: str | None,
+    quota_bytes: int | None = None,
 ) -> None:
-    """Validate common size and authentication arguments for `WebDavRouter` and `CalDavRouter`."""
+    """Validate common size, quota, and authentication arguments for `WebDavRouter` and `CalDavRouter`."""
     if max_resource_size is not None and max_resource_size <= 0:
         raise ValueError(
             f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
         )
+    validate_quota_bytes(quota_bytes)
     if client_max_size <= 0:
         raise ValueError(
             f"client_max_size must be a positive integer, got {client_max_size!r}"
@@ -187,6 +190,7 @@ class WebDavRouter:
         policy: WebDavPolicy | None = None,
         extensions: WebDavExtensions | None = None,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+        quota_bytes: int | None = None,
         client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
         auth: HttpAuthConfig | None = None,
         default_user: str | None = None,
@@ -223,6 +227,7 @@ class WebDavRouter:
             client_max_size=client_max_size,
             auth=auth,
             default_user=default_user,
+            quota_bytes=quota_bytes,
         )
         resolved = resolve_storage(storage, enable_acls=principal_store is not None)
         if resolved.acls is not None and principal_store is None:
@@ -265,6 +270,7 @@ class WebDavRouter:
             transaction=resolved.transaction,
             principal_store=principal_store,
             max_resource_size=max_resource_size,
+            quota_bytes=quota_bytes,
             owner_href=normalize_owner_href(owner_href),
             default_user=default_user,
             reserved_prefixes=reserved_prefixes,
@@ -551,6 +557,7 @@ def create_app(
     principal_store: WebDavPrincipalStore | None = None,
     policy: WebDavPolicy | None = None,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    quota_bytes: int | None = None,
     auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
     owner_href: str | None = None,
@@ -575,6 +582,7 @@ def create_app(
         principal_store=principal_store,
         policy=policy,
         max_resource_size=max_resource_size,
+        quota_bytes=quota_bytes,
         auth=auth,
         default_user=default_user,
         owner_href=owner_href,

@@ -84,6 +84,8 @@ class WebDavResourceTarget:
     collection_kind: str | None = None
     parent_collection_kind: str | None = None
     supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
+    quota_available_bytes: int | None = None
+    quota_used_bytes: int | None = None
 
     @property
     def subject_principal(self) -> WebDavPrincipal | None:
@@ -369,6 +371,27 @@ WEBDAV_PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         resolver=_resolve_add_member,
         include_in_allprop=False,
         protected=True,
+    ),
+    PropertyTag(DAV, DavProp.QUOTA_AVAILABLE_BYTES): PropertySpec(
+        resolver=lambda ctx: (
+            str(ctx.quota_available_bytes)
+            if ctx.quota_available_bytes is not None
+            and not _is_virtual_principal_area(ctx)
+            else None
+        ),
+        include_in_allprop=False,
+        protected=True,
+        collection_only=True,
+    ),
+    PropertyTag(DAV, DavProp.QUOTA_USED_BYTES): PropertySpec(
+        resolver=lambda ctx: (
+            str(ctx.quota_used_bytes)
+            if ctx.quota_used_bytes is not None and not _is_virtual_principal_area(ctx)
+            else None
+        ),
+        include_in_allprop=False,
+        protected=True,
+        collection_only=True,
     ),
 }
 

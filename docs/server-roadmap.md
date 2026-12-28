@@ -15,7 +15,7 @@ Run `./script/check-rfc-coverage --details` for live counts of `production_grade
 | Current Principal (RFC 5397) | [rfcs/status/rfc5397.yaml](rfcs/status/rfc5397.yaml) | All tracked requirements are `production_grade` (`DAV:current-user-principal` and `<DAV:unauthenticated/>` handling). |
 | Autodiscovery (RFC 6764) | [rfcs/status/rfc6764.yaml](rfcs/status/rfc6764.yaml) | All tracked requirements are `production_grade` (`/.well-known/caldav` 301 redirect, client redirect handling, bootstrap properties, and forced 401 on `PROPFIND` requesting `DAV:current-user-principal`). Optional DNS SRV/TXT client lookup lives in `icaldav.client.srv`. |
 | Time Zones by Reference (RFC 7809) | [rfcs/status/rfc7809.yaml](rfcs/status/rfc7809.yaml) | All 13 tracked requirements are `production_grade` (100% server + client parity: `OPTIONS` `calendar-no-timezone`, `CALDAV:timezone-service-set`, `CalDAV-Timezones: T`/`F`, omitted standard `VTIMEZONE`s, `CALDAV:calendar-timezone-id`, `CALDAV:timezone-id`, and `CalDavClient` support). |
-| WebDAV Quota (RFC 4331) | [rfcs/status/rfc4331.yaml](rfcs/status/rfc4331.yaml) | Phase 1 normative audit complete (7 requirements tracked as `not_implemented`); pending Phase 2–4 invariants and implementation. |
+| WebDAV Quota (RFC 4331) | [rfcs/status/rfc4331.yaml](rfcs/status/rfc4331.yaml) | All 7 tracked requirements are `production_grade` (optional `quota_bytes` on `WebDavRouter`/`CalDavRouter`, `DAV:quota-available-bytes` and `DAV:quota-used-bytes`, `allprop`/`propname`/`PROPPATCH` rules, `507 <DAV:quota-not-exceeded/>` net-delta enforcement on `PUT`/`POST`/`COPY`, equal-size overwrites at 0 available bytes, and `ENOSPC` -> `507 <DAV:sufficient-disk-space/>`). |
 | Planned, blocked, and out-of-scope specs | [rfcs/status/index.yaml](rfcs/status/index.yaml) | Tracks planned CalDAV/WebDAV extensions (RFCs 5689, 5995, 7616, 8144), JMAP/JSON roadmap specs, and out-of-scope extensions (such as RFC 6638 scheduling and RFC 7808 TZDIST). |
 
 ## Implemented Capabilities
@@ -47,7 +47,7 @@ Treat `./script/check-rfc-coverage --details`, the YAML files in [rfcs/status/](
 
 | Area | Remaining Work |
 |---|---|
-| Core CalDAV/WebDAV RFCs | All tracked requirements across RFC 4791, 4918, 6578, 3744, 5397, 6764, and 7809 are `production_grade` (verify live counts with `./script/check-rfc-coverage --details`). |
+| Core CalDAV/WebDAV RFCs | All tracked requirements across RFC 4791, 4918, 6578, 3744, 5397, 6764, 7809, and 4331 are `production_grade` (verify live counts with `./script/check-rfc-coverage --details`). |
 | Planned / future specs | See [rfcs/status/index.yaml](rfcs/status/index.yaml) for planned CalDAV/WebDAV extensions, JMAP/JSON tracks, and explicit out-of-scope specs (such as RFC 6638 scheduling). |
 | Authentication | Basic, Bearer, and Digest (RFC 7616 `qop="auth"`) auth are implemented; TLS termination is left to reverse proxies or the host server. |
 | Compliance baselines | `litmus`, Apple/Cyrus `CalDAVTester`, and `python-caldav/caldav-server-tester` run in CI against recorded baselines. Track remaining failures in [litmus-baseline.md](litmus-baseline.md), [caldavtester-baseline.md](caldavtester-baseline.md), and [caldav-server-tester-baseline.md](caldav-server-tester-baseline.md). |

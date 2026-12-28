@@ -69,6 +69,8 @@ class PropfindDeps:
     collection_classifier: CollectionKindClassifier | None = None
     supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
     supported_reports_resolver: SupportedReportsResolver | None = None
+    quota_available_bytes: int | None = None
+    quota_used_bytes: int | None = None
 
 
 def _principal_reports_for_kind(
@@ -199,6 +201,10 @@ def make_target(
         if kind == WebDavResourceKind.RESOURCE
         else collection_kind
     )
+    is_collection_kind = kind in (
+        WebDavResourceKind.ROOT,
+        WebDavResourceKind.COLLECTION,
+    )
     return WebDavResourceTarget(
         href=href,
         kind=kind,
@@ -225,6 +231,10 @@ def make_target(
         collection_kind=collection_kind,
         parent_collection_kind=parent_collection_kind,
         supported_privileges=deps.supported_privileges,
+        quota_available_bytes=(
+            deps.quota_available_bytes if is_collection_kind else None
+        ),
+        quota_used_bytes=deps.quota_used_bytes if is_collection_kind else None,
     )
 
 
