@@ -493,7 +493,9 @@ async def test_caldav_client_interop_with_basic_and_bearer_auth(
         items = await basic_client.propfind(url, depth=0)
         assert len(items) == 1
 
-    async with CalDavClient(auth=BearerAuth("tok-xyz")) as bearer_client:
+    async with CalDavClient(
+        auth=BearerAuth("tok-xyz", require_tls=False)
+    ) as bearer_client:
         items = await bearer_client.propfind(url, depth=0)
         assert len(items) == 1
 

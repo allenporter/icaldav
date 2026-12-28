@@ -7,6 +7,7 @@ import socket
 import time
 import urllib.parse
 from collections.abc import AsyncGenerator
+from typing import Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -30,6 +31,8 @@ from icaldav.webdav.client.auth import (
     refresh_token,
 )
 from icaldav.webdav.client.auth.oauth.config import validate_oauth_endpoint
+from icaldav.webdav.client.exceptions import WebDavAuthError, WebDavError
+from icaldav.webdav.client.redirects import send_with_safe_redirects
 
 
 def test_oauth_config_google() -> None:
@@ -802,6 +805,7 @@ def test_basic_auth_rejects_colon_in_username() -> None:
     ("profile", "expected_type"),
     [
         (AuthProfile(username="alice", password="pw"), BasicAuth),
+        (AuthProfile(username="alice", password=""), BasicAuth),
         (AuthProfile(token="tok-1"), BearerAuth),
         (AuthProfile(refresh_token="rt-1", token_uri="https://a/t"), OAuthAuth),
         (AuthProfile(server_url="https://example.com"), type(None)),
@@ -811,4 +815,116 @@ def test_auth_from_profile_dispatch(
     profile: AuthProfile, expected_type: type[object]
 ) -> None:
     """Test auth_from_profile returns the matching AuthProvider or None."""
-    assert isinstance(auth_from_profile(profile), expected_type)
+    provider = auth_from_profile(profile, require_tls=False)
+    assert isinstance(provider, expected_type)
+    if isinstance(provider, (BasicAuth, BearerAuth, OAuthAuth)):
+        assert provider.require_tls is False
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        BasicAuth("alice", "secret"),
+        BearerAuth("tok-123"),
+        OAuthAuth(
+            AuthProfile(
+                token="tok-123",
+                refresh_token="rt-1",
+                token_uri="https://accounts.example.com/token",
+                token_expires_at=time.time() + 3600,
+            )
+        ),
+    ],
+)
+async def test_auth_providers_reject_http_by_default(
+    provider: BasicAuth | BearerAuth | OAuthAuth,
+) -> None:
+    """BasicAuth, BearerAuth, and OAuthAuth all enforce require_tls=True by default."""
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(WebDavAuthError, match="require_tls=False"):
+            await provider.send_request(
+                session,
+                "PROPFIND",
+                "http://caldav.example.com/work/",
+                headers=None,
+                data=None,
+                allow_redirects=False,
+                replayable=True,
+                build_kwargs=lambda data, allow_redirects: {},
+            )
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        BasicAuth("alice", "secret"),
+        BearerAuth("tok-123"),
+    ],
+)
+async def test_auth_providers_allow_relative_url_with_https_base_url(
+    provider: BasicAuth | BearerAuth,
+) -> None:
+    """Relative URLs resolve against ClientSession(base_url='https://...') before TLS checks."""
+    captured: list[tuple[str, str | None]] = []
+
+    class _DummyResponse:
+        status = 207
+        headers: dict[str, str] = {}
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    async with aiohttp.ClientSession(base_url="https://caldav.example.com") as session:
+
+        def _fake_request(
+            method: str, url: str, *, headers: dict[str, str], **kwargs: object
+        ) -> _DummyResponse:
+            del method, kwargs
+            captured.append((url, headers.get("Authorization")))
+            return _DummyResponse()
+
+        with patch.object(session, "request", side_effect=_fake_request):
+            resp, stack = await provider.send_request(
+                session,
+                "PROPFIND",
+                "/calendars/work/",
+                headers=None,
+                data=None,
+                allow_redirects=False,
+                replayable=True,
+                build_kwargs=lambda data, allow_redirects: {},
+            )
+            await stack.aclose()
+    assert resp.status == 207
+    assert captured[0][0] == "/calendars/work/"
+    assert captured[0][1] is not None
+
+
+async def test_safe_redirects_refuse_https_downgrade_from_relative_url() -> None:
+    """send_with_safe_redirects enforces sticky HTTPS when starting from a relative URL."""
+
+    class _RedirectResponse:
+        status = 301
+        headers = {"Location": "http://caldav.example.com/dav/"}
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    async with aiohttp.ClientSession(base_url="https://caldav.example.com") as session:
+        with patch.object(session, "request", return_value=_RedirectResponse()):
+            with pytest.raises(WebDavError, match="downgrade"):
+                await send_with_safe_redirects(
+                    session,
+                    "PROPFIND",
+                    "/.well-known/caldav",
+                    headers={},
+                    data=None,
+                    allow_redirects=True,
+                    build_kwargs=lambda data, allow_redirects: {},
+                )
