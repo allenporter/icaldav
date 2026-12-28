@@ -138,17 +138,17 @@ KNOWN_PRIVATE_MODULES: frozenset[str] = frozenset()
 # are frozen at their current line count so new spec support modules stay modular.
 KNOWN_LARGE_SPEC_MODULES: dict[str, int] = {
     "tests/spec/acl_diff_runner.py": 840,
-    "tests/spec/calendar_data_oracle.py": 1261,
+    "tests/spec/calendar_data_oracle.py": 1260,
     "tests/spec/calendar_query_oracle.py": 1184,
     "tests/spec/lock_if_oracle.py": 844,
     "tests/spec/lock_if_runner.py": 1082,
-    "tests/spec/oracle_policy.py": 887,
-    "tests/spec/predicates/acl_reports.py": 674,
-    "tests/spec/predicates/lock_enforcement.py": 866,
-    "tests/spec/predicates/query.py": 1338,
+    "tests/spec/oracle_policy.py": 876,
+    "tests/spec/predicates/acl_reports.py": 672,
+    "tests/spec/predicates/lock_enforcement.py": 856,
+    "tests/spec/predicates/query.py": 1176,
     "tests/spec/predicates/sync.py": 1273,
     "tests/spec/reference_oracle.py": 993,
-    "tests/spec/scenario_runner.py": 880,
+    "tests/spec/scenario_runner.py": 878,
 }
 
 _SUPPRESSION_RE = re.compile(r"#\s*(type:\s*ignore|noqa)\b")
@@ -757,7 +757,20 @@ def main() -> int:
         return 1
 
     print("  [SUCCESS] Strict acyclic layer DAG verified (0 violations).")
-    print("  [SUCCESS] Zero legacy architecture items remain!")
+    legacy_counts = [
+        (name, len(items))
+        for name, items in (
+            ("KNOWN_LARGE_MODULES", KNOWN_LARGE_MODULES),
+            ("KNOWN_PRIVATE_MODULES", KNOWN_PRIVATE_MODULES),
+            ("KNOWN_LARGE_SPEC_MODULES", KNOWN_LARGE_SPEC_MODULES),
+        )
+        if items
+    ]
+    if legacy_counts:
+        for name, count in legacy_counts:
+            print(f"  [INFO] {count} allowlisted item(s) remain in {name}.")
+    else:
+        print("  [SUCCESS] Zero legacy architecture items remain!")
     print("==========================================================================")
     print("[SUCCESS] Architecture layer isolation rules verified.")
     return 0

@@ -37,18 +37,9 @@ ALL_INVARIANT_IDS: frozenset[str] = frozenset(
     path.stem for path in INVARIANTS_DIR.glob("I-*.json")
 )
 
-# Granularity ratchet thresholds and legacy allowlists (tighten as #313 / #314 land).
+# Strict granularity thresholds for RFC YAML `covers:` lists and `I-*.json` invariants.
 MAX_SECTION_COVERS = 3
 MAX_INVARIANT_OP_KINDS = 4
-
-# Zero legacy oversized `covers:` buckets remain (#313).
-LEGACY_OVERSIZED_COVERS: Mapping[str, int] = {}
-
-# Zero legacy mixed-maturity shared invariants remain (#314).
-LEGACY_MIXED_MATURITY_INVARIANTS: frozenset[str] = frozenset()
-
-# Zero legacy high-fanout invariants remain (#314).
-LEGACY_HIGH_FANOUT_INVARIANTS: Mapping[str, int] = {}
 
 
 class _MarkLike(Protocol):
@@ -186,38 +177,6 @@ def find_coverage_violations(
     return violations
 
 
-def _check_capped_ratchet(
-    observed: Mapping[str, int],
-    legacy_caps: Mapping[str, int],
-    *,
-    max_allowed: int,
-    allowlist_name: str,
-    new_msg: str,
-    growth_msg: str,
-) -> list[str]:
-    """Compare observed counts against a legacy cap map and flag new, grown, or stale items."""
-    violations: list[str] = []
-    for key, count in sorted(observed.items()):
-        cap = legacy_caps.get(key)
-        if cap is None:
-            violations.append(
-                new_msg.format(key=key, count=count, max_allowed=max_allowed)
-            )
-        elif count > cap:
-            violations.append(growth_msg.format(key=key, cap=cap, count=count))
-        elif count < cap:
-            violations.append(
-                f"Loose {allowlist_name} cap on {key!r} ({cap} > observed {count}): "
-                f"lower the cap to {count} to tighten the ratchet."
-            )
-    for key in sorted(set(legacy_caps) - set(observed)):
-        violations.append(
-            f"Stale {allowlist_name} allowlist entry {key!r}: "
-            "remove it to tighten the ratchet."
-        )
-    return violations
-
-
 def _collect_yaml_granularity(
     index_path: Path,
     repo_root: Path,
@@ -272,39 +231,24 @@ def find_granularity_violations(
     index_path: Path,
     repo_root: Path,
     invariants_dir: Path,
-    *,
-    legacy_oversized_covers: Mapping[str, int] = LEGACY_OVERSIZED_COVERS,
-    legacy_mixed_maturity: frozenset[str] = LEGACY_MIXED_MATURITY_INVARIANTS,
-    legacy_high_fanout: Mapping[str, int] = LEGACY_HIGH_FANOUT_INVARIANTS,
 ) -> list[str]:
-    """Return granularity ratchet violations across RFC YAML covers and JSON invariants."""
+    """Return strict granularity violations across RFC YAML covers and JSON invariants."""
     observed_covers, observed_mixed = _collect_yaml_granularity(index_path, repo_root)
-    violations = _check_capped_ratchet(
-        observed_covers,
-        legacy_oversized_covers,
-        max_allowed=MAX_SECTION_COVERS,
-        allowlist_name="LEGACY_OVERSIZED_COVERS",
-        new_msg="Oversized covers list on {key} ({count} > {max_allowed}): split into narrower per-feature sections (see #313).",
-        growth_msg="Legacy covers list on {key} grew from {cap} to {count}: do not expand umbrella buckets (see #313).",
-    )
-    for inv_id in sorted(observed_mixed - legacy_mixed_maturity):
-        violations.append(
-            f"Invariant {inv_id} is shared across mixed production_grade and non-production_grade "
-            "REQs: split into separate invariants (see #314)."
-        )
-    for inv_id in sorted(legacy_mixed_maturity - observed_mixed):
-        violations.append(
-            f"Stale LEGACY_MIXED_MATURITY_INVARIANTS allowlist entry {inv_id!r}: "
-            "remove it to tighten the ratchet."
-        )
+    violations = [
+        f"Oversized covers list on {key} ({count} > {MAX_SECTION_COVERS}): "
+        "split into narrower per-feature sections."
+        for key, count in sorted(observed_covers.items())
+    ]
     violations.extend(
-        _check_capped_ratchet(
-            _collect_high_fanout_invariants(invariants_dir),
-            legacy_high_fanout,
-            max_allowed=MAX_INVARIANT_OP_KINDS,
-            allowlist_name="LEGACY_HIGH_FANOUT_INVARIANTS",
-            new_msg='High-fanout invariant {key} has {count} > {max_allowed} operation["kind"] branches: split into focused invariants (see #314).',
-            growth_msg='Legacy high-fanout invariant {key} grew from {cap} to {count} operation["kind"] branches: do not expand multi-purpose invariants (see #314).',
+        f"Invariant {inv_id} is shared across mixed production_grade and non-production_grade "
+        "REQs: split into separate invariants."
+        for inv_id in sorted(observed_mixed)
+    )
+    violations.extend(
+        f"High-fanout invariant {key} has {count} > {MAX_INVARIANT_OP_KINDS} "
+        'operation["kind"] branches: split into focused invariants.'
+        for key, count in sorted(
+            _collect_high_fanout_invariants(invariants_dir).items()
         )
     )
     return violations
@@ -747,14 +691,7 @@ sections:
 """,
         {},
     )
-    violations = find_granularity_violations(
-        index_path,
-        tmp_path,
-        inv_dir,
-        legacy_oversized_covers={},
-        legacy_mixed_maturity=frozenset(),
-        legacy_high_fanout={},
-    )
+    violations = find_granularity_violations(index_path, tmp_path, inv_dir)
     assert len(violations) == 1
     assert "Oversized covers list on RFC 4918 §9.1" in violations[0]
 
@@ -787,73 +724,10 @@ sections:
             }
         },
     )
-    violations = find_granularity_violations(
-        index_path,
-        tmp_path,
-        inv_dir,
-        legacy_oversized_covers={},
-        legacy_mixed_maturity=frozenset(),
-        legacy_high_fanout={},
-    )
+    violations = find_granularity_violations(index_path, tmp_path, inv_dir)
     assert len(violations) == 2
     assert any("mixed production_grade" in v for v in violations)
     assert any("High-fanout invariant I-DEMO-001" in v for v in violations)
-
-
-def test_granularity_ratchet_flags_stale_allowlist_entries(tmp_path: Path) -> None:
-    """Allowlist entries must be removed once legacy violations are resolved."""
-    index_path, inv_dir = _write_minimal_granularity_fixture(
-        tmp_path,
-        "rfc: 4918\nsections: []\n",
-        {},
-    )
-    violations = find_granularity_violations(
-        index_path,
-        tmp_path,
-        inv_dir,
-        legacy_oversized_covers={"RFC 4918 §9.10": 25},
-        legacy_mixed_maturity=frozenset({"I-ACL-001"}),
-        legacy_high_fanout={"I-CALPROP-001": 8},
-    )
-    assert len(violations) == 3
-    assert all("Stale" in v for v in violations)
-
-
-@pytest.mark.parametrize(
-    ("cap", "expected_fragment"),
-    [
-        (4, "grew from 4 to 5"),
-        (6, "lower the cap to 5"),
-    ],
-    ids=["growth", "loose-cap"],
-)
-def test_granularity_ratchet_enforces_exact_legacy_caps(
-    tmp_path: Path,
-    cap: int,
-    expected_fragment: str,
-) -> None:
-    """Legacy caps reject both expansion (`count > cap`) and loose caps (`count < cap`)."""
-    index_path, inv_dir = _write_minimal_granularity_fixture(
-        tmp_path,
-        """\
-rfc: 4918
-sections:
-  - id: "9.1"
-    covers: ["9.1.1", "9.1.2", "9.1.3", "9.1.4", "9.1.5"]
-    requirements: []
-""",
-        {},
-    )
-    violations = find_granularity_violations(
-        index_path,
-        tmp_path,
-        inv_dir,
-        legacy_oversized_covers={"RFC 4918 §9.1": cap},
-        legacy_mixed_maturity=frozenset(),
-        legacy_high_fanout={},
-    )
-    assert len(violations) == 1
-    assert expected_fragment in violations[0]
 
 
 def test_find_missing_live_op_kinds_detects_untested_branch() -> None:
