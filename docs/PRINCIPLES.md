@@ -12,7 +12,7 @@ Ground protocol behavior in verbatim RFC text rather than folklore. When standar
 
 | Side | Rule |
 | :--- | :--- |
-| Server | Emit and enforce verbatim RFC `MUST`/`SHALL` requirements. Never relax server correctness to mirror a broken client or server. |
+| Server | Emit and enforce verbatim RFC `MUST`/`SHALL` requirements by default. Never silently relax server correctness to mirror a broken client or server; if real-world interoperability requires tolerating non-conformant clients, expose it as an explicit opt-in compatibility mode (like `ical` does) rather than weakening the default. |
 | Client | Absorb documented third-party server quirks at the edges through explicit fallbacks without silently losing or corrupting data. |
 
 Model RFC-permitted choices (`SHOULD`/`MAY`) explicitly rather than baking in silent assumptions, treat `ical` as the single source of truth for iCalendar validity, and prove compliance against external test suites and live servers without masking wire bugs in tests.
