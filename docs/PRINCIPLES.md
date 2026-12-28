@@ -29,7 +29,7 @@ Pulling full calendars locally trades disk space, memory, and initial sync time,
 
 `icaldav` is designed to embed inside a host Python application's web framework, authentication, and storage layer—mounted under any URL prefix, with storage contracts decoupled from HTTP and post-commit mutation hooks so the host app owns its domain state. It can also run standalone as a lightweight server (via the companion CLI) for local development, testing, or simple self-hosting behind a reverse proxy.
 
-Even in standalone mode, `icaldav` stays a focused protocol server rather than a turnkey groupware suite: the host application or operator owns TLS termination, user administration, backups, and process supervision. Keep runtime dependencies lean, require a concrete caller before adding new storage backends or abstractions, and stay async-native.
+Even when run standalone as a server, `icaldav` is a focused component—likely run in a container within a broader ecosystem—rather than a turnkey groupware suite: the host application or surrounding infrastructure owns TLS termination, user administration, backups, and process supervision. Keep runtime dependencies lean, require a concrete caller before adding new storage backends or abstractions, and stay async-native.
 
 | Explicit Non-Goal | Boundary |
 | :--- | :--- |
