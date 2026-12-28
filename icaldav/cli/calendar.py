@@ -2,12 +2,13 @@
 
 import argparse
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import aiohttp
+from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
@@ -221,7 +222,9 @@ async def _list_events(cal: CalDavCalendar, args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_single_component(file_path: Path, attr: str, label: str) -> Any:
+def _load_single_component[T](
+    file_path: Path, select: Callable[[Calendar], Sequence[T]], label: str
+) -> T:
     """Read a local `.ics` file and return its single `VEVENT` or `VTODO` component."""
     try:
         ics_content = file_path.read_text(encoding="utf-8")
@@ -230,7 +233,7 @@ def _load_single_component(file_path: Path, attr: str, label: str) -> Any:
     except (OSError, UnicodeDecodeError) as err:
         raise ValueError(f"Error reading '{file_path}': {err}") from err
     calendar = IcsCalendarStream.calendar_from_ics(ics_content)
-    items = getattr(calendar, attr)
+    items = select(calendar)
     if len(items) != 1:
         raise ValueError(
             f"Expected exactly 1 {label} in '{file_path}', found {len(items)}."
@@ -245,7 +248,7 @@ async def _add_event(cal: CalDavCalendar, args: argparse.Namespace) -> int:
             raise ValueError(
                 "--file cannot be combined with --summary, --start, --end, --description, --location, or --rrule."
             )
-        event: Event = _load_single_component(args.file, "events", "VEVENT")
+        event = _load_single_component(args.file, lambda c: c.events, "VEVENT")
         if args.uid is not None:
             event = event.model_copy(update={"uid": args.uid})
     else:
@@ -314,7 +317,7 @@ async def _add_todo(cal: CalDavCalendar, args: argparse.Namespace) -> int:
             raise ValueError(
                 "--file cannot be combined with --summary, --due, --description, or --status."
             )
-        todo: Todo = _load_single_component(args.file, "todos", "VTODO")
+        todo = _load_single_component(args.file, lambda c: c.todos, "VTODO")
         if args.uid is not None:
             todo = todo.model_copy(update={"uid": args.uid})
     else:

@@ -1457,33 +1457,38 @@ async def test_cli_client_env_secrets_do_not_warn(
 
 
 async def test_cli_client_mkcalendar_integration(
-    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """client mkcalendar creates a calendar collection with optional metadata."""
     store = MemoryStore()
     app = create_app(store, default_user="user")
 
-    async with TestServer(app) as server, TestClient(server):
-        cal_url = str(server.make_url("/team/"))
-        code = await main_async(
-            [
-                "client",
-                "mkcalendar",
-                cal_url,
-                "--name",
-                "Team Calendar",
-                "--description",
-                "Shared team schedule",
-                "--component",
-                "VEVENT",
-            ]
-        )
-        assert code == 0
-        assert "Successfully created calendar collection" in capsys.readouterr().out
+    with patch.dict(
+        os.environ, {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, clear=False
+    ):
+        for key in ("ICALDAV_USERNAME", "ICALDAV_PASSWORD", "ICALDAV_TOKEN"):
+            os.environ.pop(key, None)
+        async with TestServer(app) as server, TestClient(server):
+            cal_url = str(server.make_url("/team/"))
+            code = await main_async(
+                [
+                    "client",
+                    "mkcalendar",
+                    cal_url,
+                    "--name",
+                    "Team Calendar",
+                    "--description",
+                    "Shared team schedule",
+                    "--component",
+                    "VEVENT",
+                ]
+            )
+            assert code == 0
+            assert "Successfully created calendar collection" in capsys.readouterr().out
 
-        code = await main_async(["client", "propfind", cal_url, "--depth", "0"])
-        assert code == 0
-        assert "/team" in capsys.readouterr().out
+            code = await main_async(["client", "propfind", cal_url, "--depth", "0"])
+            assert code == 0
+            assert "/team" in capsys.readouterr().out
 
 
 async def test_cli_client_basic_auth_allows_loopback_http(
@@ -1547,15 +1552,27 @@ async def test_cli_client_basic_auth_allows_loopback_http(
                 assert code == 0
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://caldav.example.com/work/",
+        "http://127.0.0.1.evil.com/work/",
+        "http://localhost./work/",
+        "http://localhost@evil.com/work/",
+        "http://0177.0.0.1/work/",
+        "http://127.1/work/",
+    ],
+)
 async def test_cli_client_basic_auth_blocks_non_loopback_http_by_default(
     capsys: pytest.CaptureFixture[str],
+    url: str,
 ) -> None:
-    """Non-loopback http:// refuses Basic credentials unless --allow-insecure-http is set."""
+    """Non-loopback and spoofed-loopback http:// URLs refuse Basic auth by default."""
     code = await main_async(
         [
             "client",
             "propfind",
-            "http://caldav.example.com/work/",
+            url,
             "-u",
             "alice",
             "-p",

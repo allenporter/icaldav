@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -14,9 +15,11 @@ from icaldav.store.types import CollectionKind
 
 
 @pytest.fixture(autouse=True)
-def _clean_auth_env() -> Iterator[None]:
-    """Clear ambient credential env vars so tests do not depend on shell state."""
-    with patch.dict(os.environ, {}, clear=False):
+def _clean_auth_env(tmp_path: Path) -> Iterator[None]:
+    """Isolate credential env vars and AuthStore from developer shell state."""
+    with patch.dict(
+        os.environ, {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, clear=False
+    ):
         for key in ("ICALDAV_USERNAME", "ICALDAV_PASSWORD", "ICALDAV_TOKEN"):
             os.environ.pop(key, None)
         yield
@@ -212,6 +215,11 @@ async def test_cli_calendar_add_from_ics_file(
         )
         assert code == 0
         assert "Created event work-meeting-2026-01@icaldav" in capsys.readouterr().out
+
+        # Source example omits DTSTAMP; CalDavCalendar populates UTC DTSTAMP on the fly
+        stored = await store.get_resources("/work")
+        assert len(stored) == 1
+        assert "DTSTAMP:" in stored[0].ics_data
 
         code = await main_async(
             [

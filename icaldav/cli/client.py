@@ -313,7 +313,7 @@ def print_client_auth_error(err: CalDavAuthError) -> None:
     print(f"Authentication Error (HTTP {err.status}): {err}", file=sys.stderr)
     if err.challenges:
         print(f"Server WWW-Authenticate Challenges: {err.challenges}", file=sys.stderr)
-    if err.status == 0:
+    if err.status == 0 and "non-HTTPS" in str(err):
         print(
             "Pass --allow-insecure-http to allow HTTP Basic Auth over plaintext HTTP.",
             file=sys.stderr,
