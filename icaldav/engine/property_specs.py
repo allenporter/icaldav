@@ -20,6 +20,7 @@ from icaldav.engine.report_capabilities import (
     ORDINARY_RESOURCE_REPORTS,
     REGULAR_COLLECTION_REPORTS,
 )
+from icaldav.engine.timezones import extract_calendar_timezone_id
 from icaldav.protocol import (
     CALDAV,
     CALENDAR_CONTENT_TYPE,
@@ -47,13 +48,14 @@ from icaldav.webdav.engine.property_specs import (
     WebDavResourceTarget,
     merge_property_specs,
 )
-from icaldav.webdav.protocol import DAV, DavProp
+from icaldav.webdav.protocol import DAV, DavProp, decode_plain_text_property_value
 from icaldav.webdav.store.principals import WebDavPrincipal
 from icaldav.webdav.store.types import CollectionMeta, PropertyTag, ResourceMeta
 
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
+_CALENDAR_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)
 _DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _EMAIL_TAG = PropertyTag(DAV, "email")
 _CALENDAR_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
@@ -142,6 +144,31 @@ def _resolve_caldav_supported_components(
     return list(DEFAULT_SUPPORTED_COMPONENTS)
 
 
+def _resolve_caldav_timezone_id(ctx: WebDavResourceTarget) -> str | None:
+    if ctx.collection_kind != CalDavTag.CALENDAR or not ctx.custom_properties:
+        return None
+    raw_tz = ctx.custom_properties.get(_CALENDAR_TIMEZONE_TAG)
+    if not raw_tz:
+        return None
+    try:
+        tz_text = decode_plain_text_property_value(raw_tz)
+    except ValueError:
+        return None
+    return extract_calendar_timezone_id(tz_text)
+
+
+def _is_calendar_home(ctx: WebDavResourceTarget) -> bool:
+    if ctx.kind == WebDavResourceKind.ROOT:
+        return True
+    if ctx.kind == WebDavResourceKind.COLLECTION:
+        subject = _principal_subject(ctx)
+        if subject is not None and ctx.href.rstrip(
+            "/"
+        ) == subject.calendar_home_path.rstrip("/"):
+            return True
+    return False
+
+
 def resolve_caldav_supported_reports(
     kind: WebDavResourceKind,
     collection_kind: str | None,
@@ -174,6 +201,7 @@ def build_caldav_property_specs(
     max_resource_size: int | None = None,
     *,
     limits: CalendarLimits | None = None,
+    timezone_service_urls: tuple[str, ...] = (),
 ) -> dict[PropertyTag, PropertySpec]:
     """Build CalDAV extension `PropertySpec` entries for merging onto WebDAV specs."""
     active_limits = limits if limits is not None else CalendarLimits()
@@ -295,6 +323,20 @@ def build_caldav_property_specs(
         PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE): PropertySpec(
             include_in_allprop=False,
             collection_only=True,
+        ),
+        PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID): PropertySpec(
+            resolver=_resolve_caldav_timezone_id,
+            include_in_allprop=False,
+            collection_only=True,
+        ),
+        PropertyTag(CALDAV, CalDavProp.TIMEZONE_SERVICE_SET): PropertySpec(
+            resolver=lambda ctx: (
+                list(timezone_service_urls)
+                if timezone_service_urls and _is_calendar_home(ctx)
+                else None
+            ),
+            include_in_allprop=False,
+            protected=True,
         ),
         PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA): PropertySpec(
             include_in_allprop=False,

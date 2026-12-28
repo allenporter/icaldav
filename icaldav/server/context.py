@@ -26,6 +26,7 @@ class ServerContext:
     owner_href: str | None = None
     default_user: str | None = None
     base_path: str = ""
+    timezone_service_urls: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_path", normalize_base_path(self.base_path))

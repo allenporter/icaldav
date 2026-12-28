@@ -190,6 +190,29 @@ class WebDavPolicy:
         del request, meta
         return {HttpHeader.CACHE_CONTROL: "private, no-cache"}
 
+    async def resolve_get_body(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        meta: ResourceMeta,
+    ) -> bytes | None:
+        """Optionally return a transformed `GET`/`HEAD` representation, or `None` to stream stored bytes."""
+        del request, path, meta
+        return None
+
+    async def transform_proppatch_writes(
+        self,
+        request: web.Request,
+        path: CollectionPath | ResourcePath,
+        set_props: dict[PropertyTag, str],
+        remove_props: list[PropertyTag],
+        *,
+        is_collection: bool,
+    ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
+        """Optionally normalize `PROPPATCH` property writes/removals before persisting."""
+        del request, path, is_collection
+        return set_props, remove_props
+
 
 class DefaultWebDavPolicy(WebDavPolicy):
     """Permissive default `WebDavPolicy` allowing standard RFC 4918 operations."""

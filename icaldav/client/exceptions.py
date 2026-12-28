@@ -55,6 +55,7 @@ CALDAV_ERROR_CLASSES: dict[PropertyTag, type[CalDavPreconditionError]] = {
     PropertyTag(CALDAV, "valid-calendar-data"): CalDavInvalidDataError,
     PropertyTag(CALDAV, "valid-calendar-object-resource"): CalDavInvalidDataError,
     PropertyTag(CALDAV, "supported-calendar-component"): CalDavInvalidDataError,
+    PropertyTag(CALDAV, "valid-timezone"): CalDavInvalidDataError,
     PropertyTag(CALDAV, "calendar-collection-location-ok"): CalDavConstraintError,
     PropertyTag(CALDAV, "max-resource-size"): CalDavConstraintError,
     PropertyTag(CALDAV, "min-date-time"): CalDavConstraintError,

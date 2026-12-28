@@ -9,7 +9,8 @@ from icaldav.engine.calendar_data import (
     validate_calendar_data_spec,
 )
 from icaldav.engine.time_range import InvalidFilterError
-from icaldav.protocol import CALDAV, CalDavError
+from icaldav.engine.timezones import parse_caldav_timezones_header
+from icaldav.protocol import CALDAV, CalDavError, CalDavHeader
 from icaldav.webdav.engine.models import WebDavMultiStatus
 from icaldav.webdav.server.http import DavHttpError, xml_response
 from icaldav.webdav.store.types import CollectionPath
@@ -36,6 +37,21 @@ def validate_calendar_data_spec_http(spec: CalendarDataSpec | None) -> None:
         raise DavHttpError(status=400, text=str(err)) from err
 
 
+def parse_caldav_timezones_request_header(request: web.Request) -> bool:
+    """Parse `CalDAV-Timezones` header (`'T'` -> `True`, `'F'` -> `False`, absent -> `True`).
+
+    Raises:
+        DavHttpError: HTTP 400 if the header is present with an invalid value.
+    """
+    try:
+        parsed = parse_caldav_timezones_header(
+            request.headers.getall(CalDavHeader.CALDAV_TIMEZONES, [])
+        )
+    except ValueError as err:
+        raise DavHttpError(status=400, text=str(err)) from err
+    return True if parsed is None else parsed
+
+
 def collection_ancestors(coll: CollectionPath) -> list[CollectionPath]:
     """Return non-root ancestor collections of `coll` from shallowest to deepest."""
     if coll.canonical == "/":
@@ -59,5 +75,6 @@ __all__ = [
     "collection_ancestors",
     "is_valid_collection_segment",
     "multistatus_response",
+    "parse_caldav_timezones_request_header",
     "validate_calendar_data_spec_http",
 ]

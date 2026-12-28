@@ -28,8 +28,13 @@ from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CALDAV_ERROR_CLASSES, CalDavError
 from icaldav.client.resources import format_query_timestamp
 from icaldav.engine.models import ReportResource
+from icaldav.engine.timezones import (
+    build_caldav_timezones_header,
+    strip_standard_vtimezones,
+)
 from icaldav.protocol import (
     CALDAV,
+    CALDAV_NO_TIMEZONE_CLASS,
     CALENDAR_CONTENT_TYPE,
     DEFAULT_CALENDAR_CONTENT_TYPE,
     CalDavProp,
@@ -74,6 +79,7 @@ __all__ = ["CalDavClient"]
 _CALDAV_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 _CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
 _CALDAV_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)
+_CALDAV_TIMEZONE_ID_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID)
 _CALDAV_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
@@ -117,22 +123,28 @@ def _build_mkcalendar_props(
     description: str | None,
     supported_components: Sequence[str] | None,
     timezone: str | None,
+    timezone_id: str | None,
     set_props: Mapping[PropertyTag, str] | None,
 ) -> dict[PropertyTag, str]:
     """Merge convenience MKCALENDAR properties with `set_props`, rejecting duplicates."""
-    convenience: dict[PropertyTag, str] = {}
-    if displayname is not None:
-        convenience[_DAV_DISPLAYNAME_TAG] = displayname
-    if description is not None:
-        convenience[_CALDAV_DESCRIPTION_TAG] = description
+    if timezone is not None and timezone_id is not None:
+        raise ValueError("Cannot specify both timezone and timezone_id in mkcalendar")
+    convenience: dict[PropertyTag, str] = {
+        tag: val
+        for tag, val in (
+            (_DAV_DISPLAYNAME_TAG, displayname),
+            (_CALDAV_DESCRIPTION_TAG, description),
+            (_CALDAV_TIMEZONE_TAG, timezone),
+            (_CALDAV_TIMEZONE_ID_TAG, timezone_id),
+        )
+        if val is not None
+    }
     if supported_components is not None:
         convenience[_CALDAV_COMPONENT_SET_TAG] = (
             encode_supported_calendar_component_set(
                 _normalize_supported_components(supported_components)
             )
         )
-    if timezone is not None:
-        convenience[_CALDAV_TIMEZONE_TAG] = timezone
     if set_props is None:
         return convenience
     overlap = convenience.keys() & set_props.keys()
@@ -206,6 +218,17 @@ class CalDavClient:
         """Query server-advertised HTTP methods and DAV capability tokens via OPTIONS (RFC 4791 §5.1)."""
         return await self.webdav.options(url)
 
+    async def supports_timezones_by_reference(self, url: str) -> bool:
+        """Return True iff the server advertises `calendar-no-timezone` in `OPTIONS` (RFC 7809 §3.1.1)."""
+        result = await self.options(url)
+        return CALDAV_NO_TIMEZONE_CLASS in result.dav
+
+    async def discover_timezone_services(self, calendar_home_url: str) -> list[str]:
+        """Discover advertised TZDIST service URLs from `CALDAV:timezone-service-set` (RFC 7809 §5.1)."""
+        return await discovery.discover_timezone_services(
+            self.webdav, calendar_home_url
+        )
+
     async def mkcalendar(
         self,
         url: str,
@@ -214,6 +237,7 @@ class CalDavClient:
         description: str | None = None,
         supported_components: Sequence[str] | None = None,
         timezone: str | None = None,
+        timezone_id: str | None = None,
         set_props: Mapping[PropertyTag, str] | None = None,
         if_header: str | None = None,
     ) -> int:
@@ -227,6 +251,7 @@ class CalDavClient:
             description=description,
             supported_components=supported_components,
             timezone=timezone,
+            timezone_id=timezone_id,
             set_props=set_props,
         )
         headers: dict[str, str] = {}
@@ -286,10 +311,13 @@ class CalDavClient:
         except LookupError:
             return raw.decode("utf-8")
 
-    async def get_resource(self, url: str) -> tuple[str, str]:
+    async def get_resource(
+        self, url: str, *, include_timezones: bool | None = None
+    ) -> tuple[str, str]:
         """Fetch raw iCalendar content and ETag from a calendar resource URL via HTTP GET."""
         headers: dict[str, str] = {
-            HttpHeader.ACCEPT: f"{CALENDAR_CONTENT_TYPE}, {MediaType.TEXT_PLAIN}, */*"
+            HttpHeader.ACCEPT: f"{CALENDAR_CONTENT_TYPE}, {MediaType.TEXT_PLAIN}, */*",
+            **build_caldav_timezones_header(include_timezones),
         }
         async with self.webdav.request(
             HttpMethod.GET, url, headers=headers, expected_status=200
@@ -305,15 +333,22 @@ class CalDavClient:
         *,
         if_none_match: str | None = None,
         if_header: str | None = None,
+        omit_standard_timezones: bool = False,
     ) -> str:
         """Create or update a calendar object resource via HTTP PUT.
 
         Pass `if_none_match="*"` when creating a new resource to avoid overwriting
-        an existing one (RFC 4791 §5.3.2).
+        an existing one (RFC 4791 §5.3.2). Set `omit_standard_timezones=True` when
+        uploading to a server advertising `calendar-no-timezone` (RFC 7809 §4).
         """
+        payload = (
+            strip_standard_vtimezones(ics_content)
+            if omit_standard_timezones
+            else ics_content
+        )
         return await self.webdav.put_stream(
             url,
-            ics_content.encode("utf-8"),
+            payload.encode("utf-8"),
             content_type=DEFAULT_CALENDAR_CONTENT_TYPE,
             etag=etag,
             if_none_match=if_none_match,
@@ -326,11 +361,17 @@ class CalDavClient:
         ics_content: str,
         *,
         if_header: str | None = None,
+        omit_standard_timezones: bool = False,
     ) -> AddMemberResult:
         """Create a new server-named calendar object resource via HTTP POST (RFC 4918 §9.5, RFC 5995)."""
+        payload = (
+            strip_standard_vtimezones(ics_content)
+            if omit_standard_timezones
+            else ics_content
+        )
         return await self.webdav.add_member(
             url,
-            ics_content.encode("utf-8"),
+            payload.encode("utf-8"),
             content_type=DEFAULT_CALENDAR_CONTENT_TYPE,
             if_header=if_header,
         )
@@ -458,6 +499,8 @@ class CalDavClient:
         time_end: str | datetime | None = None,
         *,
         uid: str | None = None,
+        timezone_id: str | None = None,
+        include_timezones: bool | None = None,
     ) -> list[ReportResource]:
         """Perform a CalDAV calendar-query REPORT to filter resources by type, time range, or UID.
 
@@ -478,9 +521,14 @@ class CalDavClient:
                 else None
             ),
             uid=uid,
+            timezone_id=timezone_id,
         )
+        headers = {
+            HttpHeader.DEPTH: Depth.ONE,
+            **build_caldav_timezones_header(include_timezones),
+        }
         content, _ = await self.webdav.xml_request(
-            HttpMethod.REPORT, url, body, headers={HttpHeader.DEPTH: Depth.ONE}
+            HttpMethod.REPORT, url, body, headers=headers
         )
         return _parse_report_response_or_raise(content)
 
@@ -490,6 +538,7 @@ class CalDavClient:
         hrefs: Sequence[str],
         *,
         batch_size: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+        include_timezones: bool | None = None,
     ) -> list[ReportResource]:
         """Perform one or more CalDAV calendar-multiget REPORTs to fetch resources by href.
 
@@ -510,10 +559,13 @@ class CalDavClient:
         if not hrefs:
             return []
         step = len(hrefs) if batch_size is None else batch_size
+        headers = build_caldav_timezones_header(include_timezones) or None
         results: list[ReportResource] = []
         for start in range(0, len(hrefs), step):
             body = build_calendar_multiget_xml(hrefs=hrefs[start : start + step])
-            content, _ = await self.webdav.xml_request(HttpMethod.REPORT, url, body)
+            content, _ = await self.webdav.xml_request(
+                HttpMethod.REPORT, url, body, headers=headers
+            )
             results.extend(_parse_report_response_or_raise(content))
         return results
 
@@ -565,6 +617,8 @@ class CalDavClient:
         sync_token: str | None = "",
         limit: int | None = None,
         auto_paginate: bool = False,
+        *,
+        include_timezones: bool | None = None,
     ) -> SyncCollectionPage:
         """Perform a WebDAV sync-collection REPORT (RFC 6578), returning `ReportResource` entries."""
         page = await self.webdav.sync_collection(
@@ -572,6 +626,7 @@ class CalDavClient:
             sync_token=sync_token,
             limit=limit,
             auto_paginate=auto_paginate,
+            headers=build_caldav_timezones_header(include_timezones) or None,
         )
         return SyncCollectionPage(
             resources=[

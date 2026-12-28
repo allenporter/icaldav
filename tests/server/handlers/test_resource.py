@@ -1453,7 +1453,7 @@ async def test_put_unsupported_content_type_reads_zero_bytes_and_preserves_prece
         (
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
             "BEGIN:VEVENT\r\nUID:cm-notz\r\n"
-            "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+            "DTSTART;TZID=X-Custom/Missing:20260715T100000\r\n"
             "END:VEVENT\r\nEND:VCALENDAR\r\n",
             "valid-calendar-object-resource",
         ),

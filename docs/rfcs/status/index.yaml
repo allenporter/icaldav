@@ -30,6 +30,11 @@ groundtruth_rfcs:
     rfc: 6764
     title: "Locating CalDAV and CardDAV Services"
 
+  - file: "docs/rfcs/status/rfc7809.yaml"
+    local_txt: "docs/rfcs/rfc7809.txt"
+    rfc: 7809
+    title: "Calendaring Extensions to WebDAV (CalDAV): Time Zones by Reference"
+
 planned_rfcs:
   - spec: "RFC 8620"
     title: "The JSON Meta Application Protocol (JMAP)"
@@ -118,12 +123,3 @@ planned_rfcs:
     blocked_by:
       - "RFC 8620"
     notes: "JMAP sharing/ACL mapping; revisit alongside draft-pot-caldav-sharing if multi-user sharing becomes a priority."
-
-  - spec: "RFC 7809"
-    title: "Calendaring Extensions to WebDAV (CalDAV): Time Zones by Reference"
-    track: "caldav"
-    priority: "out_of_scope"
-    state: "out_of_scope"
-    spec_url: "https://datatracker.ietf.org/doc/html/rfc7809"
-    blocked_by: []
-    notes: "Optional optimization allowing clients to omit VTIMEZONE definitions."

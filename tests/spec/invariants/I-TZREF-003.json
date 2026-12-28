@@ -1,0 +1,113 @@
+{
+  "id": "I-TZREF-003",
+  "title": "CALDAV:timezone-id in calendar-query REPORT (RFC 7809 §3.1.6, §6.1, §6.2)",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7809,
+      "section": "3.1.6",
+      "line_start": 351,
+      "line_end": 356,
+      "quote": "If a client attempts use of a CALDAV:timezone-id XML element with a value that does not correspond to a time zone that is known to the server, the server MUST reject the request with a CALDAV:valid- timezone precondition error. In such cases, clients MAY repeat the request using the CALDAV:timezone XML element instead, and provide the full iCalendar data for the time zone being used."
+    }
+  ],
+  "statement": "Servers MUST evaluate floating DATE-TIME and DATE time-range filters using <CALDAV:timezone-id> in calendar-query REPORTs, reject unknown TZIDs with HTTP 403/409 <CALDAV:valid-timezone/>, and reject requests specifying both <CALDAV:timezone> and <CALDAV:timezone-id> with HTTP 400.",
+  "rationale": "Allowing clients to send a TZID instead of a full VTIMEZONE in calendar-query reports reduces request overhead while preserving deterministic floating-time resolution.",
+  "check": "tzref_calendar_query_timezone_id",
+  "positive_examples": [
+    {
+      "name": "query-timezone-id-matches-floating-event",
+      "operation": {
+        "kind": "query_timezone_id_match",
+        "expected_uids": [
+          "floating-1@example.com"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "matched_uids": [
+          "floating-1@example.com"
+        ]
+      }
+    },
+    {
+      "name": "query-unknown-timezone-id-rejected",
+      "operation": {
+        "kind": "query_timezone_id_invalid"
+      },
+      "response": {
+        "status": 403,
+        "has_valid_timezone_error": true
+      }
+    },
+    {
+      "name": "query-both-timezone-and-id-rejected",
+      "operation": {
+        "kind": "query_timezone_and_id_conflict"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "query-timezone-id-non-207",
+      "operation": {
+        "kind": "query_timezone_id_match",
+        "expected_uids": [
+          "floating-1@example.com"
+        ]
+      },
+      "response": {
+        "status": 500,
+        "matched_uids": [
+          "floating-1@example.com"
+        ]
+      }
+    },
+    {
+      "name": "query-timezone-id-wrong-match",
+      "operation": {
+        "kind": "query_timezone_id_match",
+        "expected_uids": [
+          "floating-1@example.com"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "matched_uids": []
+      }
+    },
+    {
+      "name": "query-unknown-timezone-id-status-200",
+      "operation": {
+        "kind": "query_timezone_id_invalid"
+      },
+      "response": {
+        "status": 200,
+        "has_valid_timezone_error": true
+      }
+    },
+    {
+      "name": "query-unknown-timezone-id-missing-precondition",
+      "operation": {
+        "kind": "query_timezone_id_invalid"
+      },
+      "response": {
+        "status": 403,
+        "has_valid_timezone_error": false
+      }
+    },
+    {
+      "name": "query-both-timezone-and-id-accepted",
+      "operation": {
+        "kind": "query_timezone_and_id_conflict"
+      },
+      "response": {
+        "status": 207
+      }
+    }
+  ]
+}

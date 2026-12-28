@@ -409,6 +409,23 @@ async def list_calendars(
     return [cal for _, cal in calendars]
 
 
+async def discover_timezone_services(
+    transport: WebDavTransport, calendar_home_url: str
+) -> list[str]:
+    """Discover advertised TZDIST service URLs from `CALDAV:timezone-service-set` (RFC 7809 §5.1)."""
+    target, session = _DiscoverySession.start(transport, calendar_home_url)
+    tz_prop = PropertyTag(CALDAV, CalDavProp.TIMEZONE_SERVICE_SET)
+    items, final_target = await session._propfind_follow_redirects(
+        target, [tz_prop], depth=0
+    )
+    item = _select_propfind_item(items, final_target)
+    raw_services = _get_ok_prop(item, tz_prop)
+    if not raw_services:
+        return []
+    raw_list = raw_services if isinstance(raw_services, list) else [raw_services]
+    return [str(v) for v in raw_list if isinstance(v, str) and v]
+
+
 async def discover_calendars(
     transport: WebDavTransport, url: str
 ) -> list[CalendarInfo]:

@@ -592,7 +592,7 @@ async def test_store_errors_translated_to_caldav_error(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
         "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260602T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
-        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=America/New_York:20260601T090000\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=X-Custom/Missing:20260601T090000\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n",
     ],
     ids=[

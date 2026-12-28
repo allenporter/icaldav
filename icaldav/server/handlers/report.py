@@ -16,6 +16,7 @@ from icaldav.engine.reports import (
     evaluate_sync_collection,
     resolve_collection_default_tz,
 )
+from icaldav.engine.timezones import resolve_timezone_id
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.server.collections import (
     filter_collection_resources,
@@ -30,6 +31,7 @@ from icaldav.server.handlers.multiget import (
 )
 from icaldav.server.http import (
     multistatus_response,
+    parse_caldav_timezones_request_header,
     validate_calendar_data_spec_http,
 )
 from icaldav.store.types import CalendarResource
@@ -77,7 +79,12 @@ def _calendar_query_required_privileges(
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
     """Validate filter tree, calendar-data spec, and optional request timezone."""
     validate_comp_filter(query.comp_filter)
-    tz = parse_calendar_timezone(query.timezone) if query.timezone is not None else None
+    if query.timezone is not None:
+        tz: tzinfo | None = parse_calendar_timezone(query.timezone)
+    elif query.timezone_id is not None:
+        tz = resolve_timezone_id(query.timezone_id)
+    else:
+        tz = None
     validate_calendar_data_spec_http(query.calendar_data_spec)
     return tz
 
@@ -135,6 +142,7 @@ class ReportHandler:
         target_href, query = await parse_report_or_deny(
             request, webdav_ctx, parse_calendar_query, body_bytes
         )
+        include_std_tz = parse_caldav_timezones_request_header(request)
         req_target = request.get(REQUEST_TARGET_KEY)
         is_leaf = req_target is not None and req_target.is_leaf
         user_id = current_user(request)
@@ -189,6 +197,7 @@ class ReportHandler:
             resource_targets=resource_targets,
             default_tz=default_tz,
             caller_known=caller_known,
+            include_standard_timezones=include_std_tz,
         )
         return multistatus_response(result, base_path=self.ctx.base_path)
 
@@ -207,6 +216,7 @@ class ReportHandler:
         target_href, query = await parse_report_or_deny(
             request, webdav_ctx, parse_sync_collection, body_bytes
         )
+        include_std_tz = parse_caldav_timezones_request_header(request)
         user_id = current_user(request)
         owner_href = await resolve_owner_href(webdav_ctx)
 
@@ -260,5 +270,6 @@ class ReportHandler:
             resource_targets=resource_targets,
             default_tz=default_tz,
             caller_known=caller_known,
+            include_standard_timezones=include_std_tz,
         )
         return multistatus_response(result, base_path=self.ctx.base_path)

@@ -1,4 +1,4 @@
-"""CalDAV and iCalendar protocol vocabulary (RFC 4791, RFC 5545, RFC 6764)."""
+"""CalDAV and iCalendar protocol vocabulary (RFC 4791, RFC 5545, RFC 6764, RFC 7809)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,24 @@ WELL_KNOWN_CALDAV = "/.well-known/caldav"
 CALDAV_COMPLIANCE_CLASS = "calendar-access"
 """DAV response header compliance class token for CalDAV (RFC 4791 §5.1)."""
 
+CALDAV_NO_TIMEZONE_CLASS = "calendar-no-timezone"
+"""DAV response header compliance class token for Time Zones by Reference (RFC 7809 §3.1.1)."""
+
+
+class CalDavHeader(StrEnum):
+    """CalDAV-specific HTTP header field names (RFC 7809 §7.1)."""
+
+    CALDAV_TIMEZONES = "CalDAV-Timezones"
+    """Client preference for VTIMEZONE inclusion in responses ('T' or 'F'). RFC 7809 §7.1."""
+
+
+class CalDavTimezones(StrEnum):
+    """Valid values for the `CalDAV-Timezones` HTTP request header (RFC 7809 §7.1)."""
+
+    TRUE = "T"
+    FALSE = "F"
+
+
 ICAL_VERSION = "2.0"
 """iCalendar specification version value (RFC 5545 §3.7.4)."""
 
@@ -43,6 +61,12 @@ class CalDavProp(StrEnum):
 
     CALENDAR_TIMEZONE = "calendar-timezone"
     """iCalendar VTIMEZONE component specifying default timezone for a calendar collection. RFC 4791 §5.2.2."""
+
+    CALENDAR_TIMEZONE_ID = "calendar-timezone-id"
+    """Time zone identifier specifying default timezone for a calendar collection. RFC 7809 §5.2."""
+
+    TIMEZONE_SERVICE_SET = "timezone-service-set"
+    """Time zone distribution service (TZDIST) URLs advertised on calendar homes. RFC 7809 §5.1."""
 
     CALENDAR_HOME_SET = "calendar-home-set"
     """Base directory URL where a user's calendar collections reside. RFC 4791 §6.2.1."""
@@ -124,6 +148,9 @@ class CalDavFilterTag(StrEnum):
 
     TIMEZONE = "timezone"
     """Request-scoped VTIMEZONE for floating/DATE resolution in calendar-query. RFC 4791 §9.8."""
+
+    TIMEZONE_ID = "timezone-id"
+    """Request-scoped TZID for floating/DATE resolution in calendar-query. RFC 7809 §6.2."""
 
 
 class CalDavDataTag(StrEnum):
@@ -235,6 +262,9 @@ class CalDavError(StrEnum):
 
     VALID_FILTER = "valid-filter"
     """Filter violates RFC 4791 §9.7 syntax or nesting rules. RFC 4791 §7.8."""
+
+    VALID_TIMEZONE = "valid-timezone"
+    """Time zone identifier is unknown or unsupported by the server. RFC 7809 §3.1.4–§3.1.6."""
 
 
 class ICalComponent(StrEnum):

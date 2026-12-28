@@ -117,9 +117,18 @@ async def put_with_conflict(
     etag: str | None = None,
     if_none_match: str | None = None,
     translate_412: bool,
+    omit_standard_timezones: bool = False,
 ) -> str:
     """Execute conditional `PUT`, optionally translating bare HTTP 412 to `CalDavPreconditionError`."""
     try:
+        if omit_standard_timezones:
+            return await client.put_resource(
+                url,
+                ics_data,
+                etag=etag,
+                if_none_match=if_none_match,
+                omit_standard_timezones=True,
+            )
         return await client.put_resource(
             url, ics_data, etag=etag, if_none_match=if_none_match
         )
@@ -150,9 +159,14 @@ async def fetch_strong_put_state(
     url: str,
     *,
     expected_uid: str,
+    include_timezones: bool | None = None,
 ) -> tuple[str, str, list[Any], list[Timezone]]:
     """Fetch and validate authoritative `(ics_data, strong_etag, components, timezones)` per RFC 4791 §5.3.4."""
-    fetched_ics, fetched_etag = await client.get_resource(url)
+    fetched_ics, fetched_etag = (
+        await client.get_resource(url, include_timezones=include_timezones)
+        if include_timezones is not None
+        else await client.get_resource(url)
+    )
     strong_etag = _require_strong_etag(fetched_etag, context=url)
     components, timezones = parse_resource_components(
         fetched_ics, component_type, expected_uid=expected_uid
@@ -170,6 +184,7 @@ async def resolve_put_state[T: (Event, Todo, Journal)](
     *,
     expected_uid: str,
     recurrence_id: str | None,
+    include_timezones: bool | None = None,
 ) -> tuple[str, str, T]:
     """Return `(ics_data, strong_etag, item)`, fetching via `GET` if `PUT` lacked a strong ETag."""
     clean_etag = returned_etag.strip()
@@ -177,7 +192,11 @@ async def resolve_put_state[T: (Event, Todo, Journal)](
         return submitted_ics, clean_etag, fallback_item
 
     fetched_ics, strong_etag, components, timezones = await fetch_strong_put_state(
-        client, component_type, url, expected_uid=expected_uid
+        client,
+        component_type,
+        url,
+        expected_uid=expected_uid,
+        include_timezones=include_timezones,
     )
     selected = select_component(
         components, recurrence_id=recurrence_id, timezones=timezones
@@ -195,6 +214,8 @@ async def commit_edit_plan[T: (Event, Todo, Journal)](
     new_resource_url: Callable[[], str],
     refresh_split_on_non_strong: bool,
     translate_412: bool,
+    omit_standard_timezones: bool = False,
+    include_timezones: bool | None = None,
 ) -> CommitResult[T]:
     """Commit a single-resource or `THIS_AND_FUTURE` split `EditPlan` with safe rollback."""
     if plan.split is None:
@@ -204,6 +225,7 @@ async def commit_edit_plan[T: (Event, Todo, Journal)](
             plan.primary.ics_data,
             etag=orig_etag,
             translate_412=translate_412,
+            omit_standard_timezones=omit_standard_timezones,
         )
         return CommitResult(
             primary=CommittedResource(
@@ -225,6 +247,7 @@ async def commit_edit_plan[T: (Event, Todo, Journal)](
         plan.split.ics_data,
         if_none_match="*",
         translate_412=translate_412,
+        omit_standard_timezones=omit_standard_timezones,
     )
     split_ics = plan.split.ics_data
     split_item = plan.split.item
@@ -241,6 +264,7 @@ async def commit_edit_plan[T: (Event, Todo, Journal)](
             split_item,
             expected_uid=plan.split.uid,
             recurrence_id=None,
+            include_timezones=include_timezones,
         )
     try:
         updated_orig_etag = await put_with_conflict(
@@ -249,6 +273,7 @@ async def commit_edit_plan[T: (Event, Todo, Journal)](
             plan.primary.ics_data,
             etag=orig_etag,
             translate_412=translate_412,
+            omit_standard_timezones=omit_standard_timezones,
         )
     except Exception as err:
         if _can_safely_rollback(client, err):

@@ -46,6 +46,7 @@ _DAV_COLLECTION_TAG = PropertyTag(DAV, DavTag.COLLECTION)
 _CALDAV_CALENDAR_TAG = PropertyTag(CALDAV, CalDavTag.CALENDAR)
 _DAV_CURRENT_USER_PRINCIPAL_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
 _CALDAV_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
+_CALDAV_TIMEZONE_SERVICE_SET_TAG = PropertyTag(CALDAV, CalDavProp.TIMEZONE_SERVICE_SET)
 _CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
 _CALDAV_MIN_DATE_TIME_TAG = PropertyTag(CALDAV, CalDavProp.MIN_DATE_TIME)
 _CALDAV_MAX_DATE_TIME_TAG = PropertyTag(CALDAV, CalDavProp.MAX_DATE_TIME)
@@ -83,6 +84,7 @@ CALDAV_HREF_SET_PROPS = frozenset(
     {
         _C(CalDavProp.CALENDAR_HOME_SET),
         _C(CalDavProp.CALENDAR_USER_ADDRESS_SET),
+        _C(CalDavProp.TIMEZONE_SERVICE_SET),
     }
 )
 
@@ -126,6 +128,13 @@ def _build_caldav_property(
 ) -> ET.Element | None:
     if name in (CalDavProp.CALENDAR_HOME_SET, CalDavProp.CALENDAR_USER_ADDRESS_SET):
         return el(_C(name), href_el(val, base_path=base_path))
+    if name == CalDavProp.TIMEZONE_SERVICE_SET:
+        return el(
+            _C(CalDavProp.TIMEZONE_SERVICE_SET),
+            *(el(DAV_HREF, text=href) for href in val),
+        )
+    if name == CalDavProp.CALENDAR_TIMEZONE_ID:
+        return el(_C(CalDavProp.CALENDAR_TIMEZONE_ID), text=str(val))
     if name == CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET:
         return build_supported_calendar_component_set_element(val)
     if name == CalDavProp.SUPPORTED_CALENDAR_DATA:
@@ -225,6 +234,8 @@ def _parse_strict_discovery_prop(prop: ET.Element) -> tuple[PropertyTag, Any] | 
         )
     if prop.tag == _C(CalDavProp.CALENDAR_HOME_SET):
         return (_CALDAV_HOME_SET_TAG, extract_hrefs(prop))
+    if prop.tag == _C(CalDavProp.TIMEZONE_SERVICE_SET):
+        return (_CALDAV_TIMEZONE_SERVICE_SET_TAG, extract_hrefs(prop))
     if prop.tag == _D(DavProp.DISPLAYNAME):
         return (
             _DAV_DISPLAYNAME_TAG,

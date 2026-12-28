@@ -16,6 +16,7 @@ from ical.parsing.property import ParsedPropertyParameter
 from ical.timezone import IcsTimezoneInfo, Timezone
 
 from icaldav.engine.filter_spec import ALLOWED_SUBCOMPONENTS
+from icaldav.engine.timezones import is_standard_tzid
 from icaldav.protocol import (
     CALENDAR_CONTENT_TYPE,
     ICAL_VERSION,
@@ -153,10 +154,11 @@ def _collect_referenced_tzids(comp: ParsedComponent) -> tuple[set[str], bool]:
 
 
 def _validate_timezones(vcal: ParsedComponent) -> CalDavError | None:
-    """Validate top-level VTIMEZONEs and verify every TZID parameter matches one."""
+    """Validate top-level VTIMEZONEs and verify every TZID matches one or a standard IANA zone."""
     # Validate top-level VTIMEZONEs before full Calendar parsing so CalDAV maps
-    # missing VTIMEZONEs to valid-calendar-object-resource rather than ical's
-    # generic CalendarParseError (valid-calendar-data), and unescaped TZIDs match.
+    # missing nonstandard VTIMEZONEs to valid-calendar-object-resource rather than
+    # ical's generic CalendarParseError (valid-calendar-data), while allowing
+    # standard IANA TZIDs without embedded VTIMEZONEs per RFC 7809 §3.1.4.
     defined_tzids: set[str] = set()
     for comp in vcal.components:
         if comp.name.upper() != ICalComponent.VTIMEZONE:
@@ -171,7 +173,8 @@ def _validate_timezones(vcal: ParsedComponent) -> CalDavError | None:
     referenced_tzids, has_empty = _collect_referenced_tzids(vcal)
     if has_empty:
         return CalDavError.VALID_CALENDAR_DATA
-    if not referenced_tzids.issubset(defined_tzids):
+    missing_tzids = referenced_tzids - defined_tzids
+    if any(not is_standard_tzid(tzid) for tzid in missing_tzids):
         return CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
     return None
 

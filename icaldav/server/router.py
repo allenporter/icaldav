@@ -10,6 +10,7 @@ from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.engine.limits import CalendarLimits
+from icaldav.engine.timezones import validate_timezone_service_urls
 from icaldav.server.asgi import AsgiApp
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
@@ -201,6 +202,7 @@ class CalDavRouter:
         owner_href: str | None = None,
         base_path: str = "",
         observers: Sequence[MutationObserver] = (),
+        timezone_service_urls: Sequence[str] = (),
     ) -> None:
         """Initialize `CalDavRouter` composing `WebDavRouter` with `CalDavPolicy`.
 
@@ -238,6 +240,7 @@ class CalDavRouter:
 
         normalized_owner_href = normalize_owner_href(owner_href)
         normalized_base_path = normalize_base_path(base_path)
+        validated_tz_services = validate_timezone_service_urls(timezone_service_urls)
         resolved_principal_store = (
             principal_store
             if principal_store is not None
@@ -259,6 +262,7 @@ class CalDavRouter:
         self.default_user = default_user
         self.owner_href = normalized_owner_href
         self.base_path = normalized_base_path
+        self.timezone_service_urls = validated_tz_services
 
         self.ctx = ServerContext(
             store=store,
@@ -270,6 +274,7 @@ class CalDavRouter:
             owner_href=normalized_owner_href,
             default_user=default_user,
             base_path=normalized_base_path,
+            timezone_service_urls=validated_tz_services,
         )
         self.policy = CalDavPolicy(
             store, max_resource_size=max_resource_size, limits=limits
@@ -360,6 +365,7 @@ def create_app(
     owner_href: str | None = None,
     base_path: str = "",
     observers: Sequence[MutationObserver] = (),
+    timezone_service_urls: Sequence[str] = (),
 ) -> web.Application:
     """Instantiate a `CalDavRouter` `aiohttp.web.Application` for `store`.
 
@@ -387,4 +393,5 @@ def create_app(
         owner_href=owner_href,
         base_path=base_path,
         observers=observers,
+        timezone_service_urls=timezone_service_urls,
     ).create_app()

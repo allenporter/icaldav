@@ -22,6 +22,7 @@ from ical.todo import Todo
 from ical.types import Range, RecurrenceId
 
 from icaldav.client.exceptions import CalDavError
+from icaldav.engine.timezones import apply_timezones_preference
 from icaldav.protocol import ICalComponent, ICalParam
 from icaldav.webdav.engine.acl import format_origin, normalized_origin, parse_safe_href
 from icaldav.webdav.protocol import decode_wire_path_segments
@@ -211,9 +212,12 @@ def _require_single_component_calendar(
     expected_uid: str | None = None,
 ) -> tuple[Calendar, str]:
     """Strictly parse `ics_data`, requiring RFC 4791 §4.1 version, no METHOD, single UID, and `component_type`."""
+    # RFC 7809 §4: hydrate omitted standard IANA VTIMEZONEs locally before strict RFC 5545 parsing;
+    # unknown/nonstandard TZIDs without a VTIMEZONE are still rejected by strict mode.
+    hydrated_ics = apply_timezones_preference(ics_data, include_standard_timezones=True)
     try:
         with with_compat_options(CompatOptions.strict()):
-            calendar = IcsCalendarStream.calendar_from_ics(ics_data)
+            calendar = IcsCalendarStream.calendar_from_ics(hydrated_ics)
     except (CalendarError, ValueError) as err:
         raise CalDavError(f"Invalid calendar resource payload: {err}") from err
     if calendar.method is not None:

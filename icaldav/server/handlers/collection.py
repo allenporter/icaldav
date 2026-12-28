@@ -6,7 +6,10 @@ from typing import NoReturn
 
 from aiohttp import web
 
-from icaldav.engine.proppatch import validate_calendar_collection_props
+from icaldav.engine.proppatch import (
+    normalize_calendar_timezone_props,
+    validate_calendar_collection_props,
+)
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.server.collections import has_calendar_ancestor
 from icaldav.server.context import ServerContext
@@ -189,6 +192,7 @@ class CollectionHandler:
                     set_props[_SUPPORTED_COMPONENT_SET_TAG] = (
                         encode_supported_calendar_component_set(comps)
                     )
+                set_props, _ = normalize_calendar_timezone_props(set_props, [])
 
             created_meta = await self.ctx.store.create_collection(
                 coll, kind=CollectionKind.CALENDAR

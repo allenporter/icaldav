@@ -1,0 +1,134 @@
+{
+  "id": "I-TZREF-002",
+  "title": "CalDAV-Timezones Request Header and Omitted Standard VTIMEZONEs (RFC 7809 §3.1.3, §3.1.4, §4, §7.1)",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7809,
+      "section": "3.1.3",
+      "line_start": 212,
+      "line_end": 222,
+      "quote": "Servers MUST support the HTTP \"CalDAV-Timezones\" request header field (see Section 7.1). If the \"CalDAV-Timezones\" request header field has the value \"T\" on any HTTP request that returns iCalendar data, then the server MUST include all the appropriate \"VTIMEZONE\" components in the iCalendar data (all the ones that are referenced by \"TZID\" property parameters). If the \"CalDAV-Timezones\" request header field has the value \"F\" on any HTTP request that returns iCalendar data, then the server MUST NOT return any \"VTIMEZONE\" components if the time zone identifier matches one provided by any of the advertised time zone distribution servers (see Section 3.1.2). However, the server MUST return the appropriate \"VTIMEZONE\" component"
+    }
+  ],
+  "statement": "Servers MUST accept calendar objects omitting VTIMEZONE components for known standard TZIDs, honor CalDAV-Timezones: T by including all referenced VTIMEZONEs, honor CalDAV-Timezones: F by omitting standard VTIMEZONEs while retaining nonstandard ones on GET and REPORT responses, and reject invalid CalDAV-Timezones header values with HTTP 400.",
+  "rationale": "Consistent CalDAV-Timezones header handling allows RFC 7809 clients to save bandwidth while remaining backward compatible with legacy clients and custom VTIMEZONE definitions.",
+  "check": "tzref_request_and_response_timezones",
+  "positive_examples": [
+    {
+      "name": "put-standard-tzid-without-vtimezone",
+      "operation": {
+        "kind": "put_standard_without_vtimezone"
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "get-with-timezones-true-includes-vtimezone",
+      "operation": {
+        "kind": "response_timezones_true"
+      },
+      "response": {
+        "status": 200,
+        "has_standard_vtimezone": true
+      }
+    },
+    {
+      "name": "get-with-timezones-false-strips-standard-keeps-custom",
+      "operation": {
+        "kind": "response_timezones_false",
+        "expect_custom_vtimezone": true
+      },
+      "response": {
+        "status": 200,
+        "has_standard_vtimezone": false,
+        "has_custom_vtimezone": true
+      }
+    },
+    {
+      "name": "invalid-timezones-header-rejected-400",
+      "operation": {
+        "kind": "response_timezones_invalid"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "put-standard-tzid-without-vtimezone-rejected",
+      "operation": {
+        "kind": "put_standard_without_vtimezone"
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "timezones-true-status-500",
+      "operation": {
+        "kind": "response_timezones_true"
+      },
+      "response": {
+        "status": 500,
+        "has_standard_vtimezone": true
+      }
+    },
+    {
+      "name": "timezones-true-missing-vtimezone",
+      "operation": {
+        "kind": "response_timezones_true"
+      },
+      "response": {
+        "status": 200,
+        "has_standard_vtimezone": false
+      }
+    },
+    {
+      "name": "timezones-false-status-500",
+      "operation": {
+        "kind": "response_timezones_false",
+        "expect_custom_vtimezone": false
+      },
+      "response": {
+        "status": 500,
+        "has_standard_vtimezone": false
+      }
+    },
+    {
+      "name": "timezones-false-returned-standard-vtimezone",
+      "operation": {
+        "kind": "response_timezones_false",
+        "expect_custom_vtimezone": false
+      },
+      "response": {
+        "status": 200,
+        "has_standard_vtimezone": true
+      }
+    },
+    {
+      "name": "timezones-false-dropped-custom-vtimezone",
+      "operation": {
+        "kind": "response_timezones_false",
+        "expect_custom_vtimezone": true
+      },
+      "response": {
+        "status": 200,
+        "has_standard_vtimezone": false,
+        "has_custom_vtimezone": false
+      }
+    },
+    {
+      "name": "invalid-timezones-header-accepted-200",
+      "operation": {
+        "kind": "response_timezones_invalid"
+      },
+      "response": {
+        "status": 200
+      }
+    }
+  ]
+}

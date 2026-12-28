@@ -9,6 +9,7 @@ RFC References:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 
 from aiohttp import web
 
@@ -129,6 +130,7 @@ class ResourceHandler:
 
         evaluate_if_match(request, meta)
         evaluate_if_unmodified_since(request, meta)
+        transformed = await self.ctx.policy.resolve_get_body(request, path, meta)
         headers = _resource_headers(self.ctx, request, meta)
         if if_none_match_matches(request, meta) or is_not_modified_since(request, meta):
             not_modified_headers = {
@@ -142,11 +144,22 @@ class ResourceHandler:
             }
             return web.Response(status=304, headers=not_modified_headers)
 
-        status, first, last, length = resolve_byte_range(request, meta, headers)
+        range_meta = (
+            replace(meta, content_length=len(transformed))
+            if transformed is not None
+            else meta
+        )
+        status, first, last, length = resolve_byte_range(request, range_meta, headers)
         resp = web.StreamResponse(status=status, headers=headers)
         resp.content_length = length
         if request.method == HttpMethod.HEAD or length == 0:
             await resp.prepare(request)
+            await resp.write_eof()
+            return resp
+
+        if transformed is not None:
+            await resp.prepare(request)
+            await resp.write(transformed[first : last + 1])
             await resp.write_eof()
             return resp
 

@@ -24,6 +24,7 @@ from icaldav.server.collections import (
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
     multistatus_response,
+    parse_caldav_timezones_request_header,
     validate_calendar_data_spec_http,
 )
 from icaldav.store.types import CalendarResource, CollectionKind
@@ -152,6 +153,7 @@ async def handle_calendar_multiget(
     target_href, query = await parse_report_or_deny(
         request, webdav_ctx, parser, body_bytes
     )
+    include_std_tz = parse_caldav_timezones_request_header(request)
     user_id = current_user(request)
     owner_href = await resolve_owner_href(webdav_ctx)
     requested_props = (
@@ -191,6 +193,7 @@ async def handle_calendar_multiget(
         owner_href=owner_href,
         resource_targets=resource_targets,
         caller_known=caller_known,
+        include_standard_timezones=include_std_tz,
     )
     responses.extend(
         WebDavResourceStatus(href=href, status_code=404) for href in missing

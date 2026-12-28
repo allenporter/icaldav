@@ -104,7 +104,14 @@ async def apply_proppatch(
             headers=_NO_CACHE,
         )
 
-    await ctx.property_store.set_properties(target, set_props, remove_props)
+    persisted_set, persisted_remove = await ctx.policy.transform_proppatch_writes(
+        request,
+        target,
+        set_props,
+        remove_props,
+        is_collection=is_collection,
+    )
+    await ctx.property_store.set_properties(target, persisted_set, persisted_remove)
     return xml_response(
         build_proppatch_response_xml(href, ok_props, base_path=ctx.base_path),
         headers=_NO_CACHE,

@@ -78,20 +78,41 @@ class CalDavCalendar:
         collection_url: str,
         *,
         store: SyncCache | None = None,
+        timezones_by_reference: bool = False,
     ) -> None:
         """Bind a helper to `client`, `collection_url`, and optional local `SyncCache`."""
         normalized_url, origin, collection_path = parse_collection_url(collection_url)
         self.client = client
         self.collection_url = normalized_url
         self.store = store
+        self.timezones_by_reference = timezones_by_reference
         self._origin = origin
         self._collection_path = collection_path
         self.collection_path = CollectionPath.parse(collection_path)
         self._sync_manager = (
-            CalDavSyncManager(client, normalized_url, store)
+            CalDavSyncManager(
+                client,
+                normalized_url,
+                store,
+                include_timezones=False if timezones_by_reference else None,
+            )
             if store is not None
             else None
         )
+
+    @property
+    def _include_timezones_pref(self) -> bool | None:
+        return False if self.timezones_by_reference else None
+
+    async def detect_timezones_by_reference(self) -> bool:
+        """Probe `OPTIONS` for `calendar-no-timezone` (RFC 7809 §3.1.1) and enable it when supported."""
+        supported = await self.client.supports_timezones_by_reference(
+            self.collection_url
+        )
+        self.timezones_by_reference = supported
+        if self._sync_manager is not None:
+            self._sync_manager.include_timezones = self._include_timezones_pref
+        return supported
 
     def _require_sync_manager(self) -> CalDavSyncManager:
         if self._sync_manager is None:
@@ -138,6 +159,7 @@ class CalDavCalendar:
             component=component_type,
             time_start=time_start,
             time_end=time_end,
+            include_timezones=self._include_timezones_pref,
         )
         items: list[CalendarItem[_ComponentT]] = []
         for res in resources:
@@ -156,7 +178,10 @@ class CalDavCalendar:
     ) -> tuple[str, str, str] | None:
         clean_uid = validate_uid(uid)
         resources = await self.client.calendar_query(
-            self.collection_url, component=component_type, uid=clean_uid
+            self.collection_url,
+            component=component_type,
+            uid=clean_uid,
+            include_timezones=self._include_timezones_pref,
         )
         matches = [
             res
@@ -217,7 +242,9 @@ class CalDavCalendar:
             fetched_etag, ics_data = res.etag, res.ics_data
         elif href is not None:
             url = self._resolve_resource_url(href)
-            ics_data, fetched_etag = await self.client.get_resource(url)
+            ics_data, fetched_etag = await self.client.get_resource(
+                url, include_timezones=self._include_timezones_pref
+            )
         else:
             found = await self._fetch_by_uid(component_type, clean_uid)
             if found is None:
@@ -265,6 +292,7 @@ class CalDavCalendar:
             etag=etag,
             if_none_match=if_none_match,
             translate_412=(self.store is not None),
+            omit_standard_timezones=self.timezones_by_reference,
         )
         if self.store is None:
             return CalendarItem(href=url, etag=returned_etag, item=built.item)
@@ -277,6 +305,7 @@ class CalDavCalendar:
             built.item,
             expected_uid=built.uid,
             recurrence_id=None,
+            include_timezones=self._include_timezones_pref,
         )
         await self.store.save_resource(
             CalendarResource(
@@ -337,6 +366,8 @@ class CalDavCalendar:
             new_resource_url=self._new_resource_url,
             refresh_split_on_non_strong=is_synced,
             translate_412=is_synced,
+            omit_standard_timezones=self.timezones_by_reference,
+            include_timezones=self._include_timezones_pref,
         )
         if self.store is None:
             target = (

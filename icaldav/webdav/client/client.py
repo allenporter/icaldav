@@ -576,16 +576,18 @@ class WebDavClient(WebDavTransport):
         limit: int | None = None,
         *,
         props: Sequence[PropertyTag] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> WebDavSyncPage:
         """Fetch a single page of sync-collection REPORT results."""
         body = build_sync_collection_xml(
             sync_token=sync_token or "", limit=limit, props=props
         )
+        req_headers = {HttpHeader.DEPTH: Depth.ZERO, **(headers or {})}
         content, final_url = await self.xml_request(
             HttpMethod.REPORT,
             url,
             body,
-            headers={HttpHeader.DEPTH: Depth.ZERO},
+            headers=req_headers,
         )
         return _parse_multistatus_or_raise(
             lambda: parse_sync_collection_page(content, collection_url=final_url)
@@ -599,6 +601,7 @@ class WebDavClient(WebDavTransport):
         auto_paginate: bool = False,
         *,
         props: Sequence[PropertyTag] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> WebDavSyncPage:
         """Run a WebDAV sync-collection REPORT (RFC 6578), optionally following 507 pages.
 
@@ -607,8 +610,12 @@ class WebDavClient(WebDavTransport):
         data in `WebDavSyncItem.properties` (without stripping whitespace).
         """
         if not auto_paginate:
-            return await self._sync_collection_page(url, sync_token, limit, props=props)
+            return await self._sync_collection_page(
+                url, sync_token, limit, props=props, headers=headers
+            )
         return await paginate_sync_collection(
-            lambda token: self._sync_collection_page(url, token, limit, props=props),
+            lambda token: self._sync_collection_page(
+                url, token, limit, props=props, headers=headers
+            ),
             sync_token,
         )

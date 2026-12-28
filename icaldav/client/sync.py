@@ -275,6 +275,8 @@ class CalDavSyncManager:
         client: CalDavClient,
         collection_url: str,
         store: SyncCache,
+        *,
+        include_timezones: bool | None = None,
     ) -> None:
         """Initialize sync manager.
 
@@ -282,10 +284,12 @@ class CalDavSyncManager:
             client: Active CalDavClient instance bound to the user's authenticated session.
             collection_url: Target remote calendar collection URL (or relative path when using a base_url session).
             store: Client SyncCache instance (MemorySyncCache or SQLiteSyncCache).
+            include_timezones: Optional `CalDAV-Timezones` header preference (`False` sends `'F'`, RFC 7809).
         """
         self.client = client
         self.collection_url = collection_url
         self.store = store
+        self.include_timezones = include_timezones
         self.collection_path = CollectionPath.parse(collection_url)
         # In-memory map of canonical href -> ETag for malformed resources skipped during sync.
         # Avoids re-fetching unchanged broken items on ETag diff / empty-token resyncs.
@@ -386,7 +390,9 @@ class CalDavSyncManager:
         # Fetch before entering write error handling so pre-write failures keep the stored token.
         if hrefs_to_fetch:
             fetched = await self.client.calendar_multiget(
-                self.collection_url, hrefs=hrefs_to_fetch
+                self.collection_url,
+                hrefs=hrefs_to_fetch,
+                include_timezones=self.include_timezones,
             )
             items_to_save.extend(item for item in fetched if item.ics_data is not None)
         if not items_to_save:
@@ -411,7 +417,10 @@ class CalDavSyncManager:
         """Attempt one sync-collection call, returning `(page, precondition_err)` or `(None, None)` on fallback."""
         try:
             page = await self.client.sync_collection(
-                self.collection_url, sync_token=sync_token, auto_paginate=True
+                self.collection_url,
+                sync_token=sync_token,
+                auto_paginate=True,
+                include_timezones=self.include_timezones,
             )
         except (CalDavAuthError, CalDavResponseTooLargeError):
             raise

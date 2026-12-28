@@ -34,6 +34,7 @@ from icaldav.engine.property_specs import (
     load_calendar_resource_target,
 )
 from icaldav.engine.time_range import MAX_EXPANSION_RANGE, parse_time_range
+from icaldav.engine.timezones import apply_timezones_preference, resolve_timezone_id
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.types import (
@@ -128,13 +129,23 @@ def _match_calendar_resources(
 
 def _project_ics_batch(
     ics_items: Sequence[str],
-    spec: CalendarDataSpec,
+    spec: CalendarDataSpec | None,
     default_tz: tzinfo,
+    *,
+    include_standard_timezones: bool = True,
 ) -> list[str]:
     budget = ExpansionBudget()
-    return [
+    projected = [
         apply_calendar_data_spec(ics_data, spec, default_tz=default_tz, budget=budget)
+        if spec is not None and not spec.is_empty
+        else ics_data
         for ics_data in ics_items
+    ]
+    return [
+        apply_timezones_preference(
+            ics_data, include_standard_timezones=include_standard_timezones
+        )
+        for ics_data in projected
     ]
 
 
@@ -142,13 +153,19 @@ async def project_query_data(
     matched: Sequence[CalendarResource],
     spec: CalendarDataSpec | None,
     resolved_tz: tzinfo,
+    *,
+    include_standard_timezones: bool = True,
 ) -> list[str]:
-    """Apply optional `CALDAV:calendar-data` partial retrieval to `matched`."""
-    if spec is not None and not spec.is_empty:
-        return await asyncio.to_thread(
-            _project_ics_batch, [res.ics_data for res in matched], spec, resolved_tz
-        )
-    return [res.ics_data for res in matched]
+    """Apply optional `CALDAV:calendar-data` partial retrieval and RFC 7809 timezone shaping."""
+    if not matched:
+        return []
+    return await asyncio.to_thread(
+        _project_ics_batch,
+        [res.ics_data for res in matched],
+        spec,
+        resolved_tz,
+        include_standard_timezones=include_standard_timezones,
+    )
 
 
 async def _resolve_targets_for_projection(
@@ -218,6 +235,7 @@ async def project_calendar_resources(
     owner_href: str | None = None,
     resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
     caller_known: bool | None = None,
+    include_standard_timezones: bool = True,
 ) -> list[WebDavResourceStatus]:
     """Project `CalendarResource`s into `WebDavResourceStatus` blocks for REPORT responses."""
     if not resources:
@@ -251,7 +269,12 @@ async def project_calendar_resources(
         caller_known=caller_known,
     )
     projected_data = (
-        await project_query_data(resources, calendar_data_spec, resolved_tz)
+        await project_query_data(
+            resources,
+            calendar_data_spec,
+            resolved_tz,
+            include_standard_timezones=include_standard_timezones,
+        )
         if is_prop_mode and _CALENDAR_DATA_TAG in requested_props
         else None
     )
@@ -308,20 +331,20 @@ async def evaluate_calendar_query(
     resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
     default_tz: tzinfo | None = None,
     caller_known: bool | None = None,
+    include_standard_timezones: bool = True,
 ) -> WebDavMultiStatus:
     """Evaluate a calendar-query component filter tree and project requested WebDAV properties."""
     validate_comp_filter(query.comp_filter)
     validate_calendar_data_spec(query.calendar_data_spec)
-    # Validate request-scoped <CALDAV:timezone> before the Depth: 0 early return (§7.8).
-    resolved_tz = (
-        default_tz
-        if default_tz is not None
-        else (
-            parse_calendar_timezone(query.timezone)
-            if query.timezone is not None
-            else None
-        )
-    )
+    # Validate request-scoped <CALDAV:timezone> / <CALDAV:timezone-id> before Depth: 0 early return.
+    if default_tz is not None:
+        resolved_tz: tzinfo | None = default_tz
+    elif query.timezone is not None:
+        resolved_tz = parse_calendar_timezone(query.timezone)
+    elif query.timezone_id is not None:
+        resolved_tz = resolve_timezone_id(query.timezone_id)
+    else:
+        resolved_tz = None
     if depth == Depth.ZERO:
         return WebDavMultiStatus(responses=[])
 
@@ -356,6 +379,7 @@ async def evaluate_calendar_query(
         owner_href=owner_href,
         resource_targets=resource_targets,
         caller_known=caller_known,
+        include_standard_timezones=include_standard_timezones,
     )
     return WebDavMultiStatus(responses=responses)
 
@@ -373,6 +397,7 @@ async def evaluate_sync_collection(
     resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
     default_tz: tzinfo | None = None,
     caller_known: bool | None = None,
+    include_standard_timezones: bool = True,
 ) -> WebDavMultiStatus:
     """Evaluate collection sync query honoring requested `<DAV:prop>` and tombstones."""
     validate_calendar_data_spec(query.calendar_data_spec)
@@ -412,6 +437,7 @@ async def evaluate_sync_collection(
         owner_href=owner_href,
         resource_targets=resource_targets,
         caller_known=caller_known,
+        include_standard_timezones=include_standard_timezones,
     )
     for del_href in resolved_changes.deleted_hrefs:
         responses.append(WebDavResourceStatus(href=del_href, status_code=404))

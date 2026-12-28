@@ -9,15 +9,22 @@ from aiohttp import web
 
 from icaldav.engine.limits import CalendarLimits, validate_calendar_limits
 from icaldav.engine.property_specs import DEFAULT_SUPPORTED_COMPONENTS
-from icaldav.engine.proppatch import validate_calendar_collection_props
+from icaldav.engine.proppatch import (
+    normalize_calendar_timezone_props,
+    validate_calendar_collection_props,
+)
+from icaldav.engine.timezones import apply_timezones_preference
 from icaldav.engine.validation import (
     extract_calendar_uid,
     parse_calendar_content_type_value,
     validate_calendar_object,
 )
-from icaldav.protocol import CALDAV, CalDavError, CalDavProp
+from icaldav.protocol import CALDAV, CalDavError, CalDavHeader, CalDavProp
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
-from icaldav.server.http import calendar_location_not_ok_error
+from icaldav.server.http import (
+    calendar_location_not_ok_error,
+    parse_caldav_timezones_request_header,
+)
 from icaldav.store.types import CalDavCollectionMeta, CalendarStore, CollectionKind
 from icaldav.webdav.engine.property_specs import (
     PropertySpec,
@@ -474,3 +481,55 @@ class CalDavPolicy(WebDavPolicy):
         """Return RFC 4791 §5.3.2.1 `403 <C:max-resource-size/>`."""
         del request, path, max_size
         return DavHttpError.from_dav_error(CALDAV, CalDavError.MAX_RESOURCE_SIZE)
+
+    def get_response_headers(
+        self,
+        request: web.Request,
+        meta: ResourceMeta,
+    ) -> dict[str, str]:
+        """Include `Vary: CalDAV-Timezones` on calendar resource `GET`/`HEAD` responses."""
+        headers = super().get_response_headers(request, meta)
+        if parse_calendar_content_type_value(meta.content_type) is not None:
+            headers["Vary"] = CalDavHeader.CALDAV_TIMEZONES
+        return headers
+
+    async def resolve_get_body(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        meta: ResourceMeta,
+    ) -> bytes | None:
+        """Apply RFC 7809 §3.1.3 `CalDAV-Timezones` shaping to calendar object `GET`/`HEAD`."""
+        del meta
+        include_std = parse_caldav_timezones_request_header(request)
+        if (
+            await self._store.get_collection_kind(path.collection_path)
+            != CollectionKind.CALENDAR
+        ):
+            return None
+        res = await self._store.get_resource(path)
+        if res is None:
+            return None
+        shaped = apply_timezones_preference(
+            res.ics_data, include_standard_timezones=include_std
+        )
+        if shaped == res.ics_data:
+            return None
+        return shaped.encode("utf-8")
+
+    async def transform_proppatch_writes(
+        self,
+        request: web.Request,
+        path: CollectionPath | ResourcePath,
+        set_props: dict[PropertyTag, str],
+        remove_props: list[PropertyTag],
+        *,
+        is_collection: bool,
+    ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
+        """Sync `CALDAV:calendar-timezone-id` changes onto `CALDAV:calendar-timezone` (RFC 7809 §3.1.5)."""
+        del request
+        if is_collection and isinstance(path, CollectionPath):
+            coll_kind = await self._store.get_collection_kind(path)
+            if coll_kind == CollectionKind.CALENDAR:
+                return normalize_calendar_timezone_props(set_props, remove_props)
+        return set_props, remove_props
