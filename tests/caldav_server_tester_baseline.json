@@ -127,7 +127,7 @@
       "support": "full"
     },
     "save-load.event.timezone": {
-      "support": "unsupported"
+      "support": "full"
     },
     "save-load.get-by-url": {
       "support": "full"

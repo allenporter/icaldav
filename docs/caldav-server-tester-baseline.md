@@ -34,8 +34,8 @@ The machine-readable baseline lives in [`tests/caldav_server_tester_baseline.jso
 
 | Level | Count |
 | --- | ---: |
-| `full` | 110 |
-| `unsupported` | 7 |
+| `full` | 111 |
+| `unsupported` | 6 |
 | `ungraceful` | 3 |
 | `unknown` | 5 |
 | Observation (`get-current-user-principal.has-calendar: true`) | 1 |
@@ -46,7 +46,6 @@ The machine-readable baseline lives in [`tests/caldav_server_tester_baseline.jso
 ### 1. RFC-Compliant Rejections & Upstream Expectations
 
 - **`search.time-range.alarm` (`unsupported`)**: `caldav 3.7.0` constructs `BEGIN:VALARM` with `ACTION:DISPLAY` and `TRIGGER:-PT15M` but omits `DESCRIPTION`, which RFC 5545 §3.6.6 requires once on display alarms. `CalDavRouter` rejects the `PUT` with `403 <c:valid-calendar-data/>`.
-- **`save-load.event.timezone` (`unsupported`)**: The probe submits `DTSTART;TZID=America/Los_Angeles:...` without a `VTIMEZONE` component. Per RFC 4791 §4.1, a `VTIMEZONE` component MUST be specified for each unique `TZID` parameter value in a calendar object resource, so `403 <c:valid-calendar-object-resource/>` is compliant.
 - **`principal-search`, `principal-search.by-name.self`, `principal-search.list-all` (`ungraceful`)**: `caldav 3.7.0` emits `<D:prop/>` followed by sibling property elements outside `<D:prop>` (and omits `<D:property-search>` for `list-all`), which violates the RFC 3744 §9.4 DTD `<!ELEMENT principal-property-search ((property-search+), prop?, apply-to-principal-collection-set?) >`. `CalDavRouter` rejects both requests with `400`.
 - **`search.time-range.comp-type-optional` (`unsupported`)**: Rejects a `time-range` filter without an enclosing component type (compliant with RFC 4791 §9.9, as the semantic of `CALDAV:time-range` is undefined outside supported components).
 - **`search.text.comp-type-optional` (`unsupported`)**: A `prop-filter` directly under `VCALENDAR` matches no component property (compliant with RFC 4791 §9.7.2).
