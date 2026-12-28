@@ -345,11 +345,8 @@ class LockHandler:
             if created_meta is not None:
                 await self.ctx.store.delete_resource(target.resource_path)
             raise
-        if created_meta is not None and self.ctx.external_sync_store is not None:
-            res_path = target.resource_path
-            await self.ctx.external_sync_store.record_change(
-                res_path.collection_path, res_path, deleted=False
-            )
+        if created_meta is not None:
+            await self.ctx.sync_record_change(target.resource_path, deleted=False)
         return await self._lock_prop_response(
             lock_store,
             target.canonical,

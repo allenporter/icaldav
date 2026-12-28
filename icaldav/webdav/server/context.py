@@ -24,7 +24,7 @@ from icaldav.webdav.store.protocols import (
     TransactionalStore,
     WebDavStore,
 )
-from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 
 if TYPE_CHECKING:
     from icaldav.webdav.server.policy import WebDavExtensions, WebDavPolicy
@@ -131,3 +131,20 @@ class WebDavContext:
     def external_sync_store(self) -> SyncStore | None:
         """Return `sync_store` only when it is separate from `store`."""
         return None if self.sync_store is self.store else self.sync_store
+
+    async def sync_record_change(self, path: ResourcePath, *, deleted: bool) -> None:
+        """Record a resource upsert or deletion in `external_sync_store`, if separate."""
+        if self.external_sync_store is not None:
+            await self.external_sync_store.record_change(
+                path.collection_path, path, deleted=deleted
+            )
+
+    async def sync_init_collection(self, coll: CollectionPath) -> None:
+        """Initialize sync state for `coll` in `external_sync_store`, if separate."""
+        if self.external_sync_store is not None:
+            await self.external_sync_store.init_collection(coll)
+
+    async def sync_delete_collection(self, coll: CollectionPath) -> None:
+        """Delete sync state for `coll` in `external_sync_store`, if separate."""
+        if self.external_sync_store is not None:
+            await self.external_sync_store.delete_collection_sync(coll)
