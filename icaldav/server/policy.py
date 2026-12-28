@@ -9,7 +9,10 @@ from aiohttp import web
 
 from icaldav.engine.limits import CalendarLimits, validate_calendar_limits
 from icaldav.engine.property_specs import DEFAULT_SUPPORTED_COMPONENTS
-from icaldav.engine.proppatch import validate_calendar_collection_props
+from icaldav.engine.proppatch import (
+    normalize_calendar_timezone_props,
+    validate_calendar_collection_props,
+)
 from icaldav.engine.validation import (
     extract_calendar_uid,
     parse_calendar_content_type_value,
@@ -464,6 +467,14 @@ class CalDavPolicy(WebDavPolicy):
             set_props, remove_props, property_specs, is_collection=False
         )
         return ok_props, failed_props, {}
+
+    def normalize_proppatch_props(
+        self,
+        set_props: Mapping[PropertyTag, str],
+        remove_props: list[PropertyTag],
+    ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
+        """Synchronize `CALDAV:calendar-timezone-id` into canonical `CALDAV:calendar-timezone` storage."""
+        return normalize_calendar_timezone_props(set_props, remove_props)
 
     def max_resource_size_error(
         self,

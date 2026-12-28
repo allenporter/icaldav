@@ -6,7 +6,9 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import tzinfo
+from zoneinfo import ZoneInfo, available_timezones
 
+from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.compat import CompatOptions
 from ical.exceptions import CalendarError
@@ -277,19 +279,38 @@ class InvalidCalendarTimezoneError(ValueError):
     """Raised when a CALDAV:calendar-timezone or CALDAV:timezone payload is invalid."""
 
 
-def parse_calendar_timezone(ics_data: str) -> tzinfo:
-    """Validate and parse an RFC 4791 §5.2.2 / §9.8 VTIMEZONE VCALENDAR payload.
+class InvalidCalendarTimezoneIdError(ValueError):
+    """Raised when a CALDAV:calendar-timezone-id or CALDAV:timezone-id value is unknown (RFC 7809 §3.1.5–§3.1.6)."""
 
-    Must be a single VCALENDAR object containing exactly one VTIMEZONE component
-    and no other calendar components.
 
-    Returns:
-        An `IcsTimezoneInfo` usable for floating/DATE time-range resolution.
+_KNOWN_TIMEZONES: frozenset[str] = frozenset(available_timezones())
+
+
+def parse_calendar_timezone_id(tzid: str) -> ZoneInfo:
+    """Validate and resolve a known IANA time zone identifier (RFC 7809 §3.1.5–§3.1.6).
 
     Raises:
-        InvalidCalendarTimezoneError: If `ics_data` is not a valid single-VTIMEZONE
-            iCalendar object.
+        InvalidCalendarTimezoneIdError: If `tzid` does not match a known IANA time zone.
     """
+    if tzid not in _KNOWN_TIMEZONES:
+        raise InvalidCalendarTimezoneIdError(f"Unknown time zone identifier: {tzid!r}")
+    return ZoneInfo(tzid)
+
+
+def build_calendar_timezone_ics(tzid: str) -> str:
+    """Synthesize an RFC 4791 §5.2.2 VCALENDAR containing a single VTIMEZONE for `tzid`."""
+    parse_calendar_timezone_id(tzid)
+    try:
+        tz = Timezone.from_tzif(tzid)
+    except (CalendarError, ValueError) as err:
+        raise InvalidCalendarTimezoneIdError(
+            f"Unsupported time zone identifier {tzid!r}: {err}"
+        ) from err
+    return IcsCalendarStream.calendar_to_ics(Calendar(timezones=[tz]))
+
+
+def _parse_calendar_timezone_model(ics_data: str) -> Timezone:
+    """Validate and return the single `Timezone` model from an RFC 4791 §5.2.2/§9.8 VCALENDAR."""
     stripped = ics_data.strip()
     vcal = _parse_single_vcalendar(stripped)
     if vcal is None:
@@ -320,7 +341,31 @@ def parse_calendar_timezone(ics_data: str) -> tzinfo:
         raise InvalidCalendarTimezoneError(
             "Calendar timezone VTIMEZONE must define a non-empty TZID"
         )
-    return IcsTimezoneInfo(tz)
+    return tz
+
+
+def parse_calendar_timezone(ics_data: str) -> tzinfo:
+    """Validate and parse an RFC 4791 §5.2.2 / §9.8 VTIMEZONE VCALENDAR payload.
+
+    Must be a single VCALENDAR object containing exactly one VTIMEZONE component
+    and no other calendar components.
+
+    Returns:
+        An `IcsTimezoneInfo` usable for floating/DATE time-range resolution.
+
+    Raises:
+        InvalidCalendarTimezoneError: If `ics_data` is not a valid single-VTIMEZONE
+            iCalendar object.
+    """
+    return IcsTimezoneInfo(_parse_calendar_timezone_model(ics_data))
+
+
+def extract_calendar_timezone_id(ics_data: str) -> str | None:
+    """Return the `TZID` string from a valid RFC 4791 §5.2.2 calendar-timezone payload, or None."""
+    try:
+        return _parse_calendar_timezone_model(ics_data).tz_id
+    except ValueError:
+        return None
 
 
 def validate_calendar_timezone(ics_data: str) -> str | None:

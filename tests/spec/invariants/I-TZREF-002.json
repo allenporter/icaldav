@@ -1,0 +1,117 @@
+{
+  "id": "I-TZREF-002",
+  "title": "CALDAV:timezone-id in CALDAV:calendar-query REPORT",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7809,
+      "section": "3.1.6",
+      "line_start": 347,
+      "line_end": 349,
+      "quote": "Servers MUST support a client's ability to provide a time zone identifier for use in a calendar query \"REPORT\" using this new element."
+    },
+    {
+      "rfc": 7809,
+      "section": "3.1.6",
+      "line_start": 351,
+      "line_end": 354,
+      "quote": "If a client attempts use of a CALDAV:timezone-id XML element with a value that does not correspond to a time zone that is known to the server, the server MUST reject the request with a CALDAV:valid- timezone precondition error."
+    },
+    {
+      "rfc": 7809,
+      "section": "6.1",
+      "line_start": 513,
+      "line_end": 516,
+      "quote": "<!ELEMENT calendar-query ((DAV:allprop | DAV:propname | DAV:prop)?, filter, (timezone | timezone-id)?)>"
+    }
+  ],
+  "statement": "CALDAV:calendar-query REPORT MUST accept CALDAV:timezone-id as an alternative to CALDAV:timezone for floating/DATE time-range resolution, MUST reject unknown CALDAV:timezone-id values with 403/409/412 <CALDAV:valid-timezone/>, and MUST reject queries containing both CALDAV:timezone and CALDAV:timezone-id with 400 Bad Request.",
+  "rationale": "Clients querying floating or DATE events using a time zone identifier rely on accurate server-side IANA resolution, strict rejection of unknown TZIDs with CALDAV:valid-timezone, and grammar enforcement against mutually exclusive timezone elements.",
+  "check": "tzref_query_timezone_id",
+  "positive_examples": [
+    {
+      "name": "query-timezone-id-resolves-floating-events",
+      "operation": {
+        "kind": "query_timezone_id",
+        "expected_hrefs": ["/calendars/work/floating.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/calendars/work/floating.ics"]
+      }
+    },
+    {
+      "name": "query-unknown-timezone-id-rejected-with-valid-timezone",
+      "operation": {
+        "kind": "query_timezone_id_invalid"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-timezone"]
+      }
+    },
+    {
+      "name": "query-both-timezone-and-timezone-id-rejected-400",
+      "operation": {
+        "kind": "query_timezone_mutual_exclusion"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "query-timezone-id-wrong-status",
+      "operation": {
+        "kind": "query_timezone_id",
+        "expected_hrefs": ["/calendars/work/floating.ics"]
+      },
+      "response": {
+        "status": 403,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "query-timezone-id-mismatched-hrefs",
+      "operation": {
+        "kind": "query_timezone_id",
+        "expected_hrefs": ["/calendars/work/floating.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "query-unknown-timezone-id-accepted-207",
+      "operation": {
+        "kind": "query_timezone_id_invalid"
+      },
+      "response": {
+        "status": 207,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-timezone"]
+      }
+    },
+    {
+      "name": "query-unknown-timezone-id-missing-precondition",
+      "operation": {
+        "kind": "query_timezone_id_invalid"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": []
+      }
+    },
+    {
+      "name": "query-both-timezone-and-timezone-id-accepted-207",
+      "operation": {
+        "kind": "query_timezone_mutual_exclusion"
+      },
+      "response": {
+        "status": 207
+      }
+    }
+  ]
+}

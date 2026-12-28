@@ -168,6 +168,14 @@ class WebDavPolicy:
         )
         return ok_props, failed_props, {}
 
+    def normalize_proppatch_props(
+        self,
+        set_props: Mapping[PropertyTag, str],
+        remove_props: list[PropertyTag],
+    ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
+        """Normalize validated `PROPPATCH` mutations before persisting to `PropertyStore`."""
+        return dict(set_props), list(remove_props)
+
     def max_resource_size_error(
         self,
         request: web.Request,

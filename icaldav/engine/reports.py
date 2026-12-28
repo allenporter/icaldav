@@ -34,7 +34,10 @@ from icaldav.engine.property_specs import (
     load_calendar_resource_target,
 )
 from icaldav.engine.time_range import MAX_EXPANSION_RANGE, parse_time_range
-from icaldav.engine.validation import parse_calendar_timezone
+from icaldav.engine.validation import (
+    parse_calendar_timezone,
+    parse_calendar_timezone_id,
+)
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.types import (
     CalendarResource,
@@ -98,6 +101,15 @@ def calendar_query_metadata_flags(
     )
     include_locks = _LOCKDISCOVERY_TAG in requested_props
     return include_props, include_acl, include_locks
+
+
+def resolve_query_timezone(query: CalendarQuery) -> tzinfo | None:
+    """Resolve optional `<CALDAV:timezone>` (RFC 4791 §9.8) or `<CALDAV:timezone-id>` (RFC 7809 §3.1.6)."""
+    if query.timezone is not None:
+        return parse_calendar_timezone(query.timezone)
+    if query.timezone_id is not None:
+        return parse_calendar_timezone_id(query.timezone_id)
+    return None
 
 
 async def resolve_collection_default_tz(
@@ -312,15 +324,9 @@ async def evaluate_calendar_query(
     """Evaluate a calendar-query component filter tree and project requested WebDAV properties."""
     validate_comp_filter(query.comp_filter)
     validate_calendar_data_spec(query.calendar_data_spec)
-    # Validate request-scoped <CALDAV:timezone> before the Depth: 0 early return (§7.8).
+    # Validate request-scoped <CALDAV:timezone> / <CALDAV:timezone-id> before the Depth: 0 early return (§7.8).
     resolved_tz = (
-        default_tz
-        if default_tz is not None
-        else (
-            parse_calendar_timezone(query.timezone)
-            if query.timezone is not None
-            else None
-        )
+        default_tz if default_tz is not None else resolve_query_timezone(query)
     )
     if depth == Depth.ZERO:
         return WebDavMultiStatus(responses=[])

@@ -10,7 +10,11 @@ RFC Reference:
 from collections.abc import Mapping, Sequence
 
 from icaldav.engine.property_specs import DEFAULT_SUPPORTED_COMPONENTS, PROPERTY_SPECS
-from icaldav.engine.validation import validate_calendar_timezone
+from icaldav.engine.validation import (
+    build_calendar_timezone_ics,
+    extract_calendar_timezone_id,
+    validate_calendar_timezone,
+)
 from icaldav.protocol import (
     CALDAV,
     CalDavError,
@@ -31,6 +35,7 @@ SUPPORTED_CALENDAR_COMPONENTS: frozenset[str] = frozenset(
 
 _CALENDAR_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
 _CALENDAR_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)
+_CALENDAR_TIMEZONE_ID_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID)
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
@@ -54,6 +59,43 @@ def _is_valid_calendar_timezone(raw_value: str) -> bool:
     return validate_calendar_timezone(tz_text) is None
 
 
+def _is_valid_calendar_timezone_id(raw_value: str) -> bool:
+    """Return True iff raw property payload is a known IANA time zone identifier."""
+    try:
+        tzid = decode_plain_text_property_value(raw_value)
+        build_calendar_timezone_ics(tzid)
+    except ValueError:
+        return False
+    return True
+
+
+def normalize_calendar_timezone_props(
+    set_props: Mapping[PropertyTag, str],
+    remove_props: Sequence[PropertyTag],
+) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
+    """Synchronize `CALDAV:calendar-timezone-id` into canonical `CALDAV:calendar-timezone` storage."""
+    normalized_set = dict(set_props)
+    normalized_remove = list(remove_props)
+
+    if _CALENDAR_TIMEZONE_ID_TAG in normalized_set:
+        raw_tzid = normalized_set.pop(_CALENDAR_TIMEZONE_ID_TAG)
+        if _CALENDAR_TIMEZONE_TAG not in normalized_set:
+            tzid = decode_plain_text_property_value(raw_tzid)
+            normalized_set[_CALENDAR_TIMEZONE_TAG] = build_calendar_timezone_ics(tzid)
+        normalized_remove = [
+            p for p in normalized_remove if p != _CALENDAR_TIMEZONE_TAG
+        ]
+
+    if (
+        _CALENDAR_TIMEZONE_ID_TAG in normalized_remove
+        and _CALENDAR_TIMEZONE_TAG not in normalized_set
+        and _CALENDAR_TIMEZONE_TAG not in normalized_remove
+    ):
+        normalized_remove.append(_CALENDAR_TIMEZONE_TAG)
+
+    return normalized_set, normalized_remove
+
+
 def _is_valid_supported_component_set(raw_value: str) -> bool:
     """Return True iff raw property payload declares only supported component types."""
     try:
@@ -61,6 +103,35 @@ def _is_valid_supported_component_set(raw_value: str) -> bool:
     except ValueError:
         return False
     return all(comp in SUPPORTED_CALENDAR_COMPONENTS for comp in comps)
+
+
+def _has_conflicting_timezone_props(
+    set_props: Mapping[PropertyTag, str],
+    remove_props: Sequence[PropertyTag],
+    failed_props: Mapping[PropertyTag, int],
+) -> bool:
+    """Return True if a single request sets/removes conflicting calendar-timezone and calendar-timezone-id."""
+    if _CALENDAR_TIMEZONE_ID_TAG in failed_props:
+        return False
+    if (
+        _CALENDAR_TIMEZONE_TAG in set_props
+        and _CALENDAR_TIMEZONE_ID_TAG in set_props
+        and _CALENDAR_TIMEZONE_TAG not in failed_props
+    ):
+        vtz_tzid = extract_calendar_timezone_id(
+            decode_plain_text_property_value(set_props[_CALENDAR_TIMEZONE_TAG])
+        )
+        req_tzid = decode_plain_text_property_value(
+            set_props[_CALENDAR_TIMEZONE_ID_TAG]
+        )
+        return vtz_tzid != req_tzid
+    return (
+        _CALENDAR_TIMEZONE_TAG in set_props
+        and _CALENDAR_TIMEZONE_ID_TAG in remove_props
+    ) or (
+        _CALENDAR_TIMEZONE_ID_TAG in set_props
+        and _CALENDAR_TIMEZONE_TAG in remove_props
+    )
 
 
 def validate_calendar_collection_props(
@@ -91,10 +162,23 @@ def validate_calendar_collection_props(
             failed_props[_SUPPORTED_COMPONENT_SET_TAG] = 409
 
     validators = (
-        (_CALENDAR_DESCRIPTION_TAG, _is_valid_calendar_description),
-        (_CALENDAR_TIMEZONE_TAG, _is_valid_calendar_timezone),
+        (
+            _CALENDAR_DESCRIPTION_TAG,
+            _is_valid_calendar_description,
+            CalDavError.VALID_CALENDAR_DATA,
+        ),
+        (
+            _CALENDAR_TIMEZONE_TAG,
+            _is_valid_calendar_timezone,
+            CalDavError.VALID_CALENDAR_DATA,
+        ),
+        (
+            _CALENDAR_TIMEZONE_ID_TAG,
+            _is_valid_calendar_timezone_id,
+            CalDavError.VALID_TIMEZONE,
+        ),
     )
-    for tag, is_valid in validators:
+    for tag, is_valid, err_cond in validators:
         if (
             tag in set_props
             and tag not in failed_props
@@ -102,6 +186,15 @@ def validate_calendar_collection_props(
         ):
             ok_props = [p for p in ok_props if p != tag]
             failed_props[tag] = 403
-            error_conditions[tag] = (CALDAV, CalDavError.VALID_CALENDAR_DATA)
+            error_conditions[tag] = (CALDAV, err_cond)
+
+    # RFC 7809 §3.1.5: reject mismatched or contradictory updates to the coupled timezone pair.
+    if _has_conflicting_timezone_props(set_props, remove_props, failed_props):
+        ok_props = [p for p in ok_props if p != _CALENDAR_TIMEZONE_ID_TAG]
+        failed_props[_CALENDAR_TIMEZONE_ID_TAG] = 403
+        error_conditions[_CALENDAR_TIMEZONE_ID_TAG] = (
+            CALDAV,
+            CalDavError.VALID_TIMEZONE,
+        )
 
     return ok_props, failed_props, error_conditions
