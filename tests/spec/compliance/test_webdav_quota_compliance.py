@@ -116,6 +116,22 @@ def _top_level_error_conditions(body: bytes) -> list[str]:
     return [tag] if tag is not None else []
 
 
+def _quota_values_response(
+    status: int, entry: VerbatimMultiStatusEntry
+) -> dict[str, object]:
+    avail_status, avail_text, avail_children = _prop_info(entry, _QUOTA_AVAILABLE_TAG)
+    used_status, used_text, used_children = _prop_info(entry, _QUOTA_USED_TAG)
+    return {
+        "status": status,
+        "available_status": avail_status,
+        "available_text": avail_text,
+        "available_has_child_elements": avail_children,
+        "used_status": used_status,
+        "used_text": used_text,
+        "used_has_child_elements": used_children,
+    }
+
+
 async def _fetch_quota_snapshot(
     bridge: CalDavWireBridge, href: str
 ) -> tuple[int, VerbatimMultiStatusEntry]:
@@ -148,10 +164,6 @@ async def test_quota_values_and_subresource_accounting(
         assert r2.status == 201
 
         status, entry = await _fetch_quota_snapshot(bridge, "/docs/")
-        avail_status, avail_text, avail_children = _prop_info(
-            entry, _QUOTA_AVAILABLE_TAG
-        )
-        used_status, used_text, used_children = _prop_info(entry, _QUOTA_USED_TAG)
 
         violations = evaluate_raw(
             "quota_properties",
@@ -160,15 +172,7 @@ async def test_quota_values_and_subresource_accounting(
                 "quota_limit_bytes": 1000,
                 "min_used_bytes": 350,
             },
-            response={
-                "status": status,
-                "available_status": avail_status,
-                "available_text": avail_text,
-                "available_has_child_elements": avail_children,
-                "used_status": used_status,
-                "used_text": used_text,
-                "used_has_child_elements": used_children,
-            },
+            response=_quota_values_response(status, entry),
             policy=spec_policy,
         )
         assert violations == []
@@ -203,10 +207,6 @@ async def test_caldav_router_exposes_quota_properties(
 
     async with CalDavWireBridge(app=app) as bridge:
         status, entry = await _fetch_quota_snapshot(bridge, "/calendars/work/")
-        avail_status, avail_text, avail_children = _prop_info(
-            entry, _QUOTA_AVAILABLE_TAG
-        )
-        used_status, used_text, used_children = _prop_info(entry, _QUOTA_USED_TAG)
 
         violations = evaluate_raw(
             "quota_properties",
@@ -215,15 +215,7 @@ async def test_caldav_router_exposes_quota_properties(
                 "quota_limit_bytes": 4096,
                 "min_used_bytes": 0,
             },
-            response={
-                "status": status,
-                "available_status": avail_status,
-                "available_text": avail_text,
-                "available_has_child_elements": avail_children,
-                "used_status": used_status,
-                "used_text": used_text,
-                "used_has_child_elements": used_children,
-            },
+            response=_quota_values_response(status, entry),
             policy=spec_policy,
         )
         assert violations == []
@@ -622,8 +614,6 @@ async def test_quota_depth1_collections_vs_leaf_and_root(
         ).status == 201
 
         root_status, root_entry = await _fetch_quota_snapshot(bridge, "/")
-        r_avail_s, r_avail_t, r_avail_c = _prop_info(root_entry, _QUOTA_AVAILABLE_TAG)
-        r_used_s, r_used_t, r_used_c = _prop_info(root_entry, _QUOTA_USED_TAG)
         assert (
             evaluate_raw(
                 "quota_properties",
@@ -632,15 +622,7 @@ async def test_quota_depth1_collections_vs_leaf_and_root(
                     "quota_limit_bytes": 1000,
                     "min_used_bytes": 120,
                 },
-                response={
-                    "status": root_status,
-                    "available_status": r_avail_s,
-                    "available_text": r_avail_t,
-                    "available_has_child_elements": r_avail_c,
-                    "used_status": r_used_s,
-                    "used_text": r_used_t,
-                    "used_has_child_elements": r_used_c,
-                },
+                response=_quota_values_response(root_status, root_entry),
                 policy=spec_policy,
             )
             == []
@@ -658,8 +640,6 @@ async def test_quota_depth1_collections_vs_leaf_and_root(
             for entry in parse_multistatus_verbatim(depth1.body).entries
         }
         for coll_href in ("/docs/", "/docs/sub/"):
-            a_s, a_t, a_c = _prop_info(by_href[coll_href], _QUOTA_AVAILABLE_TAG)
-            u_s, u_t, u_c = _prop_info(by_href[coll_href], _QUOTA_USED_TAG)
             assert (
                 evaluate_raw(
                     "quota_properties",
@@ -668,15 +648,7 @@ async def test_quota_depth1_collections_vs_leaf_and_root(
                         "quota_limit_bytes": 1000,
                         "min_used_bytes": 120,
                     },
-                    response={
-                        "status": depth1.status,
-                        "available_status": a_s,
-                        "available_text": a_t,
-                        "available_has_child_elements": a_c,
-                        "used_status": u_s,
-                        "used_text": u_t,
-                        "used_has_child_elements": u_c,
-                    },
+                    response=_quota_values_response(depth1.status, by_href[coll_href]),
                     policy=spec_policy,
                 )
                 == []
@@ -689,11 +661,49 @@ async def test_quota_depth1_collections_vs_leaf_and_root(
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.spec_invariant("I-QUOTA-001")
-async def test_quota_propfind_denied_without_auth(
+async def test_quota_omitted_on_virtual_principals(
     backend: StoreBackend, spec_policy: PolicyConfig
 ) -> None:
-    """RFC 3744 §8.1 + RFC 4331: unauthenticated PROPFIND for quota returns 401 without leaking values."""
-    del spec_policy
+    """RFC 4331 §3: virtual /principals/ resources omit quota properties (404 + propname)."""
+    store = _make_caldav_store(backend)
+    app = create_caldav_app(store, default_user="alice", quota_bytes=1000)
+
+    async with CalDavWireBridge(app=app) as bridge:
+        for href in ("/principals/", "/principals/alice/"):
+            status, entry = await _fetch_quota_snapshot(bridge, href)
+            avail_status, _, _ = _prop_info(entry, _QUOTA_AVAILABLE_TAG)
+            used_status, _, _ = _prop_info(entry, _QUOTA_USED_TAG)
+            assert (
+                evaluate_raw(
+                    "quota_properties",
+                    operation={"kind": "quota_unlimited"},
+                    response={
+                        "status": status,
+                        "available_status": avail_status,
+                        "used_status": used_status,
+                    },
+                    policy=spec_policy,
+                )
+                == []
+            )
+            pn_resp = await bridge.request(
+                "PROPFIND",
+                href,
+                body=_PROPFIND_PROPNAME,
+                headers={**XML_HEADERS, "Depth": "0"},
+            )
+            assert pn_resp.status == 207
+            pn_tags = _ok_tags(parse_multistatus_verbatim(pn_resp.body).entries[0])
+            assert _QUOTA_AVAILABLE_TAG not in pn_tags
+            assert _QUOTA_USED_TAG not in pn_tags
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.spec_invariant("I-QUOTA-001")
+async def test_quota_propfind_denied_without_auth_or_privilege(
+    backend: StoreBackend,
+) -> None:
+    """RFC 3744 §8.1 + RFC 4331: unauthenticated (401) and non-owner (403) PROPFIND never leak quota."""
     store = _make_caldav_store(backend)
     await store.create_collection(
         CollectionPath(path="/calendars"), kind=CollectionKind.COLLECTION
@@ -706,25 +716,50 @@ async def test_quota_propfind_denied_without_auth(
                 calendar_home_path="/calendars/",
                 email="mailto:alice@example.com",
                 display_name="Alice",
-            )
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/calendars/",
+                email="mailto:bob@example.com",
+                display_name="Bob",
+            ),
         ]
     )
     auth = HttpAuthConfig(
-        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        basic_verifier=dict_basic_verifier({"alice": "secret", "bob": "pw"}),
         allow_anonymous=False,
         require_tls_for_basic=False,
     )
     app = create_caldav_app(
-        store, principal_store=principals, auth=auth, quota_bytes=1000
+        store,
+        principal_store=principals,
+        auth=auth,
+        owner_href="/principals/alice/",
+        quota_bytes=1000,
     )
 
     async with CalDavWireBridge(app=app) as bridge:
-        resp = await bridge.request(
+        anon_resp = await bridge.request(
             "PROPFIND",
             "/calendars/",
             body=_PROPFIND_QUOTA,
             headers={**XML_HEADERS, "Depth": "0"},
         )
-        assert resp.status == 401
-        assert b"quota-available-bytes" not in resp.body
-        assert b"quota-used-bytes" not in resp.body
+        assert anon_resp.status == 401
+        assert b"quota-available-bytes" not in anon_resp.body
+        assert b"quota-used-bytes" not in anon_resp.body
+
+        bob_resp = await bridge.request(
+            "PROPFIND",
+            "/calendars/",
+            body=_PROPFIND_QUOTA,
+            headers={
+                **XML_HEADERS,
+                "Depth": "0",
+                "Authorization": "Basic Ym9iOnB3",
+            },
+        )
+        assert bob_resp.status == 403
+        assert b"quota-available-bytes" not in bob_resp.body
+        assert b"quota-used-bytes" not in bob_resp.body

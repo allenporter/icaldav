@@ -73,13 +73,19 @@ def _maybe_set_content_location(
         )
 
 
+_EDQUOT: int | None = getattr(errno, "EDQUOT", None)
+
+
 def _map_exception(
     err: Exception,
     mappers: Mapping[type[Exception], DomainErrorMapper],
     base_path: str,
 ) -> web.StreamResponse:
-    if isinstance(err, OSError) and err.errno == errno.ENOSPC:
-        return dav_error_response(DAV, DavError.SUFFICIENT_DISK_SPACE, status=507)
+    if isinstance(err, OSError):
+        if err.errno == errno.ENOSPC:
+            return dav_error_response(DAV, DavError.SUFFICIENT_DISK_SPACE, status=507)
+        if _EDQUOT is not None and err.errno == _EDQUOT:
+            return dav_error_response(DAV, DavError.QUOTA_NOT_EXCEEDED, status=507)
     if (mapper := _find_error_mapper(mappers, type(err))) is not None:
         return mapper(err, base_path)
     raise err

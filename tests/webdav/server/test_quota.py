@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import errno
+from unittest.mock import patch
+
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -137,3 +140,51 @@ async def test_copy_overwrite_net_delta_at_zero_available_bytes() -> None:
             },
         )
         assert ok_coll.status == 204
+
+
+async def test_expand_property_report_returns_quota_properties() -> None:
+    """REPORT DAV:expand-property requesting quota properties returns live values."""
+    store = MemoryWebDavStore()
+    await store.create_collection(CollectionPath(path="/docs"))
+    app = create_app(store, quota_bytes=500)
+
+    expand_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="quota-available-bytes"/>'
+        b'<D:property name="quota-used-bytes"/>'
+        b"</D:expand-property>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.put("/docs/a.txt", data=b"a" * 125)).status == 201
+        resp = await client.request(
+            "REPORT",
+            "/docs/",
+            data=expand_body,
+            headers={"Content-Type": "application/xml", "Depth": "0"},
+        )
+        assert resp.status == 207
+        items = parse_multistatus_xml(await resp.read())
+        assert len(items) == 1
+        assert items[0].quota_used_bytes == 125
+        assert items[0].quota_available_bytes == 375
+
+
+@pytest.mark.skipif(
+    not hasattr(errno, "EDQUOT"), reason="Platform does not define errno.EDQUOT"
+)
+async def test_edquot_returns_507_quota_not_exceeded() -> None:
+    """RFC 4331 §6: storage OSError(EDQUOT) maps to 507 <DAV:quota-not-exceeded/>."""
+    store = MemoryWebDavStore()
+    await store.create_collection(CollectionPath(path="/docs"))
+    app = create_app(store)
+
+    async def _raise_edquot(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+    async with TestClient(TestServer(app)) as client:
+        with patch.object(store, "write_resource", side_effect=_raise_edquot):
+            resp = await client.put("/docs/over.txt", data=b"hello")
+        assert resp.status == 507
+        body = await resp.read()
+        assert b"quota-not-exceeded" in body

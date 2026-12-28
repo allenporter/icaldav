@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from icaldav.webdav.engine.models import PropfindMode, PropfindRequest
+from collections.abc import Sequence
+
+from icaldav.webdav.engine.models import (
+    PropertyExpandSpec,
+    PropfindMode,
+    PropfindRequest,
+)
 from icaldav.webdav.protocol import DAV, DavError, DavProp, Depth
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.store.protocols import WebDavStore
@@ -35,6 +41,17 @@ def propfind_needs_quota(request: PropfindRequest) -> bool:
     if request.mode == PropfindMode.PROPNAME:
         return True
     return any(tag in _QUOTA_TAGS for tag in request.props)
+
+
+def expand_specs_need_quota(specs: Sequence[PropertyExpandSpec]) -> bool:
+    """Return True when any `DAV:expand-property` node requests a quota property."""
+    stack = list(specs)
+    while stack:
+        node = stack.pop()
+        if node.tag in _QUOTA_TAGS:
+            return True
+        stack.extend(node.children)
+    return False
 
 
 async def compute_subtree_bytes(store: WebDavStore, root: CollectionPath) -> int:
@@ -84,21 +101,29 @@ async def check_put_quota(
     new_size: int,
     existing: ResourceMeta | None,
 ) -> None:
-    """Enforce net-delta quota for `PUT` without shadowing 405 collection or 409 missing-parent errors."""
+    """Enforce net-delta quota for `PUT` without shadowing 405 collection errors."""
     if quota_bytes is None:
         return
     delta = new_size - (existing.content_length if existing is not None else 0)
     if delta <= 0:
         return
-    if existing is None:
-        if (
-            await store.get_collection_meta(CollectionPath(path=path.canonical))
-            is not None
-        ):
-            return
-        if await store.get_collection_meta(path.collection_path) is None:
-            return
+    if (
+        existing is None
+        and await store.get_collection_meta(CollectionPath(path=path.canonical))
+        is not None
+    ):
+        return
     await check_quota_for_delta(store, quota_bytes, delta)
+
+
+async def _meta_bytes(
+    store: WebDavStore, meta: ResourceMeta | CollectionMeta | None
+) -> int:
+    if meta is None:
+        return 0
+    if isinstance(meta, ResourceMeta):
+        return meta.content_length
+    return await compute_subtree_bytes(store, meta.path)
 
 
 async def check_resource_copy_quota(
@@ -110,12 +135,7 @@ async def check_resource_copy_quota(
     """Enforce net-delta quota for a single-resource `COPY`."""
     if quota_bytes is None:
         return
-    if dst_meta is None:
-        dst_bytes = 0
-    elif isinstance(dst_meta, ResourceMeta):
-        dst_bytes = dst_meta.content_length
-    else:
-        dst_bytes = await compute_subtree_bytes(store, dst_meta.path)
+    dst_bytes = await _meta_bytes(store, dst_meta)
     await check_quota_for_delta(store, quota_bytes, src_res.content_length - dst_bytes)
 
 
@@ -133,10 +153,5 @@ async def check_collection_copy_quota(
     src_bytes = (
         0 if depth == Depth.ZERO else await compute_subtree_bytes(store, src_coll)
     )
-    if dst_meta is None:
-        dst_bytes = 0
-    elif isinstance(dst_meta, ResourceMeta):
-        dst_bytes = dst_meta.content_length
-    else:
-        dst_bytes = await compute_subtree_bytes(store, dst_meta.path)
+    dst_bytes = await _meta_bytes(store, dst_meta)
     await check_quota_for_delta(store, quota_bytes, src_bytes - dst_bytes)

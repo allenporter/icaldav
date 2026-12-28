@@ -147,9 +147,13 @@ class PropfindHandler:
             quota_used: int | None = None
             quota_avail: int | None = None
             if self.ctx.quota_bytes is not None and propfind_needs_quota(propfind_req):
-                quota_used, quota_avail = await compute_quota_snapshot(
-                    self.ctx.store, self.ctx.quota_bytes
-                )
+                if propfind_req.mode == PropfindMode.PROPNAME:
+                    # PROPNAME only reports property names, so avoid walking the store.
+                    quota_used, quota_avail = 0, 0
+                else:
+                    quota_used, quota_avail = await compute_quota_snapshot(
+                        self.ctx.store, self.ctx.quota_bytes
+                    )
             deps = build_propfind_deps(
                 self.ctx,
                 owner_href,
