@@ -100,7 +100,6 @@ alice = PrincipalInfo(
 db_path = "calendar.db"
 app = create_app(
     SQLiteStore(db_path),
-    # Seed principals are inserted idempotently on first connect.
     principal_store=SQLitePrincipalStore(db_path, principals=[alice]),
     auth=HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "change-me"}),
