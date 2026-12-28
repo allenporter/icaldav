@@ -212,9 +212,10 @@ class WebDavRouter:
         `observers` registers optional `MutationObserver` instances notified
         after committed mutations (see `MutationObserver` and `guides/server.md`).
 
-        Raises `ValueError` if `base_path` is invalid, if ACLs are active
-        without either `auth` or `default_user` (since ACLs fail closed with 403
-        for anonymous callers), or if ACLs are active without `principal_store`.
+        Raises `ValueError` if `base_path` is invalid, if `principal_store` and
+        `WebDavStorage.acls` are mismatched (either set without the other), or
+        if ACLs are active without either `auth` or `default_user` (since ACLs
+        fail closed with 403 for anonymous callers).
         """
         validate_router_args(
             max_resource_size=max_resource_size,
@@ -225,6 +226,11 @@ class WebDavRouter:
         resolved = resolve_storage(storage, enable_acls=principal_store is not None)
         if resolved.acls is not None and principal_store is None:
             raise ValueError("WebDavStorage.acls requires principal_store")
+        if principal_store is not None and resolved.acls is None:
+            raise ValueError(
+                "principal_store requires WebDavStorage.acls "
+                "(pass acls=True to as_storage() or configure WebDavStorage.acls)"
+            )
         if resolved.acls is not None and auth is None and default_user is None:
             raise ValueError(
                 "ACL enforcement is active (WebDavStorage.acls is configured) with neither "
@@ -535,9 +541,7 @@ def create_app(
     *,
     principal_store: WebDavPrincipalStore | None = None,
     policy: WebDavPolicy | None = None,
-    extensions: WebDavExtensions | None = None,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
-    client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
     auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
     owner_href: str | None = None,
@@ -546,19 +550,22 @@ def create_app(
 ) -> web.Application:
     """Instantiate a `WebDavRouter` `aiohttp.web.Application` for `storage`.
 
+    Use `WebDavRouter` directly when you need protocol extensions
+    (`extensions=WebDavExtensions(...)`), custom HTTP methods, or custom
+    `client_max_size` tuning.
+
     `base_path` specifies an optional decoded path-absolute mount prefix (see
     `WebDavRouter`). `observers` registers optional post-commit `MutationObserver`
-    listeners. Raises `ValueError` if `base_path` is invalid or if ACLs are
-    active without `principal_store` or `auth`/`default_user`. The returned app
-    closes every distinct closable store and sidecar on shutdown.
+    listeners. Raises `ValueError` if `base_path` is invalid, if `principal_store`
+    and `WebDavStorage.acls` are mismatched, or if ACLs are active without
+    `auth` or `default_user`. The returned app closes every distinct closable
+    store and sidecar on shutdown.
     """
     return WebDavRouter(
         storage,
         principal_store=principal_store,
         policy=policy,
-        extensions=extensions,
         max_resource_size=max_resource_size,
-        client_max_size=client_max_size,
         auth=auth,
         default_user=default_user,
         owner_href=owner_href,

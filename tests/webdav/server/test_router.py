@@ -109,7 +109,9 @@ async def test_router_closes_store_and_closable_principal_store_on_cleanup() -> 
 
     class _TrackedPrincipalStore(DictPrincipalStore):
         def __init__(self) -> None:
-            super().__init__(())
+            super().__init__(
+                (WebDavPrincipal(user_id="alice", principal_path="/principals/alice/"),)
+            )
             self.close_count = 0
 
         async def close(self) -> None:
@@ -118,7 +120,10 @@ async def test_router_closes_store_and_closable_principal_store_on_cleanup() -> 
     store = _TrackedStore()
     principals = _TrackedPrincipalStore()
     app = WebDavRouter(
-        store, principal_store=principals, default_user="alice"
+        WebDavStorage(files=store, acls=MemoryAclStore()),
+        principal_store=principals,
+        default_user="alice",
+        owner_href="/principals/alice/",
     ).create_app()
     async with TestClient(TestServer(app)) as client:
         assert (await client.options("/")).status == 200
@@ -132,7 +137,9 @@ async def test_router_closes_store_and_closable_principal_store_on_cleanup() -> 
 async def test_router_closes_sync_principal_store_on_cleanup() -> None:
     class _SyncClosablePrincipalStore(DictPrincipalStore):
         def __init__(self) -> None:
-            super().__init__(())
+            super().__init__(
+                (WebDavPrincipal(user_id="alice", principal_path="/principals/alice/"),)
+            )
             self.close_count = 0
 
         def close(self) -> None:
@@ -140,7 +147,10 @@ async def test_router_closes_sync_principal_store_on_cleanup() -> None:
 
     principals = _SyncClosablePrincipalStore()
     app = WebDavRouter(
-        MemoryWebDavStore(), principal_store=principals, default_user="alice"
+        WebDavStorage(files=MemoryWebDavStore(), acls=MemoryAclStore()),
+        principal_store=principals,
+        default_user="alice",
+        owner_href="/principals/alice/",
     ).create_app()
     async with TestClient(TestServer(app)) as client:
         assert (await client.options("/")).status == 200
@@ -1445,7 +1455,7 @@ async def test_storage_provider_enables_capabilities_and_respects_opt_out() -> N
 
 
 async def test_storage_provider_enables_acls_when_principal_store_provided() -> None:
-    """All-in-one stores enable fail-closed ACLs when `principal_store` is passed."""
+    """All-in-one stores enable fail-closed ACLs with `principal_store`, and mismatched ACL/principal configs fail fast."""
     principals = DictPrincipalStore(
         (WebDavPrincipal(user_id="alice", principal_path="/principals/alice/"),)
     )
@@ -1457,8 +1467,31 @@ async def test_storage_provider_enables_acls_when_principal_store_provided() -> 
         router = WebDavRouter(store, principal_store=principals, default_user="alice")
         assert router.ctx.acl_store is store
 
-        opt_out = WebDavRouter(store.as_storage(acls=False), principal_store=principals)
-        assert opt_out.ctx.acl_store is None
+        # Passing principal_store without active ACLs fails loudly rather than silently disabling ACLs.
+        with pytest.raises(
+            ValueError, match="principal_store requires WebDavStorage.acls"
+        ):
+            WebDavRouter(
+                store.as_storage(locks=False),
+                principal_store=principals,
+                default_user="alice",
+            )
+        with pytest.raises(
+            ValueError, match="principal_store requires WebDavStorage.acls"
+        ):
+            WebDavRouter(
+                MemoryWebDavStore(),
+                principal_store=principals,
+                default_user="alice",
+            )
+
+        explicit = WebDavRouter(
+            store.as_storage(locks=False, acls=True),
+            principal_store=principals,
+            default_user="alice",
+        )
+        assert explicit.ctx.lock_store is None
+        assert explicit.ctx.acl_store is store
 
         manual = WebDavRouter(WebDavStorage(files=store, locks=store))
         assert manual.ctx.transaction is store
