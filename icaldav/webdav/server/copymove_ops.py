@@ -88,26 +88,32 @@ async def _copy_properties(
     ctx: WebDavContext,
     src: CollectionPath | ResourcePath,
     dst: CollectionPath | ResourcePath,
+    *,
+    include_unified: bool = False,
 ) -> None:
-    if ctx.external_property_store is None:
+    prop_store = ctx.property_store if include_unified else ctx.external_property_store
+    if prop_store is None:
         return
-    props = await ctx.external_property_store.get_properties(src)
-    await ctx.external_property_store.delete_properties(dst, recursive=False)
+    props = await prop_store.get_properties(src)
+    await prop_store.delete_properties(dst, recursive=False)
     if props:
-        await ctx.external_property_store.set_properties(dst, props, [])
+        await prop_store.set_properties(dst, props, [])
 
 
 async def _migrate_acl(
     ctx: WebDavContext,
     src: CollectionPath | ResourcePath,
     dst: CollectionPath | ResourcePath,
+    *,
+    include_unified: bool = False,
 ) -> None:
-    if ctx.external_acl_store is None:
+    acl_store = ctx.acl_store if include_unified else ctx.external_acl_store
+    if acl_store is None:
         return
-    mutable = _mutable_acl_json(await ctx.external_acl_store.get_acl(src))
-    await ctx.external_acl_store.delete_acl(dst, recursive=False)
+    mutable = _mutable_acl_json(await acl_store.get_acl(src))
+    await acl_store.delete_acl(dst, recursive=False)
     if mutable is not None:
-        await ctx.external_acl_store.set_acl(dst, mutable)
+        await acl_store.set_acl(dst, mutable)
 
 
 def _rel_target(
@@ -296,20 +302,30 @@ async def _transfer_resource_with_sidecars(
             if is_move
             else await ctx.store.copy_resource(src, dst, overwrite=overwrite)
         )
-    else:
-        overwritten = await ctx.store.get_resource_meta(dst) is not None
-        if overwritten and not overwrite:
-            raise FileExistsError(dst.canonical)
-        await _stream_copy_resource(ctx, src, dst)
+        await _copy_properties(ctx, src, dst)
         if is_move:
-            await ctx.store.delete_resource(src)
-    await _copy_properties(ctx, src, dst)
+            await _migrate_acl(ctx, src, dst)
+            await cleanup_resource_sidecars(ctx, src, delete_locks=True)
+        elif ctx.external_acl_store is not None:
+            # RFC 3744 §7.4: COPY destination gets fresh default ACL.
+            await ctx.external_acl_store.delete_acl(dst, recursive=False)
+        await ctx.sync_record_change(dst, deleted=False)
+        return overwritten
+
+    overwritten = await ctx.store.get_resource_meta(dst) is not None
+    if overwritten and not overwrite:
+        raise FileExistsError(dst.canonical)
+    await _stream_copy_resource(ctx, src, dst)
+    # Copy properties and ACL before deleting `src`, since unified stores
+    # remove `src` sidecar rows inside `delete_resource(src)`.
+    await _copy_properties(ctx, src, dst, include_unified=True)
     if is_move:
-        await _migrate_acl(ctx, src, dst)
+        await _migrate_acl(ctx, src, dst, include_unified=True)
+        await ctx.store.delete_resource(src)
         await cleanup_resource_sidecars(ctx, src, delete_locks=True)
-    elif ctx.external_acl_store is not None:
+    elif ctx.acl_store is not None:
         # RFC 3744 §7.4: COPY destination gets fresh default ACL.
-        await ctx.external_acl_store.delete_acl(dst, recursive=False)
+        await ctx.acl_store.delete_acl(dst, recursive=False)
     await ctx.sync_record_change(dst, deleted=False)
     return overwritten
 
@@ -321,12 +337,13 @@ async def _copy_subtree_resource(
     *,
     copy_bodies: bool,
     migrate_acls: bool,
+    include_unified: bool = False,
 ) -> None:
     if copy_bodies:
         await _stream_copy_resource(ctx, src_res, dst_res)
-    await _copy_properties(ctx, src_res, dst_res)
+    await _copy_properties(ctx, src_res, dst_res, include_unified=include_unified)
     if migrate_acls:
-        await _migrate_acl(ctx, src_res, dst_res)
+        await _migrate_acl(ctx, src_res, dst_res, include_unified=include_unified)
     await ctx.sync_record_change(dst_res, deleted=False)
 
 
@@ -338,13 +355,14 @@ async def _copy_subtree(
     depth: Depth,
     copy_bodies: bool,
     migrate_acls: bool,
+    include_unified: bool = False,
 ) -> None:
     if copy_bodies:
         await ctx.store.create_collection(dst)
     await ctx.sync_init_collection(dst)
-    await _copy_properties(ctx, src, dst)
+    await _copy_properties(ctx, src, dst, include_unified=include_unified)
     if migrate_acls:
-        await _migrate_acl(ctx, src, dst)
+        await _migrate_acl(ctx, src, dst, include_unified=include_unified)
     if depth == Depth.ZERO:
         return
     for child in await ctx.store.list_children(src):
@@ -357,6 +375,7 @@ async def _copy_subtree(
                 depth=Depth.INFINITY,
                 copy_bodies=copy_bodies,
                 migrate_acls=migrate_acls,
+                include_unified=include_unified,
             )
         else:
             await _copy_subtree_resource(
@@ -365,6 +384,7 @@ async def _copy_subtree(
                 ResourcePath(path=f"{dst.canonical}/{child.path.filename}"),
                 copy_bodies=copy_bodies,
                 migrate_acls=migrate_acls,
+                include_unified=include_unified,
             )
 
 
@@ -413,8 +433,7 @@ async def _transfer_collection_with_sidecars(
             )
         return overwritten
     if overwritten:
-        await ctx.store.delete_collection(dst)
-        await cleanup_collection_sidecars(ctx, dst, delete_locks=False)
+        await _delete_for_overwrite(ctx, dst)
     await _copy_subtree(
         ctx,
         src,
@@ -422,6 +441,7 @@ async def _transfer_collection_with_sidecars(
         depth=Depth.INFINITY if is_move else depth,
         copy_bodies=True,
         migrate_acls=is_move,
+        include_unified=True,
     )
     if is_move:
         await ctx.store.delete_collection(src)

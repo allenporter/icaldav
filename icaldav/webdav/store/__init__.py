@@ -25,6 +25,7 @@ from icaldav.webdav.store.protocols import (
     WebDavStorageProvider,
     WebDavStore,
 )
+from icaldav.webdav.store.sqlite import MemoryStore, SQLiteStore
 from icaldav.webdav.store.sqlite_principals import (
     InMemoryPrincipalStore,
     SQLitePrincipalStore,
@@ -63,6 +64,7 @@ __all__ = [
     "MemoryAclStore",
     "MemoryLockStore",
     "MemoryPropertyStore",
+    "MemoryStore",
     "MemorySyncStore",
     "MemoryWebDavStore",
     "NewLock",
@@ -76,6 +78,7 @@ __all__ = [
     "SQLiteLockStore",
     "SQLitePrincipalStore",
     "SQLitePropertyStore",
+    "SQLiteStore",
     "SQLiteSyncStore",
     "SyncDelta",
     "SyncLimitError",

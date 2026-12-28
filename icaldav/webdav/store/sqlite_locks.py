@@ -285,9 +285,16 @@ async def delete_lock_in_tx(
 
 
 async def delete_locks_in_subtree_in_tx(
-    conn: aiosqlite.Connection, target_str: str
+    conn: aiosqlite.Connection, target_str: str, *, preserve_root: bool = False
 ) -> int:
-    """Atomically delete all locks rooted at or beneath `target_str`, returning count removed."""
+    """Atomically delete locks rooted at or beneath `target_str`, optionally keeping direct root locks."""
+    if preserve_root:
+        async with conn.execute(
+            f"DELETE FROM locks WHERE lock_root != ? AND "
+            f"({DESCENDANT_OR_SELF_SQL.format(col='lock_root')})",
+            (target_str, target_str, target_str, target_str, target_str, target_str),
+        ) as cursor:
+            return int(cursor.rowcount)
     async with conn.execute(
         f"DELETE FROM locks WHERE {DESCENDANT_OR_SELF_SQL.format(col='lock_root')}",
         (target_str, target_str, target_str, target_str, target_str),
