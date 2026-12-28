@@ -6,7 +6,14 @@ For server-specific auth quirks and RFC 6578 fallback triggers, see [Server Comp
 
 ## Authentication Providers
 
-`CalDavClient` accepts any `AuthProvider` from `icaldav.webdav.client.auth` and attaches its `Authorization` header to every request.
+`CalDavClient` accepts any `AuthProvider` from `icaldav.webdav.client.auth` and attaches its `Authorization` header to every request. If you are unsure what a server expects, run `icaldav auth probe <URL>` or call `await probe_auth(url)` (see [Server Compatibility](compatibility.md) for a provider matrix).
+
+| Provider | When to use |
+| :--- | :--- |
+| `BasicAuth` | Most common for CalDAV—used by iCloud, Fastmail, Nextcloud, Radicale, and Mailbox.org (typically with an app-specific password over HTTPS). |
+| `OAuthAuth` | Required by Google Calendar and Microsoft 365; refreshes expiring tokens automatically when backed by `AuthStore`. |
+| `DigestAuth` | Default on fresh Baïkal and SabreDAV installs (RFC 7616 `qop="auth"`). |
+| `BearerAuth` | Static bearer tokens or OAuth tokens already managed by your host application. |
 
 ```python
 from icaldav.webdav.client.auth import (
