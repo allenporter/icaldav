@@ -14,28 +14,6 @@ from email.utils import format_datetime
 from enum import StrEnum
 from urllib.parse import quote, unquote
 
-from icaldav.webdav.protocol.infoset import (
-    XML_INFOSET_PREFIX as XML_INFOSET_PREFIX,
-)
-from icaldav.webdav.protocol.infoset import (
-    InfosetCodec as InfosetCodec,
-)
-from icaldav.webdav.protocol.infoset import (
-    decode_infoset_hrefs as decode_infoset_hrefs,
-)
-from icaldav.webdav.protocol.infoset import (
-    decode_plain_text_property_value as decode_plain_text_property_value,
-)
-from icaldav.webdav.protocol.infoset import (
-    is_infoset_value as is_infoset_value,
-)
-from icaldav.webdav.protocol.infoset import (
-    register_infoset_codec as register_infoset_codec,
-)
-from icaldav.webdav.protocol.infoset import (
-    strip_infoset_prefix as strip_infoset_prefix,
-)
-
 DAV = "DAV:"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
 

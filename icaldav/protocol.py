@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from enum import StrEnum
 
-from icaldav.webdav.protocol import is_infoset_value
+from icaldav.webdav.protocol.infoset import is_infoset_value
 
 CALDAV = "urn:ietf:params:xml:ns:caldav"
 CALSERVER = "http://calendarserver.org/ns/"

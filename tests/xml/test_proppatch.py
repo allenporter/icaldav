@@ -4,7 +4,8 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from icaldav.webdav.protocol import DAV, XML_NS, is_infoset_value, qname
+from icaldav.webdav.protocol import DAV, XML_NS, qname
+from icaldav.webdav.protocol.infoset import is_infoset_value
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     decode_infoset,

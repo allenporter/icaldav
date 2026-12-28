@@ -23,8 +23,8 @@ from icaldav.webdav.protocol import (
     DAV,
     DavProp,
     DavReport,
-    decode_plain_text_property_value,
 )
+from icaldav.webdav.protocol.infoset import decode_plain_text_property_value
 from icaldav.webdav.store.principals import WebDavPrincipal, WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
     AclStore,

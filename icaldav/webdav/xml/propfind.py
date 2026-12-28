@@ -30,10 +30,12 @@ from icaldav.webdav.protocol import (
     DavTag,
     encode_wire_href,
     format_etag,
-    is_infoset_value,
     qname,
-    strip_infoset_prefix,
     unquote_etag,
+)
+from icaldav.webdav.protocol.infoset import (
+    is_infoset_value,
+    strip_infoset_prefix,
 )
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.acl import build_dav_acl_property

@@ -26,7 +26,7 @@ from icaldav.webdav.engine.property_specs import (
     PropertySpec,
     validate_webdav_proppatch,
 )
-from icaldav.webdav.protocol import decode_plain_text_property_value
+from icaldav.webdav.protocol.infoset import decode_plain_text_property_value
 from icaldav.webdav.store.types import PropertyTag
 
 SUPPORTED_CALENDAR_COMPONENTS: frozenset[str] = frozenset(
