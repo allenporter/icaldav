@@ -5,12 +5,13 @@ import os
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import aiohttp
 from ical.calendar_stream import IcsCalendarStream
 from ical.exceptions import CalendarError
 
-from icaldav.cli.auth import add_auth_flags, warn_argv_secret
+from icaldav.cli.auth import add_auth_flags, is_loopback_host, warn_argv_secret
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.protocol import ICalComponent
@@ -22,6 +23,19 @@ from icaldav.webdav.client.auth import (
     auth_from_profile,
 )
 from icaldav.webdav.protocol import format_etag
+
+
+def add_client_auth_flags(parser: argparse.ArgumentParser) -> None:
+    """Add shared client auth flags plus the plaintext HTTP opt-in flag."""
+    add_auth_flags(parser)
+    parser.add_argument(
+        "--allow-insecure-http",
+        action="store_true",
+        help=(
+            "Allow sending HTTP Basic credentials over non-loopback plaintext HTTP "
+            "(loopback http://localhost and 127.0.0.1 are allowed automatically)"
+        ),
+    )
 
 
 def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
@@ -37,26 +51,42 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
     pf_parser.add_argument(
         "--depth", type=int, choices=[0, 1], default=1, help="Depth header (0 or 1)"
     )
-    add_auth_flags(pf_parser)
+    add_client_auth_flags(pf_parser)
+
+    mkcal_parser = client_subparsers.add_parser(
+        "mkcalendar", help="Create a new calendar collection via MKCALENDAR"
+    )
+    mkcal_parser.add_argument("url", help="Target calendar collection URL")
+    mkcal_parser.add_argument(
+        "--name", dest="displayname", help="Calendar display name"
+    )
+    mkcal_parser.add_argument("--description", help="Calendar description")
+    mkcal_parser.add_argument(
+        "--component",
+        action="append",
+        dest="components",
+        help="Supported iCalendar component type (repeatable, e.g. VEVENT, VTODO)",
+    )
+    add_client_auth_flags(mkcal_parser)
 
     get_parser = client_subparsers.add_parser(
         "get", help="Fetch raw .ics calendar resource"
     )
     get_parser.add_argument("url", help="Target calendar resource URL")
-    add_auth_flags(get_parser)
+    add_client_auth_flags(get_parser)
 
     put_parser = client_subparsers.add_parser(
         "put", help="Upload raw .ics calendar resource file"
     )
     put_parser.add_argument("url", help="Target calendar resource URL")
     put_parser.add_argument("file", type=Path, help="Path to local .ics file to upload")
-    add_auth_flags(put_parser)
+    add_client_auth_flags(put_parser)
 
     del_parser = client_subparsers.add_parser(
         "delete", help="Delete a calendar resource"
     )
     del_parser.add_argument("url", help="Target calendar resource URL")
-    add_auth_flags(del_parser)
+    add_client_auth_flags(del_parser)
 
     query_parser = client_subparsers.add_parser(
         "query", help="Execute CalDAV calendar-query REPORT"
@@ -69,7 +99,7 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
     )
     query_parser.add_argument("--start", help="UTC start time (e.g. 20260701T000000Z)")
     query_parser.add_argument("--end", help="UTC end time (e.g. 20260801T000000Z)")
-    add_auth_flags(query_parser)
+    add_client_auth_flags(query_parser)
 
     multiget_parser = client_subparsers.add_parser(
         "multiget", help="Execute CalDAV calendar-multiget REPORT"
@@ -78,10 +108,26 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
     multiget_parser.add_argument(
         "hrefs", nargs="+", help="Resource href paths to fetch"
     )
-    add_auth_flags(multiget_parser)
+    add_client_auth_flags(multiget_parser)
 
 
-def _resolve_cli_auth(args: argparse.Namespace) -> AuthProvider | None:
+def _require_tls_for_url(url: str, *, allow_insecure_http: bool) -> bool:
+    """Return whether HTTP Basic Auth should enforce HTTPS for `url`."""
+    if allow_insecure_http:
+        return False
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme.lower() == "http"
+        and parsed.hostname
+        and is_loopback_host(parsed.hostname)
+    ):
+        return False
+    return True
+
+
+def _resolve_cli_auth(
+    args: argparse.Namespace, *, require_tls: bool
+) -> AuthProvider | None:
     """Resolve explicit CLI auth flags, rejecting partial or conflicting options."""
     cli_user = args.username
     cli_pass = args.password
@@ -102,11 +148,11 @@ def _resolve_cli_auth(args: argparse.Namespace) -> AuthProvider | None:
             )
         if not cli_user:
             raise ValueError("--username must not be empty.")
-        return BasicAuth(cli_user, cli_pass)
+        return BasicAuth(cli_user, cli_pass, require_tls=require_tls)
     return None
 
 
-def _resolve_env_auth() -> AuthProvider | None:
+def _resolve_env_auth(*, require_tls: bool) -> AuthProvider | None:
     """Resolve credentials from environment variables, rejecting partial Basic pairs."""
     env_token = os.environ.get("ICALDAV_TOKEN")
     if env_token:
@@ -121,18 +167,27 @@ def _resolve_env_auth() -> AuthProvider | None:
             "Both ICALDAV_USERNAME and ICALDAV_PASSWORD must be set for Basic authentication."
         )
     if env_user is not None and env_pass is not None:
-        return BasicAuth(env_user, env_pass)
+        return BasicAuth(env_user, env_pass, require_tls=require_tls)
     return None
 
 
-def _resolve_client_auth(args: argparse.Namespace) -> AuthProvider | None:
+def resolve_client_auth(args: argparse.Namespace) -> AuthProvider | None:
     """Resolve client credentials with precedence: CLI flags > env vars > AuthStore."""
-    explicit = _resolve_cli_auth(args) or _resolve_env_auth()
+    require_tls = _require_tls_for_url(
+        args.url, allow_insecure_http=args.allow_insecure_http
+    )
+    explicit = _resolve_cli_auth(args, require_tls=require_tls) or _resolve_env_auth(
+        require_tls=require_tls
+    )
     if explicit is not None:
         return explicit
     store = AuthStore()
     profile = store.get_profile(args.url)
-    return auth_from_profile(profile, store=store) if profile is not None else None
+    return (
+        auth_from_profile(profile, store=store, require_tls=require_tls)
+        if profile is not None
+        else None
+    )
 
 
 def _extract_summary(ics_data: str, component: str) -> str | None:
@@ -161,6 +216,18 @@ async def _client_propfind(client: CalDavClient, args: argparse.Namespace) -> in
             "Collection" if item.is_collection else f"Resource (etag: {item.etag})"
         )
         print(f"  - {item.href} [{res_type}]")
+    return 0
+
+
+async def _client_mkcalendar(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Create a calendar collection via MKCALENDAR."""
+    await client.mkcalendar(
+        args.url,
+        displayname=args.displayname,
+        description=args.description,
+        supported_components=args.components,
+    )
+    print(f"Successfully created calendar collection {args.url}")
     return 0
 
 
@@ -232,12 +299,30 @@ _CLIENT_HANDLERS: dict[
     str, Callable[[CalDavClient, argparse.Namespace], Awaitable[int]]
 ] = {
     "propfind": _client_propfind,
+    "mkcalendar": _client_mkcalendar,
     "get": _client_get,
     "put": _client_put,
     "delete": _client_delete,
     "query": _client_query,
     "multiget": _client_multiget,
 }
+
+
+def print_client_auth_error(err: CalDavAuthError) -> None:
+    """Print a user-friendly authentication error message to stderr."""
+    print(f"Authentication Error (HTTP {err.status}): {err}", file=sys.stderr)
+    if err.challenges:
+        print(f"Server WWW-Authenticate Challenges: {err.challenges}", file=sys.stderr)
+    if err.status == 0:
+        print(
+            "Pass --allow-insecure-http to allow HTTP Basic Auth over plaintext HTTP.",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            "Use 'icaldav auth login' or supply -u/--username, -p/--password, or --token.",
+            file=sys.stderr,
+        )
 
 
 async def run_client_async(args: argparse.Namespace) -> int:
@@ -255,19 +340,11 @@ async def run_client_async(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        auth = _resolve_client_auth(args)
+        auth = resolve_client_auth(args)
         async with CalDavClient(auth=auth) as client:
             return await handler(client, args)
     except CalDavAuthError as err:
-        print(f"Authentication Error (HTTP {err.status}): {err}", file=sys.stderr)
-        if err.challenges:
-            print(
-                f"Server WWW-Authenticate Challenges: {err.challenges}", file=sys.stderr
-            )
-        print(
-            "Use 'icaldav auth login' or supply -u/--username, -p/--password, or --token.",
-            file=sys.stderr,
-        )
+        print_client_auth_error(err)
         return 1
     except (CalDavError, aiohttp.ClientError, OSError, ValueError) as err:
         print(f"Error: {err}", file=sys.stderr)

@@ -17,7 +17,9 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.cli import build_parser, main, main_async
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
+from icaldav.store import InMemoryPrincipalStore, default_principal
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.client.auth import (
@@ -102,6 +104,30 @@ def test_cli_parser_subcommands() -> None:
     assert args.command == "client"
     assert args.client_action == "multiget"
     assert args.hrefs == ["/work/a.ics", "/work/b.ics"]
+
+    # client mkcalendar
+    args = parser.parse_args(
+        [
+            "client",
+            "mkcalendar",
+            "http://localhost/work/",
+            "--name",
+            "Work",
+            "--description",
+            "Work events",
+            "--component",
+            "VEVENT",
+            "--component",
+            "VTODO",
+            "--allow-insecure-http",
+        ]
+    )
+    assert args.command == "client"
+    assert args.client_action == "mkcalendar"
+    assert args.displayname == "Work"
+    assert args.description == "Work events"
+    assert args.components == ["VEVENT", "VTODO"]
+    assert args.allow_insecure_http is True
 
     # auth login
     args = parser.parse_args(["auth", "login", "-u", "user", "-p", "pass"])
@@ -1428,3 +1454,181 @@ async def test_cli_client_env_secrets_do_not_warn(
         code = await main_async(["client", "propfind", "https://caldav.example.com/"])
     assert code == 0
     assert capsys.readouterr().err == ""
+
+
+async def test_cli_client_mkcalendar_integration(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """client mkcalendar creates a calendar collection with optional metadata."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+
+    async with TestServer(app) as server, TestClient(server):
+        cal_url = str(server.make_url("/team/"))
+        code = await main_async(
+            [
+                "client",
+                "mkcalendar",
+                cal_url,
+                "--name",
+                "Team Calendar",
+                "--description",
+                "Shared team schedule",
+                "--component",
+                "VEVENT",
+            ]
+        )
+        assert code == 0
+        assert "Successfully created calendar collection" in capsys.readouterr().out
+
+        code = await main_async(["client", "propfind", cal_url, "--depth", "0"])
+        assert code == 0
+        assert "/team" in capsys.readouterr().out
+
+
+async def test_cli_client_basic_auth_allows_loopback_http(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Basic auth works over loopback http:// via CLI flags, env vars, and AuthStore."""
+    store = MemoryStore()
+    principal = default_principal("alice")
+    app = create_app(
+        store,
+        principal_store=InMemoryPrincipalStore([principal]),
+        owner_href=principal.principal_path,
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "secret123"}),
+            require_tls_for_basic=False,
+        ),
+    )
+    config_file = tmp_path / "auth.json"
+
+    async with TestServer(app) as server, TestClient(server):
+        base_url = str(server.make_url("/")).rstrip("/")
+        cal_url = f"{base_url}/work/"
+
+        with (
+            patch.object(
+                AuthStore,
+                "__init__",
+                lambda self, config_path=config_file: setattr(
+                    self, "config_path", config_path
+                ),
+            ),
+            patch.dict(os.environ, {}, clear=False),
+        ):
+            for key in ("ICALDAV_USERNAME", "ICALDAV_PASSWORD", "ICALDAV_TOKEN"):
+                os.environ.pop(key, None)
+
+            # 1. Explicit CLI flags over loopback HTTP
+            code = await main_async(
+                ["client", "mkcalendar", cal_url, "-u", "alice", "-p", "secret123"]
+            )
+            assert code == 0
+
+            # 2. Stored credentials via auth login over loopback HTTP
+            code = await main_async(
+                ["auth", "login", "--url", base_url, "-u", "alice", "-p", "secret123"]
+            )
+            assert code == 0
+            code = await main_async(["client", "propfind", cal_url, "--depth", "0"])
+            assert code == 0
+            assert "/work" in capsys.readouterr().out
+
+            # 3. Environment variable credentials over loopback HTTP
+            code = await main_async(["auth", "logout"])
+            assert code == 0
+            with patch.dict(
+                os.environ,
+                {"ICALDAV_USERNAME": "alice", "ICALDAV_PASSWORD": "secret123"},
+                clear=False,
+            ):
+                code = await main_async(["client", "propfind", cal_url, "--depth", "0"])
+                assert code == 0
+
+
+async def test_cli_client_basic_auth_blocks_non_loopback_http_by_default(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Non-loopback http:// refuses Basic credentials unless --allow-insecure-http is set."""
+    code = await main_async(
+        [
+            "client",
+            "propfind",
+            "http://caldav.example.com/work/",
+            "-u",
+            "alice",
+            "-p",
+            "secret",
+        ]
+    )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "non-HTTPS" in err
+    assert "--allow-insecure-http" in err
+
+
+async def test_cli_client_allow_insecure_http_sets_require_tls_false(
+    tmp_path: Path,
+) -> None:
+    """--allow-insecure-http disables require_tls for both CLI flags and AuthStore profiles."""
+    config_file = tmp_path / "auth.json"
+    AuthStore(config_path=config_file).save_profile(
+        AuthProfile(
+            server_url="http://caldav.example.com",
+            username="alice",
+            password="secret",
+        )
+    )
+    captured_auths: list[AuthProvider | None] = []
+
+    def fake_client(auth: AuthProvider | None = None) -> MagicMock:
+        captured_auths.append(auth)
+        client = MagicMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=None)
+        client.propfind = AsyncMock(return_value=[])
+        return client
+
+    with (
+        patch.object(
+            AuthStore,
+            "__init__",
+            lambda self, config_path=config_file: setattr(
+                self, "config_path", config_path
+            ),
+        ),
+        patch("icaldav.cli.client.CalDavClient", side_effect=fake_client),
+        patch.dict(os.environ, {}, clear=False),
+    ):
+        for key in ("ICALDAV_USERNAME", "ICALDAV_PASSWORD", "ICALDAV_TOKEN"):
+            os.environ.pop(key, None)
+
+        code = await main_async(
+            [
+                "client",
+                "propfind",
+                "http://caldav.example.com/work/",
+                "--allow-insecure-http",
+            ]
+        )
+        assert code == 0
+
+        code = await main_async(
+            [
+                "client",
+                "propfind",
+                "http://caldav.example.com/work/",
+                "-u",
+                "bob",
+                "-p",
+                "pw",
+                "--allow-insecure-http",
+            ]
+        )
+        assert code == 0
+
+    assert len(captured_auths) == 2
+    for auth in captured_auths:
+        assert isinstance(auth, BasicAuth)
+        assert auth.require_tls is False

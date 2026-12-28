@@ -187,12 +187,17 @@ class OAuthAuth:
 def auth_from_profile(
     profile: AuthProfile,
     store: AuthStore | None = None,
+    *,
+    require_tls: bool = True,
 ) -> AuthProvider | None:
-    """Construct an AuthProvider from a stored AuthProfile, or None if no credentials."""
+    """Construct an AuthProvider from a stored AuthProfile, or None if no credentials.
+
+    `require_tls` applies to `BasicAuth` profiles and defaults to `True`.
+    """
     if profile.auth_type == AuthScheme.OAUTH:
         return OAuthAuth(profile, store=store)
     if profile.auth_type == AuthScheme.BEARER and profile.token:
         return BearerAuth(profile.token)
     if profile.username and profile.password:
-        return BasicAuth(profile.username, profile.password)
+        return BasicAuth(profile.username, profile.password, require_tls=require_tls)
     return None

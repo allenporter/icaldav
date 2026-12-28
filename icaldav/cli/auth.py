@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import ipaddress
 import os
 import sys
 import urllib.parse
@@ -29,6 +30,17 @@ _GOOGLE_TOKEN_HOSTS = frozenset(
 _PASSWORD_ENV_VAR = "ICALDAV_PASSWORD"
 _TOKEN_ENV_VAR = "ICALDAV_TOKEN"
 _CLIENT_SECRET_ENV_VAR = "ICALDAV_CLIENT_SECRET"
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True when `host` resolves syntactically to a loopback interface."""
+    normalized = host.strip().lower().strip("[]")
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
 def add_auth_flags(parser: argparse.ArgumentParser) -> None:
