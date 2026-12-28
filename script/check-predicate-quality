@@ -213,7 +213,7 @@ def audit_live_input_keys(
     files = (
         compliance_files
         if compliance_files is not None
-        else sorted(SPEC_DIR.glob("test_caldav_*_compliance.py"))
+        else sorted((SPEC_DIR / "compliance").glob("test_*_compliance.py"))
     )
     findings: list[UnusedLiveKey] = []
     for path in files:

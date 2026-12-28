@@ -1583,3 +1583,125 @@ async def test_router_post_custom_member_name_validation_and_collision() -> None
         assert first.headers["Location"] == "/c/same"
         second = await client.post("/c/", data=b"two")
         assert second.status == 409
+
+
+async def test_concurrent_propfind_and_expand_property_no_deadlock() -> None:
+    """Concurrent PROPFIND and REPORT DAV:expand-property on :memory: SQLite stores do not deadlock."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    team = PrincipalInfo(
+        user_id="team",
+        principal_path="/principals/team/",
+        calendar_home_path="/",
+        display_name="Team",
+        group_members=("/principals/alice/",),
+    )
+    allprop_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>'
+    )
+    expand_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="group-member-set"><D:property name="displayname"/></D:property>'
+        b"</D:expand-property>"
+    )
+    store = SQLiteStore(":memory:")
+    p_store = InMemoryPrincipalStore(principals=[alice, team])
+    app = create_app(
+        store,
+        principal_store=p_store,
+        default_user="alice",
+        owner_href=alice.principal_path,
+    )
+    xml_headers = {"Content-Type": "application/xml; charset=utf-8", "Depth": "0"}
+    try:
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+
+            async def _run_pair() -> list[int]:
+                pf, exp = await asyncio.gather(
+                    client.request(
+                        "PROPFIND", "/cal/", headers=xml_headers, data=allprop_body
+                    ),
+                    client.request(
+                        "REPORT",
+                        "/principals/team/",
+                        headers=xml_headers,
+                        data=expand_body,
+                    ),
+                )
+                return [pf.status, exp.status]
+
+            results = await asyncio.wait_for(
+                asyncio.gather(*(_run_pair() for _ in range(16))), timeout=5.0
+            )
+            assert results == [[207, 207]] * 16
+    finally:
+        await p_store.close()
+        await store.close()
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+async def test_slashless_collection_content_location_header(backend: str) -> None:
+    """RFC 4918 §5.2 SHOULD: emit canonical trailing-slash Content-Location on slashless collections."""
+    store = MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/users/alice/",
+                display_name="Alice",
+            ),
+        ]
+    )
+    app = create_app(store, principal_store=p_store, default_user="alice")
+    allprop_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>'
+    )
+    xml_headers = {"Content-Type": "application/xml; charset=utf-8", "Depth": "0"}
+    try:
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.request("MKCOL", "/my%20work/")).status == 201
+            assert (
+                await client.request(
+                    "PUT",
+                    "/my%20work/note.txt",
+                    headers={"Content-Type": "text/plain"},
+                    data=b"hello",
+                )
+            ).status == 201
+
+            for path, expected in (
+                ("/my%20work", "/my%20work/"),
+                ("/my%20work?foo=1", "/my%20work/"),
+                ("/principals", "/principals/"),
+                ("/principals/users", "/principals/users/"),
+                ("/principals/users/alice", "/principals/users/alice/"),
+            ):
+                resp = await client.request(
+                    "PROPFIND", path, headers=xml_headers, data=allprop_body
+                )
+                assert resp.status == 207
+                assert resp.headers.get("Content-Location") == expected
+
+            for method, path, body in (
+                ("PROPFIND", "/my%20work/", allprop_body),
+                ("PROPFIND", "/principals/users/", allprop_body),
+                ("PROPFIND", "/my%20work/note.txt", allprop_body),
+                ("PROPFIND", "/missing", allprop_body),
+                ("OPTIONS", "/my%20work", b""),
+            ):
+                resp = await client.request(
+                    method, path, headers=xml_headers, data=body
+                )
+                assert resp.headers.get("Content-Location") is None
+    finally:
+        await p_store.close()
+        await store.close()

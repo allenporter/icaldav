@@ -189,8 +189,14 @@ def spec_policy(request: pytest.FixtureRequest) -> PolicyConfig:
     return _spec_policy_for_node(request.node)
 
 
-def _is_live_compliance_file(name: str) -> bool:
-    return name.startswith("test_caldav_") and name.endswith("_compliance.py")
+def _is_live_compliance_file(path: object) -> bool:
+    parent = getattr(path, "parent", None)
+    name = getattr(path, "name", "")
+    return (
+        getattr(parent, "name", "") == "compliance"
+        and isinstance(name, str)
+        and name.endswith("_compliance.py")
+    )
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -209,7 +215,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> Generator[None]:
     """Record live `(check_name, operation['kind'])` calls from compliance tests only."""
-    if _is_live_compliance_file(item.path.name):
+    if _is_live_compliance_file(item.path):
         with record_live_op_kinds():
             yield
         return

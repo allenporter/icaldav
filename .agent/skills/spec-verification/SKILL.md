@@ -13,7 +13,7 @@ Follow this closed-loop 4-phase pipeline when moving from mirrored RFC text to v
 
 1. **Phase 1 — RFC → Tracked Rules** (`docs/rfcs/status/rfc*.yaml`): mechanically enforced by `./script/check-rfc-coverage` (100% of normative `MUST`/`SHALL`/`REQUIRED` sections accounted for via `sections`, `covers`, or `non_applicable_sections`).
 2. **Phase 2 — Rules → Clean-Room JSON Invariants & Predicates** (`tests/spec/invariants/I-*.json`, `tests/spec/predicates/`): mechanically verified by `verify_citation()`, JSON example tests, policy-sensitivity checks, `./script/check-predicate-quality`, and RFC-citation matching in `./script/check-rfc-coverage`.
-3. **Phase 3 — Invariants → Realistic Input Data & Live Drivers** (`tests/spec/test_caldav_*_compliance.py`, `test_differential_oracle.py`, `test_hypothesis_pbt.py`): mechanically verified by AST live-call scanning, 100% `Spec %` enforcement on `status: implemented` REQs, `Diff/PBT` tracking, and `xfail` gating in `./script/check-rfc-coverage` (plus `tests/spec/test_rfc_coverage.py`), and `--runxfail` audits.
+3. **Phase 3 — Invariants → Realistic Input Data & Live Drivers** (`tests/spec/compliance/`, `tests/spec/pbt/`, `tests/spec/differential/`): mechanically verified by AST live-call scanning, directory/marker AST boundary gates in `tests/spec/harness/test_schema.py`, 100% `Spec %` enforcement on `status: implemented` REQs, `Diff/PBT` tracking, and `xfail` gating in `./script/check-rfc-coverage` (plus `tests/spec/harness/test_rfc_coverage.py`), and `--runxfail` audits.
 4. **Phase 4 — `xfail` Burndown → Implementation** (`icaldav/`): executed via `pr-loop` and graded by `.agent/skills/code-review/references/rubric.md`; upgrade YAML `maturity` from `prototype` to `production_grade` only after all linked invariants pass without `xfail` **and** their predicate modules have no uncovered/masked checks (warnings are reported by `./script/check-rfc-coverage` from `_UNCOVERED_RATCHET` / `_MASKED_RATCHET` in `script/check-predicate-quality`).
 
 Semantic quality across Phases 1–3 is graded against [rubric.md](./references/rubric.md) (ship bar: **5–6/6 with no `0`s**).
@@ -33,7 +33,7 @@ Semantic quality across Phases 1–3 is graded against [rubric.md](./references/
 
 ## 3. Author Invariants, Predicates, and Live Compliance Tests
 - Add focused JSON specs in `tests/spec/invariants/I-<GROUP>-NNN.json` (one cohesive protocol rule per invariant; avoid bundling unrelated properties or sharing one invariant across mixed `production_grade` and `prototype` `REQ-*`s) with positive and negative examples covering every predicate branch.
-- Ensure every `operation["kind"]` defined in `I-*.json` is exercised by at least one live compliance test in `tests/spec/test_caldav_*_compliance.py` (not only offline JSON examples).
+- Ensure every `operation["kind"]` defined in `I-*.json` is exercised by at least one live compliance test in `tests/spec/compliance/test_*_compliance.py` (not only offline JSON examples).
 - **RFC citation gotcha:** Every citation requires 1-based `line_start` / `line_end` and the exact enclosing `section` in `docs/rfcs/rfc*.txt`. Mirrored RFC texts also have line-wrap hyphens (e.g., `Multi- Status`, `CALDAV:is-not- defined`); copy quotes verbatim from that exact line span so `verify_citation()` passes.
 - **Bridge gotchas:**
   - `VerbatimPropstat.errors` contains serialized `<error>` XML strings — parse with `ET.fromstring` to inspect child precondition tags.
