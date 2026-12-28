@@ -31,9 +31,12 @@ CLI Command Reference & Usage Examples:
    Executes HTTP/WebDAV operations against any CalDAV server (local or remote).
    - PROPFIND (Collection Discovery & Stat):
      $ icaldav client propfind URL [-u USER] [-p PASS] [--token TOKEN] [--depth {0,1}]
+   - MKCALENDAR (Create Calendar Collection):
+     $ icaldav client mkcalendar URL [--name NAME] [--description DESC] [--component VEVENT]
    - GET (Fetch Calendar Object Resource):
      $ icaldav client get URL [-u USER] [-p PASS] [--token TOKEN]
-   - PUT (Upload Calendar Object Resource File):
+   - PUT (Upload Raw Calendar Object Resource File As-Is; does not validate or
+     add UID/DTSTAMP — use `icaldav calendar add-event/add-todo` for store-style writes):
      $ icaldav client put URL FILE.ics [-u USER] [-p PASS] [--token TOKEN]
    - DELETE (Delete Calendar Resource):
      $ icaldav client delete URL [-u USER] [-p PASS] [--token TOKEN]
@@ -41,6 +44,14 @@ CLI Command Reference & Usage Examples:
      $ icaldav client query URL [--component VEVENT] [--start UTC] [--end UTC]
    - MULTIGET (calendar-multiget REPORT):
      $ icaldav client multiget URL HREF [HREF ...]
+
+4. Calendar Commands (`calendar`):
+   Executes high-level `CalDavCalendar` event and to-do operations with typed
+   `ical` models (populating `UID`, UTC `DTSTAMP`, and conditional ETags).
+   - Events: `list-events`, `add-event` (`--summary`/`--start` or `--file`),
+     `edit-event`, `delete-event`
+   - To-dos: `list-todos`, `add-todo` (`--summary` or `--file`),
+     `edit-todo`, `delete-todo`
 
 RFC References:
   - RFC 4918 Section 9.1: PROPFIND Method.
@@ -57,6 +68,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
 from icaldav.cli.auth import configure_auth_parser, run_auth_async
+from icaldav.cli.calendar import configure_calendar_parser, run_calendar_async
 from icaldav.cli.client import configure_client_parser, run_client_async
 from icaldav.cli.serve import configure_serve_parser, run_serve, run_serve_async
 
@@ -64,6 +76,7 @@ __all__ = ["build_parser", "main", "main_async"]
 
 _ASYNC_COMMANDS: dict[str, Callable[[argparse.Namespace], Coroutine[Any, Any, int]]] = {
     "auth": run_auth_async,
+    "calendar": run_calendar_async,
     "client": run_client_async,
 }
 
@@ -72,7 +85,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the top-level ArgumentParser for the `icaldav` CLI.
 
     Returns:
-        Configured ArgumentParser with subcommands for `auth`, `serve`, and `client`.
+        Configured ArgumentParser with subcommands for `auth`, `serve`, `client`,
+        and `calendar`.
     """
     parser = argparse.ArgumentParser(
         prog="icaldav",
@@ -91,7 +105,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     configure_client_parser(
         subparsers.add_parser(
-            "client", help="Execute CalDavClient WebDAV and CalDAV operations"
+            "client", help="Execute low-level CalDavClient WebDAV and CalDAV operations"
+        )
+    )
+    configure_calendar_parser(
+        subparsers.add_parser(
+            "calendar",
+            help="Create, list, edit, and delete typed events and todos via CalDavCalendar",
         )
     )
     return parser
