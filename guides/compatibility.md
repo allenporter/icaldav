@@ -61,7 +61,7 @@ Entries below combine live recon notes, `KNOWN_OAUTH_ISSUERS` in `icaldav/webdav
 | Mailbox.org | `https://dav.mailbox.org/caldav/` | `basic` | `Basic realm="OX WebDAV", encoding="UTF-8"` | Powered by Open-Xchange (OX WebDAV) |
 | Microsoft 365 | `https://outlook.office365.com/` | `oauth` | `Bearer authorization_uri="https://login.windows.net/..."` | Mapped to `https://login.microsoftonline.com/common/v2.0` in `KNOWN_OAUTH_ISSUERS` |
 | Nextcloud | `https://<domain>/remote.php/dav/` | `basic`, `bearer` | `Basic realm="Nextcloud"`, `Bearer` | Supports RFC 6578 `sync-collection` and app passwords |
-| Baïkal | `http://<host>:<port>/dav.php/` | `basic` (Digest by default in fresh installs) | `Basic` challenge when `dav_auth_type: 'Basic'` | Full calendar home URL is `/dav.php/calendars/<user>/` (CI passes `--home-path /calendars/<user>/` relative to `--url http://127.0.0.1:8080/dav.php`); tested against `ckulka/baikal:0.10.1-nginx` |
+| Baïkal | `http://<host>:<port>/dav.php/` | `basic`, `digest` (Digest by default in fresh installs) | `Digest` or `Basic` challenge depending on `dav_auth_type` | Full calendar home URL is `/dav.php/calendars/<user>/` (CI configures Basic auth and passes `--home-path /calendars/<user>/` relative to `--url http://127.0.0.1:8080/dav.php`); tested against `ckulka/baikal:0.10.1-nginx` |
 | Radicale | `http://<host>:<port>/` | `basic`, `none` | `Basic realm="Radicale"` | Default `auth-type none` accepts any credentials; tested in CI via `uvx radicale` |
 
 ## Known Server Quirks
@@ -72,7 +72,7 @@ Fastmail combines multiple challenge schemes in one `WWW-Authenticate` header (`
 
 Fastmail, Nextcloud, and Baïkal do not serve CalDAV directly at `/`: pass `/dav/`, `/remote.php/dav/`, or `/dav.php/` respectively when calling `icaldav auth probe` (or rely on RFC 6764 `/.well-known/caldav` discovery in `CalDavClient.discover_calendars`).
 
-Baïkal's interactive setup defaults to HTTP Digest authentication, whereas `icaldav` supports Basic, Bearer, and OAuth 2.0 (not Digest). Configure `dav_auth_type: 'Basic'` in Baïkal's `config/baikal.yaml` (see `.github/workflows/live-interop.yaml` for a working headless SQLite + Basic Auth setup).
+Baïkal's interactive setup defaults to HTTP Digest authentication (`qop="auth"`). Use `DigestAuth(username, password)` from `icaldav.webdav.client.auth` against default Baïkal installs, or configure `dav_auth_type: 'Basic'` in `config/baikal.yaml` if you prefer HTTP Basic Auth (see `.github/workflows/live-interop.yaml` for a headless SQLite + Basic Auth setup).
 
 ## Live Interop Verification
 
