@@ -12,13 +12,15 @@ from icaldav.webdav.engine.acl import (
     AclPreconditionError,
     PrincipalMatchKind,
     deserialize_acl,
-    normalize_principal_href,
     serialize_acl,
     validate_acl_aces,
 )
 from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
-from icaldav.webdav.engine.paths import resolve_local_wire_segments
-from icaldav.webdav.engine.principals import principal_collection_exists
+from icaldav.webdav.engine.paths import resolve_local_wire_segments, segments_path
+from icaldav.webdav.engine.principals import (
+    load_transitive_group_membership,
+    principal_collection_exists,
+)
 from icaldav.webdav.protocol import DAV, DavPrivilege
 from icaldav.webdav.server.access import (
     canonical_target_href,
@@ -59,7 +61,7 @@ def _normalize_principal_local_path(raw_path: str, base_path: str) -> str | None
     stripped = resolve_local_wire_segments(raw_path, base_path)
     if stripped is None:
         return None
-    return f"/{'/'.join(stripped)}/" if stripped else "/"
+    return segments_path(stripped, trailing_slash=True)
 
 
 class AclHandler:
@@ -137,32 +139,6 @@ class AclHandler:
         scope_path = target_href.rstrip("/") or "/"
         await enforce_locks_for_paths(request, self.ctx, (scope_path,), parsed_if)
 
-    async def _load_principal_groups(self) -> dict[str, frozenset[str]]:
-        if self.ctx.principal_store is None:
-            return {}
-        # Compute transitive membership in memory from one snapshot to avoid N+1 reads under lock.
-        principals = await self.ctx.principal_store.list_principals()
-        direct_parents: dict[str, set[str]] = {}
-        for group in principals:
-            group_path = normalize_principal_href(group.principal_path)
-            for member in group.group_members:
-                direct_parents.setdefault(normalize_principal_href(member), set()).add(
-                    group_path
-                )
-        groups_by_href: dict[str, frozenset[str]] = {}
-        for principal in principals:
-            start = normalize_principal_href(principal.principal_path)
-            visited: set[str] = set()
-            stack = list(direct_parents.get(start, ()))
-            while stack:
-                parent = stack.pop()
-                if parent == start or parent in visited:
-                    continue
-                visited.add(parent)
-                stack.extend(direct_parents.get(parent, ()))
-            groups_by_href[start] = frozenset(visited)
-        return groups_by_href
-
     async def handle_acl(self, request: web.Request) -> web.Response:
         """Atomically replace mutable ACEs on the target resource (RFC 3744 §8.1)."""
         acl_store = self._require_acl_store()
@@ -216,7 +192,9 @@ class AclHandler:
                         owner_href=await resolve_owner_href(self.ctx),
                         resource_href=target_href,
                         resource_is_principal=is_registered_principal,
-                        principal_groups_by_href=await self._load_principal_groups(),
+                        principal_groups_by_href=await load_transitive_group_membership(
+                            self.ctx.principal_store
+                        ),
                     )
             except AclPreconditionError as err:
                 return dav_error_response(DAV, err.condition)

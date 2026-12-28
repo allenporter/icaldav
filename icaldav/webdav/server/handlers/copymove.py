@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from aiohttp import web
 
-from icaldav.webdav.engine.paths import collection_href
+from icaldav.webdav.engine.paths import collection_href, segments_path
 from icaldav.webdav.engine.principals import principal_collection_exists
 from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
@@ -308,7 +308,7 @@ async def handle_resource_copymove(
         raise DavHttpError(400, "Bad Request: Destination cannot be root collection")
     if ctx.principal_store is not None and dest_segments[0] == "principals":
         raise DavHttpError(403, "Forbidden: Cannot copy or move into /principals/")
-    dst_path = ResourcePath(path=f"/{'/'.join(dest_segments)}")
+    dst_path = ResourcePath(path=segments_path(dest_segments))
     op = _CopyMoveOp(
         ctx, request, src_path, dst_path, Depth.ZERO, overwrite, is_move, False
     )
@@ -362,7 +362,7 @@ async def _reject_reserved_collection_copymove(
     if not dest_segments:
         mapped, dst_coll = True, CollectionPath(path="/")
     else:
-        dst_coll = CollectionPath(path=f"/{'/'.join(dest_segments)}")
+        dst_coll = CollectionPath(path=segments_path(dest_segments))
         mapped = (
             dest_segments == ["principals"]
             or await principal_collection_exists(
@@ -522,7 +522,7 @@ async def handle_collection_copymove(
                 overwrite=overwrite,
                 is_move=is_move,
             )
-    dst_coll = CollectionPath(path=f"/{'/'.join(dest_segments)}")
+    dst_coll = CollectionPath(path=segments_path(dest_segments))
     op = _CopyMoveOp(ctx, request, src_coll, dst_coll, depth, overwrite, is_move, True)
     async with ctx.locked_mutation() as mutations:
         src_meta, dst_meta, submitted = await _validate_collection_copymove(

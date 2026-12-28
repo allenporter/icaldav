@@ -12,7 +12,7 @@ from icaldav.webdav.engine.acl import (
     deserialize_acl,
     evaluate_privileges,
 )
-from icaldav.webdav.engine.paths import collection_href
+from icaldav.webdav.engine.paths import collection_href, segments_path
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.protocol import DAV, DavPrivilege, HttpMethod, MediaType
 from icaldav.webdav.server.context import WebDavContext
@@ -48,8 +48,7 @@ def canonical_target_href(request: web.Request) -> str:
     target = request.get(REQUEST_TARGET_KEY)
     if target is not None:
         return target.href
-    segments = get_request_segments(request)
-    return f"/{'/'.join(segments)}/" if segments else "/"
+    return segments_path(get_request_segments(request), trailing_slash=True)
 
 
 async def resolve_owner_href(ctx: WebDavContext) -> str | None:

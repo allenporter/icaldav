@@ -15,7 +15,7 @@ from icaldav.server.http import (
     is_valid_collection_segment,
 )
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind
-from icaldav.webdav.engine.paths import collection_href
+from icaldav.webdav.engine.paths import collection_href, segments_path
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
     check_bind_on_parent,
@@ -119,7 +119,7 @@ class CollectionHandler:
     ) -> NoReturn:
         """Reject `MKCOL`/`MKCALENDAR` under `/.well-known/` after ACL and `If` checks."""
         await check_privileges(request, self.webdav_ctx, [("/", _BIND_PRIV)])
-        target_path = f"/{'/'.join(segments)}/"
+        target_path = segments_path(segments, trailing_slash=True)
         auth = (target_path, "/") if is_calendar else (target_path,)
         await evaluate_if_header(
             request, self.webdav_ctx, target_path, authorized_paths=auth
@@ -150,7 +150,7 @@ class CollectionHandler:
             )
         if segments[0] == ".well-known":
             await self.reject_well_known_create(request, segments, is_calendar=True)
-        return CollectionPath(path=f"/{'/'.join(segments)}")
+        return CollectionPath(path=segments_path(segments))
 
     async def handle_mkcalendar(self, request: web.Request) -> web.Response:
         """Handle `MKCALENDAR` (RFC 4791 §5.3.1) creating a calendar collection."""

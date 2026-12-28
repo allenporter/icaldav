@@ -11,7 +11,7 @@ from typing import NoReturn
 
 from aiohttp import web
 
-from icaldav.webdav.engine.paths import collection_href
+from icaldav.webdav.engine.paths import collection_href, segments_path
 from icaldav.webdav.engine.principals import principal_collection_exists
 from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
@@ -67,7 +67,7 @@ async def reject_reserved_collection_create(
     if not segments:
         await evaluate_if_header(request, ctx, "/", authorized_paths=("/",))
         raise mapped_error(allow, "Method Not Allowed: Collection already exists")
-    p_path = f"/{'/'.join(segments)}/"
+    p_path = segments_path(segments, trailing_slash=True)
     await evaluate_if_header(request, ctx, p_path, authorized_paths=(p_path, "/"))
     if len(segments) == 1:
         raise mapped_error(allow, "Method Not Allowed: Collection already exists")
@@ -76,7 +76,7 @@ async def reject_reserved_collection_create(
             allow, "Method Not Allowed: Principal or collection already exists"
         )
     if missing_parent_error is not None and len(segments) >= 3:
-        parent_path = f"/{'/'.join(segments[:-1])}/"
+        parent_path = segments_path(segments[:-1], trailing_slash=True)
         if not await principal_collection_exists(ctx.principal_store, parent_path):
             raise missing_parent_error()
     raise forbidden_error()
@@ -156,7 +156,7 @@ class CollectionHandler:
                     409, "Conflict: Parent collection does not exist"
                 ),
             )
-        coll = CollectionPath(path=f"/{'/'.join(segments)}")
+        coll = CollectionPath(path=segments_path(segments))
         parent = parent_collection(coll)
         await self._check_mkcol_state(request, coll, parent)
         if await has_request_body(request):
