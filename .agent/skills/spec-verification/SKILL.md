@@ -39,13 +39,14 @@ Semantic quality across Phases 1–3 is graded against [rubric.md](./references/
   - `VerbatimPropstat.errors` contains serialized `<error>` XML strings — parse with `ET.fromstring` to inspect child precondition tags.
   - XML 1.0 §2.11 normalizes `\r\n` to `\n` inside element text (e.g., `CALDAV:calendar-data`).
   - Never silently overwrite duplicate/conflicting entries when extracting wire data into dicts.
+  - Never call `await request.read()` inside an `aiohttp` test middleware to inspect streaming `PUT` bodies — it exhausts `request.content.iter_any()` before the handler reads the upload. Use `aiohttp.TraceConfig.on_request_chunk_sent` on the client session to capture exact wire request bytes without touching the server stream.
 - **iCalendar fixture validity (RFC 5545):** Do not invent `.ics` syntax from RFC 4791 prose/tables alone (e.g., RFC 4791 §7.7 allows non-standard components in `CALDAV:calendar-data`, but RFC 5545 §3.6 only permits `X-*` components directly under `VCALENDAR`, not inside `VEVENT`; RFC 4791 §7.10 mentions `STATUS: x-name`, which RFC 5545 §3.8.1.11 disallows). Verify positive `.ics` fixtures and `I-*.json` trees are valid RFC 5545 (use RFC 9073 `VLOCATION`/`PARTICIPANT` for non-`VALARM` `VEVENT` subcomponents) and keep invalid iCalendar strictly in negative/robustness tests.
 - Always pair `xfail(strict=True)` burndowns with non-xfail passing controls; never trap security or non-leak assertions inside an `xfail` test.
 
 ## 4. Audit Every `xfail(strict=True)` With `--runxfail`
 Run:
 ```bash
-./script/test --runxfail --tb=line tests/spec/<compliance_test_file>.py
+./script/test --runxfail --tb=line tests/spec/compliance/<compliance_test_file>.py
 ```
 Confirm every `xfail` fails for the exact documented `icaldav` defect and **not** a bug in the test fixture, request XML, or assertion helper — specifically checking that any `ical` parse/validation rejection is not caused by an RFC 5545-invalid fixture.
 
@@ -59,6 +60,7 @@ Fix all blocking findings and re-run `./script/check-rfc-coverage --details`, `.
 
 ## 6. Treat External Compliance Oracles as Blindspot Diagnostics
 - When `litmus`, `CalDAVTester`, or `caldav-server-tester` uncovers a failure, treat it as evidence of a gap in our clean-room specs rather than patching production symptoms directly: reproduce and encode the missing invariant, predicate branch, or cross-cutting matrix case in `tests/spec/` first, then fix the server against the spec gate.
+- When implementing a newer RFC that explicitly `Updates:` an earlier RFC (e.g., RFC 7809 updating RFC 4791 §4.1), run `./script/check-caldav-server-tester --check-baseline` (and check `CalDAVTester` in CI) so any intentional baseline shifts or harness dependency gaps are caught and documented in the same PR.
 
 ## 7. Keep PRs Small and Safe From Stacked Auto-Close
 - Split large spec groups into narrow, standalone PRs against `main`.

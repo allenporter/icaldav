@@ -15,7 +15,8 @@ Run `./script/check-rfc-coverage --details` for live counts of `production_grade
 | Current Principal (RFC 5397) | [rfcs/status/rfc5397.yaml](rfcs/status/rfc5397.yaml) | All tracked requirements are `production_grade` (`DAV:current-user-principal` and `<DAV:unauthenticated/>` handling). |
 | Autodiscovery (RFC 6764) | [rfcs/status/rfc6764.yaml](rfcs/status/rfc6764.yaml) | All tracked requirements are `production_grade` (`/.well-known/caldav` 301 redirect, client redirect handling, bootstrap properties, and forced 401 on `PROPFIND` requesting `DAV:current-user-principal`). Optional DNS SRV/TXT client lookup lives in `icaldav.client.srv`. |
 | Time Zones by Reference (RFC 7809) | [rfcs/status/rfc7809.yaml](rfcs/status/rfc7809.yaml) | All 13 tracked requirements are `production_grade` (100% server + client parity: `OPTIONS` `calendar-no-timezone`, `CALDAV:timezone-service-set`, `CalDAV-Timezones: T`/`F`, omitted standard `VTIMEZONE`s, `CALDAV:calendar-timezone-id`, `CALDAV:timezone-id`, and `CalDavClient` support). |
-| Planned, blocked, and out-of-scope specs | [rfcs/status/index.yaml](rfcs/status/index.yaml) | Tracks planned CalDAV/WebDAV extensions (RFCs 8144, 5689, 5995, 7616, 4331), JMAP/JSON roadmap specs, and out-of-scope extensions (such as RFC 6638 scheduling and RFC 7808 TZDIST). |
+| WebDAV Quota (RFC 4331) | [rfcs/status/rfc4331.yaml](rfcs/status/rfc4331.yaml) | Phase 1 normative audit complete (7 requirements tracked as `not_implemented`); pending Phase 2–4 invariants and implementation. |
+| Planned, blocked, and out-of-scope specs | [rfcs/status/index.yaml](rfcs/status/index.yaml) | Tracks planned CalDAV/WebDAV extensions (RFCs 5689, 5995, 7616, 8144), JMAP/JSON roadmap specs, and out-of-scope extensions (such as RFC 6638 scheduling and RFC 7808 TZDIST). |
 
 ## Implemented Capabilities
 
