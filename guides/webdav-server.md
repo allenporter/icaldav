@@ -1,6 +1,6 @@
 # Embeddable WebDAV Server
 
-Use `icaldav.webdav.server` to mount a standalone WebDAV server (RFC 4918, RFC 3744, RFC 6578) inside any `aiohttp` application. It operates directly on streaming byte storage with no `ical` or CalDAV dependencies, and serves as the foundation that `CalDavRouter` composes on top of.
+Use `icaldav.webdav.server` to serve files and folders over WebDAV (RFC 4918, RFC 3744, RFC 6578) inside any `aiohttp` application. It streams resource bytes directly to and from storage with no `ical` or CalDAV dependencies, and serves as the foundation that `CalDavRouter` builds on.
 
 For CalDAV-specific setup and the `icaldav serve` CLI, see [Embeddable Server & CLI](server.md). For layer boundaries and internal request flow, see [Architecture](../ARCHITECTURE.md).
 
@@ -18,9 +18,9 @@ app = create_app(MemoryWebDavStore())
 web.run_app(app, host="127.0.0.1", port=8080)
 ```
 
-With only a `WebDavStore`, `WebDavRouter` supports streaming `GET` and `HEAD` (including HTTP `Range` and `If-Range`), `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `POST` add-member, `PROPFIND`, and `OPTIONS`.
+This starts an unauthenticated, world-writable WebDAV server in memory: any client can browse folders and upload, read, update, copy, move, or delete files and folders. With only a `WebDavStore`, it supports streaming `GET` and `HEAD` (including HTTP `Range` and `If-Range`), `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `POST` add-member, `PROPFIND`, and `OPTIONS`.
 
-Use `WebDavRouter` directly when you need the router instance (`router.ctx`, `router.add_method_handler(...)`) before calling `router.create_app()`.
+Use `WebDavRouter` directly when you want to customize the server before building the `aiohttp` app (for example, registering custom HTTP methods such as `MKCALENDAR` via `router.add_method_handler(...)`, or inspecting the wired `router.ctx`) before calling `router.create_app()`.
 
 ### Mounting Under a Path Prefix (`base_path`)
 
@@ -37,18 +37,18 @@ dav_app = create_app(MemoryWebDavStore(), base_path="/dav")
 parent.add_subapp("/dav", dav_app)
 ```
 
-`base_path` prefixes outbound `<DAV:href>` values while keeping store and ACL keys canonical. Use a plain path-absolute prefix without spaces (`aiohttp`'s `add_subapp` does not match prefixes containing spaces).
+`base_path` ensures URLs returned to WebDAV clients (`<DAV:href>`) include the `/dav` prefix while your storage and ACL paths stay clean at `/...`. Use a plain path-absolute prefix without spaces (`aiohttp`'s `add_subapp` does not match prefixes containing spaces).
 
 ## Enabling RFC Capabilities with Sidecars
 
 Optional WebDAV features are decoupled into four independent sidecar protocols in `icaldav.webdav.store.protocols`. Each capability activates only when you pass its sidecar to `WebDavRouter` or `create_app`:
 
-| Keyword argument | Protocol | RFC capability unlocked | Built-in implementations |
+| Keyword argument | Protocol | What it enables | Built-in implementations |
 | :--- | :--- | :--- | :--- |
-| `property_store` | `PropertyStore` | Dead properties (`PROPPATCH` / `PROPFIND`, RFC 4918 §9.2) | `MemoryPropertyStore`, `SQLitePropertyStore`, `SQLiteStore`, `FilesystemStore` |
-| `lock_store` | `LockStore` | Level 2 write locks (`LOCK`, `UNLOCK`, `If`, RFC 4918 §6) | `MemoryLockStore`, `SQLiteLockStore`, `SQLiteStore`, `FilesystemStore` |
-| `acl_store` | `AclStore` | Access control (`ACL`, privilege checks, RFC 3744) | `MemoryAclStore`, `SQLiteAclStore`, `SQLiteStore`, `FilesystemStore` |
-| `sync_store` | `SyncStore` | Collection sync (`DAV:sync-collection` REPORT, RFC 6578) | `MemorySyncStore`, `SQLiteSyncStore`, `SQLiteStore`, `FilesystemStore` |
+| `property_store` | `PropertyStore` | Lets clients attach and query custom metadata attributes ("dead properties") on files and folders (`PROPPATCH` / `PROPFIND`, RFC 4918 §9.2) | `MemoryPropertyStore`, `SQLitePropertyStore`, `SQLiteStore`, `FilesystemStore` |
+| `lock_store` | `LockStore` | Lets clients take exclusive or shared write locks on files and folders while editing so concurrent writers do not overwrite each other (`LOCK`, `UNLOCK`, `If`, RFC 4918 §6). Locks expire on a timeout and require clients to send their lock token back on writes | `MemoryLockStore`, `SQLiteLockStore`, `SQLiteStore`, `FilesystemStore` |
+| `acl_store` | `AclStore` | Restricts which users or groups (principals) can read, modify, or manage specific files and folders using per-path access control lists (`ACL`, RFC 3744). Requires `principal_store` and either `auth` or `default_user` | `MemoryAclStore`, `SQLiteAclStore`, `SQLiteStore`, `FilesystemStore` |
+| `sync_store` | `SyncStore` | Tracks changes and deletions with incremental sync tokens so clients can ask what changed since their last sync instead of listing every file in a folder (`DAV:sync-collection` REPORT, RFC 6578) | `MemorySyncStore`, `SQLiteSyncStore`, `SQLiteStore`, `FilesystemStore` |
 
 `WebDavRouter` does not auto-detect sidecar interfaces on `store`. If you use a unified persistent store such as `FilesystemStore` or `SQLiteStore` from `icaldav.store`, pass it explicitly for each capability you want to enable:
 
@@ -109,12 +109,14 @@ By default, `max_resource_size` is 10 MiB (`None` disables the cap) and `client_
 
 ## Authentication and ACLs
 
+Without `auth` or `acl_store`, every request runs without authentication and can read or modify any path. Passing `auth=HttpAuthConfig(...)` requires clients to log in before accessing the server; adding `acl_store` and `principal_store` further restricts individual files and folders to specific users and groups.
+
 `HttpAuthConfig` from `icaldav.webdav.server` supports HTTP Basic, Bearer, and Digest authentication with the same verifier contracts described in [Embeddable Server & CLI](server.md#authentication-httpauthconfig). Its defaults differ from `icaldav.server.HttpAuthConfig` in two ways:
 
 - `realm` defaults to `"WebDAV"` (instead of `"CalDAV"`).
 - `exempt_paths` defaults to `frozenset()` (no `/.well-known/caldav` exemption).
 
-When `acl_store` is configured, `WebDavRouter` enforces fail-closed RFC 3744 checks and validates startup configuration:
+When `acl_store` is configured, `WebDavRouter` enforces fail-closed RFC 3744 checks (unregistered users are denied with `403`) and validates startup configuration:
 
 1. Passing `acl_store` without `principal_store` (`WebDavPrincipalStore`) raises `ValueError`.
 2. Passing `acl_store` without either `auth` or `default_user` raises `ValueError`, because anonymous callers would receive `403` on every request.
@@ -124,7 +126,7 @@ When `acl_store` is configured, `WebDavRouter` enforces fail-closed RFC 3744 che
 
 ### Admission and Streaming Hooks (`WebDavPolicy`)
 
-Subclass `WebDavPolicy` from `icaldav.webdav.server` to enforce custom validation, size errors, response headers, or streaming body inspection. Raise `DavHttpError` from any hook to reject a request:
+Subclass `WebDavPolicy` from `icaldav.webdav.server` to enforce application rules on what clients can upload, delete, move, or modify (for example, rejecting unsupported file types, validating uploads as chunks stream in without buffering large files in memory, or adding custom response headers). Raise `DavHttpError` from any hook to reject a request:
 
 ```python
 from aiohttp import web
@@ -155,13 +157,13 @@ Other hooks on `WebDavPolicy` include `wrap_put_stream` (inspect or validate upl
 
 ### Protocol Extensions (`WebDavExtensions`) and Observers
 
-Use `WebDavExtensions` when layering a higher-level DAV protocol (such as CalDAV or CardDAV) on top of `WebDavRouter`. It lets you register custom live `property_specs`, a `property_builder`, `extra_resource_types`, `report_handlers`, `dav_capabilities`, `extra_allow_methods`, `supported_privileges`, `supported_reports_resolver`, `principal_report_config`, and domain `error_mappers`. Pair it with `router.add_method_handler(...)` to add custom HTTP methods such as `MKCALENDAR`.
+Use `WebDavExtensions` when building a specialized protocol (such as CalDAV or CardDAV) on top of `WebDavRouter`. It lets you plug in custom live properties (`property_specs`, `property_builder`), collection types (`extra_resource_types`), `REPORT` queries (`report_handlers`), capability advertisements (`dav_capabilities`, `extra_allow_methods`), privileges (`supported_privileges`), and domain `error_mappers`. Pair it with `router.add_method_handler(...)` to add custom HTTP methods such as `MKCALENDAR`.
 
-To react to committed writes, deletes, and moves without polling the store, pass `observers=[...]` implementing `MutationObserver`. See [Reacting to Mutations](server.md#reacting-to-mutations-mutationobserver) for delivery order, transaction, and error-isolation semantics.
+To run your own code (such as search indexing, webhooks, or cache invalidation) after clients write, delete, or move files, pass `observers=[...]` implementing `MutationObserver`. See [Reacting to Mutations](server.md#reacting-to-mutations-mutationobserver) for delivery order, transaction, and error-isolation semantics.
 
 ## Implementing a Custom `WebDavStore`
 
-To back `WebDavRouter` with a custom storage engine (such as object storage or a virtual filesystem), implement the `WebDavStore` protocol in `icaldav.webdav.store.protocols`:
+To expose your own backend (such as object storage, a database, or a virtual filesystem) as a WebDAV folder tree, implement the `WebDavStore` protocol in `icaldav.webdav.store.protocols`:
 
 | Method | Contract |
 | :--- | :--- |
@@ -177,7 +179,7 @@ To back `WebDavRouter` with a custom storage engine (such as object storage or a
 
 Metadata methods never read resource bodies, so `PROPFIND`, `HEAD`, and conditional checks stay lightweight.
 
-If your backend supports native operations, you can also implement optional optimization and atomicity protocols from `icaldav.webdav.store.protocols`: `TransactionalStore`, `ResourceCopyMoveStore`, `CollectionCopyMoveStore`, and `OverwriteDeleteStore`.
+If your backend supports native operations, you can also implement optional protocols from `icaldav.webdav.store.protocols`: `TransactionalStore` (atomic multi-step writes), `ResourceCopyMoveStore` and `CollectionCopyMoveStore` (server-side copy/move without re-streaming file bytes), and `OverwriteDeleteStore` (atomic overwrite cleanup).
 
 ## Next Steps
 
