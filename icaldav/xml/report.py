@@ -312,8 +312,20 @@ def build_calendar_query_xml(
     time_end: str | None = None,
     props: Sequence[PropertyTag] | None = None,
     uid: str | None = None,
+    timezone: str | None = None,
+    timezone_id: str | None = None,
 ) -> bytes:
     """Build a <C:calendar-query> REPORT request XML body."""
+    if timezone is not None and timezone_id is not None:
+        raise ValueError(
+            "Cannot specify both timezone and timezone_id in calendar-query (RFC 7809 §6.1)"
+        )
+    if timezone_id is not None and (
+        not timezone_id or timezone_id != timezone_id.strip()
+    ):
+        raise ValueError(
+            "timezone_id must be non-empty without leading or trailing whitespace"
+        )
     uid_el: ET.Element | None = None
     if uid is not None:
         if not uid or uid != uid.strip():
@@ -352,6 +364,10 @@ def build_calendar_query_xml(
             ),
         )
     )
+    if timezone is not None:
+        root.append(el(_CALDAV_TIMEZONE, text=timezone))
+    elif timezone_id is not None:
+        root.append(el(_CALDAV_TIMEZONE_ID, text=timezone_id))
     return serialize_xml(root)
 
 

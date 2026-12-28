@@ -417,10 +417,87 @@ def check_tzref_discovery_and_service_set(
     raise ValueError(f"Unknown tzref_discovery_and_service_set kind: {kind!r}")
 
 
+def _check_client_capability_and_read(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("supported") != op.get("expected_supported"):
+        violations.append(
+            f"RFC 7809 §3.1.1: client capability {resp.get('supported')!r} != {op.get('expected_supported')!r}"
+        )
+    if resp.get("sent_header") != op.get("expected_header"):
+        violations.append(
+            f"RFC 7809 §4: client sent CalDAV-Timezones {resp.get('sent_header')!r} != {op.get('expected_header')!r}"
+        )
+    if op.get("expected_header") == "F" and resp.get("received_vtimezone_tzids"):
+        violations.append(
+            f"RFC 7809 §4: read with CalDAV-Timezones: F should omit standard VTIMEZONEs, got {resp.get('received_vtimezone_tzids')!r}"
+        )
+    if resp.get("resolved_utc_iso") != op.get("expected_utc_iso"):
+        violations.append(
+            f"RFC 7809 §4: resolved UTC {resp.get('resolved_utc_iso')!r} != {op.get('expected_utc_iso')!r}"
+        )
+    return violations
+
+
+def _check_client_upload_stripping(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    violations: list[str] = []
+    uploaded = set(resp.get("uploaded_vtimezone_tzids", []))
+    leaked = set(op.get("standard_tzids", [])) & uploaded
+    if leaked:
+        violations.append(
+            f"RFC 7809 §4: client upload failed to strip standard VTIMEZONEs {sorted(leaked)}"
+        )
+    missing_custom = set(op.get("custom_tzids", [])) - uploaded
+    if missing_custom:
+        violations.append(
+            f"RFC 7809 §4: client upload dropped non-standard VTIMEZONEs {sorted(missing_custom)}"
+        )
+    if resp.get("rejected_valid_timezone") != op.get("expect_rejected"):
+        violations.append(
+            f"RFC 7809 §4: rejected_valid_timezone {resp.get('rejected_valid_timezone')!r} != {op.get('expect_rejected')!r}"
+        )
+    return violations
+
+
+def _check_client_timezone_id_usage(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("collection_tzid") != op.get("expected_tzid"):
+        violations.append(
+            f"RFC 7809 §4: collection TZID {resp.get('collection_tzid')!r} != {op.get('expected_tzid')!r}"
+        )
+    if sorted(resp.get("matched_hrefs", [])) != sorted(op.get("expected_hrefs", [])):
+        violations.append(
+            f"RFC 7809 §4: query matched hrefs {resp.get('matched_hrefs')!r} != {op.get('expected_hrefs')!r}"
+        )
+    return violations
+
+
+def check_tzref_client_behavior(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """Check RFC 7809 §3.1.1 / §4 client capability check, read/write VTIMEZONE handling, and TZID usage."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    if kind == "client_capability_and_read":
+        return _check_client_capability_and_read(op, resp)
+    if kind == "client_upload_stripping":
+        return _check_client_upload_stripping(op, resp)
+    if kind == "client_timezone_id_usage":
+        return _check_client_timezone_id_usage(op, resp)
+    raise ValueError(f"Unknown tzref_client_behavior kind: {kind!r}")
+
+
 TZREF_PREDICATES: dict[str, InvariantPredicate] = {
     "tzref_calendar_timezone_id": check_tzref_calendar_timezone_id,
     "tzref_query_timezone_id": check_tzref_query_timezone_id,
     "tzref_response_timezones": check_tzref_response_timezones,
     "tzref_request_timezones": check_tzref_request_timezones,
     "tzref_discovery_and_service_set": check_tzref_discovery_and_service_set,
+    "tzref_client_behavior": check_tzref_client_behavior,
 }

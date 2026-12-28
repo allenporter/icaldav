@@ -113,18 +113,24 @@ sections:
     requirements:
       - id: "REQ-7809-4-1"
         summary: "Client must check OPTIONS DAV: calendar-no-timezone before using RFC 7809 behavior, send CalDAV-Timezones headers on read requests, and resolve omitted standard time zones locally."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented in CalDavClient. Covers RFC 7809 §3.1.1 client capability check and §4 items 1–3 (CalDAV-Timezones: F/T and local resolution of omitted standard VTIMEZONEs)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-TZREF-006"]
+        diff_pbt_not_applicable: "Client capability check, header emission, and local IANA resolution via ical/zoneinfo; deterministic compliance matrix suffices."
+        details: "CalDavClient.supports_timezones_by_reference checks OPTIONS DAV: calendar-no-timezone; get_resource, calendar_query, and calendar_multiget accept include_timezones to emit CalDAV-Timezones: T/F; ical resolves omitted standard IANA TZIDs locally via zoneinfo; verified by I-TZREF-006 compliance tests."
 
       - id: "REQ-7809-4-2"
         summary: "Client must send VTIMEZONE definitions for non-standard/unadvertised TZIDs on upload, strip standard VTIMEZONEs when supported, and handle CALDAV:valid-timezone rejection or remapping."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented in CalDavClient. Covers RFC 7809 §4 items 4–5 (omitting known standard VTIMEZONEs on PUT while preserving non-standard ones and handling rejection/remapping)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-TZREF-006"]
+        diff_pbt_not_applicable: "Client upload VTIMEZONE stripping and precondition mapping; deterministic compliance matrix suffices."
+        details: "CalDavClient.put_resource and add_member accept strip_standard_timezones=True (stripping only known IANA VTIMEZONEs while preserving non-standard ones), and CALDAV_ERROR_CLASSES maps CALDAV:valid-timezone to CalDavInvalidDataError; verified by I-TZREF-006 compliance tests."
 
       - id: "REQ-7809-4-3"
         summary: "Client should use CALDAV:calendar-timezone-id and CALDAV:timezone-id when specifying default or query time zones against RFC 7809 servers."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented in CalDavClient. Covers RFC 7809 §4 item 6 (using TZID properties/elements instead of full VTIMEZONE payloads)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-TZREF-006"]
+        diff_pbt_not_applicable: "Client XML/property builder for TZID elements; deterministic compliance matrix suffices."
+        details: "CalDavClient.mkcalendar accepts timezone_id (setting CALDAV:calendar-timezone-id) and CalDavClient.calendar_query/build_calendar_query_xml accept timezone_id (emitting <CALDAV:timezone-id> mutually exclusive with <CALDAV:timezone>); verified by I-TZREF-006 compliance tests."

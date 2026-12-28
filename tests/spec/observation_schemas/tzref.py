@@ -93,6 +93,35 @@ class _Tzref005Resp(TypedDict, total=False):
     status: int
 
 
+@with_config(STRICT_CONFIG)
+class _Tzref006Op(TypedDict, total=False):
+    custom_tzids: list[str]
+    expect_rejected: bool
+    expected_header: str | None
+    expected_hrefs: list[str]
+    expected_supported: bool
+    expected_tzid: str
+    expected_utc_iso: str
+    kind: Literal[
+        "client_capability_and_read",
+        "client_timezone_id_usage",
+        "client_upload_stripping",
+    ]
+    standard_tzids: list[str]
+
+
+@with_config(STRICT_CONFIG)
+class _Tzref006Resp(TypedDict, total=False):
+    collection_tzid: str | None
+    matched_hrefs: list[str]
+    received_vtimezone_tzids: list[str]
+    rejected_valid_timezone: bool
+    resolved_utc_iso: str
+    sent_header: str | None
+    supported: bool
+    uploaded_vtimezone_tzids: list[str]
+
+
 SCHEMAS: dict[str, CheckObservationSchema] = {
     "tzref_calendar_timezone_id": schema(
         operation=_Tzref001Op,
@@ -114,5 +143,9 @@ SCHEMAS: dict[str, CheckObservationSchema] = {
     "tzref_discovery_and_service_set": schema(
         operation=_Tzref005Op,
         response=_Tzref005Resp,
+    ),
+    "tzref_client_behavior": schema(
+        operation=_Tzref006Op,
+        response=_Tzref006Resp,
     ),
 }

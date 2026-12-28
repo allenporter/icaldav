@@ -1,18 +1,27 @@
-"""Live wire compliance suite for `I-TZREF-001` .. `I-TZREF-002` (RFC 7809 §3.1.5–§3.1.6)."""
+"""Live wire compliance suite for `I-TZREF-001` .. `I-TZREF-006` (RFC 7809)."""
 
 from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 
+import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.typedefs import Handler
+from ical.calendar_stream import IcsCalendarStream
 
+from icaldav.client.client import CalDavClient
+from icaldav.client.exceptions import CalDavInvalidDataError
+from icaldav.protocol import CALDAV, CalDavError, CalDavProp
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, CollectionKind
-from icaldav.webdav.store.types import CollectionPath
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 
 from ..caldav_bridge import (
     CalDavWireBridge,
@@ -1382,6 +1391,275 @@ async def test_options_calendar_no_timezone_and_timezone_service_set(
                         "bare_allprop": True,
                     },
                     response={"status": ap_resp.status, "returned_200_tags": ap_tags},
+                    policy=PolicyConfig(),
+                )
+                == []
+            )
+    finally:
+        await store.close()
+
+
+@pytest.mark.spec_invariant("I-TZREF-006")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_client_capability_check_read_with_f_and_local_resolution(
+    backend: StoreBackend,
+) -> None:
+    """CalDavClient detects calendar-no-timezone, sends CalDAV-Timezones: F, and resolves TZID locally."""
+    store: CalendarStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars"), kind=CollectionKind.COLLECTION
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars/work"), kind=CollectionKind.CALENDAR
+    )
+    captured_headers: list[str | None] = []
+
+    @web.middleware
+    async def capture_tz_header(
+        request: web.Request, handler: Handler
+    ) -> web.StreamResponse:
+        if request.method == "GET":
+            captured_headers.append(request.headers.get("CalDAV-Timezones"))
+        return await handler(request)
+
+    app = create_app(store, default_user="alice")
+    app.middlewares.append(capture_tz_header)
+    try:
+        async with (
+            TestServer(app) as server,
+            TestClient(server) as test_client,
+            CalDavClient(session=test_client.session) as client,
+        ):
+            cal_url = str(server.make_url("/calendars/work/"))
+            res_url = str(server.make_url("/calendars/work/ny.ics"))
+            supported = await client.supports_timezones_by_reference(cal_url)
+            ny_ics = (
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+                "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+                "BEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\n"
+                "TZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nEND:DAYLIGHT\r\n"
+                "END:VTIMEZONE\r\n"
+                "BEGIN:VEVENT\r\nUID:client-read-ny@example.com\r\n"
+                "DTSTAMP:20260715T000000Z\r\n"
+                "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+                "DTEND;TZID=America/New_York:20260715T110000\r\n"
+                "SUMMARY:NY Read\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+            await client.put_resource(res_url, ny_ics)
+            ics_text, _ = await client.get_resource(res_url, include_timezones=False)
+            parsed = IcsCalendarStream.calendar_from_ics(ics_text)
+            dtstart = parsed.events[0].dtstart
+            assert isinstance(dtstart, datetime)
+            assert (
+                evaluate_raw(
+                    "tzref_client_behavior",
+                    operation={
+                        "kind": "client_capability_and_read",
+                        "expected_supported": True,
+                        "expected_header": "F",
+                        "expected_utc_iso": "2026-07-15T14:00:00+00:00",
+                    },
+                    response={
+                        "supported": supported,
+                        "sent_header": captured_headers[-1],
+                        "received_vtimezone_tzids": _extract_vtimezone_tzids(ics_text),
+                        "resolved_utc_iso": dtstart.astimezone(UTC).isoformat(),
+                    },
+                    policy=PolicyConfig(),
+                )
+                == []
+            )
+    finally:
+        await store.close()
+
+
+@pytest.mark.spec_invariant("I-TZREF-006")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_client_upload_strips_standard_and_preserves_custom(
+    backend: StoreBackend,
+) -> None:
+    """CalDavClient strips only standard VTIMEZONEs on upload and preserves non-standard ones."""
+    store: CalendarStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars"), kind=CollectionKind.COLLECTION
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars/work"), kind=CollectionKind.CALENDAR
+    )
+    app = create_app(store, default_user="alice")
+    try:
+        async with (
+            TestServer(app) as server,
+            TestClient(server) as test_client,
+            CalDavClient(session=test_client.session) as client,
+        ):
+            res_url = str(server.make_url("/calendars/work/mixed.ics"))
+            await client.put_resource(
+                res_url,
+                _MIXED_STD_AND_CUSTOM_ICS.decode("utf-8"),
+                strip_standard_timezones=True,
+            )
+            stored = await store.get_resource(
+                ResourcePath(path="/calendars/work/mixed.ics")
+            )
+            assert stored is not None
+            assert (
+                evaluate_raw(
+                    "tzref_client_behavior",
+                    operation={
+                        "kind": "client_upload_stripping",
+                        "standard_tzids": ["America/New_York"],
+                        "custom_tzids": ["Custom-Offset-Zone"],
+                        "expect_rejected": False,
+                    },
+                    response={
+                        "uploaded_vtimezone_tzids": _extract_vtimezone_tzids(
+                            stored.ics_data
+                        ),
+                        "rejected_valid_timezone": False,
+                    },
+                    policy=PolicyConfig(),
+                )
+                == []
+            )
+    finally:
+        await store.close()
+
+
+@pytest.mark.spec_invariant("I-TZREF-006")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_client_upload_surfaces_valid_timezone_rejection(
+    backend: StoreBackend,
+) -> None:
+    """CalDavClient surfaces CALDAV:valid-timezone rejection while sending only non-standard VTIMEZONEs."""
+    strict_store: CalendarStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    await strict_store.create_collection(
+        CollectionPath(path="/calendars"), kind=CollectionKind.COLLECTION
+    )
+    await strict_store.create_collection(
+        CollectionPath(path="/calendars/work"), kind=CollectionKind.CALENDAR
+    )
+    sent_chunks: list[bytes] = []
+    trace_config = aiohttp.TraceConfig()
+
+    async def _on_chunk_sent(
+        _session: aiohttp.ClientSession,
+        _ctx: object,
+        params: aiohttp.TraceRequestChunkSentParams,
+    ) -> None:
+        if params.method == "PUT":
+            sent_chunks.append(params.chunk)
+
+    trace_config.on_request_chunk_sent.append(_on_chunk_sent)
+    strict_app = create_app(
+        strict_store, default_user="alice", reject_unknown_timezones=True
+    )
+    try:
+        async with (
+            TestServer(strict_app) as server,
+            aiohttp.ClientSession(trace_configs=[trace_config]) as session,
+            CalDavClient(session=session) as client,
+        ):
+            rejected_valid_tz = False
+            try:
+                await client.put_resource(
+                    str(server.make_url("/calendars/work/custom.ics")),
+                    _MIXED_STD_AND_CUSTOM_ICS.decode("utf-8"),
+                    strip_standard_timezones=True,
+                )
+            except CalDavInvalidDataError as err:
+                rejected_valid_tz = (
+                    PropertyTag(CALDAV, CalDavError.VALID_TIMEZONE) in err.conditions
+                )
+            wire_body = b"".join(sent_chunks).decode("utf-8")
+            assert (
+                evaluate_raw(
+                    "tzref_client_behavior",
+                    operation={
+                        "kind": "client_upload_stripping",
+                        "standard_tzids": ["America/New_York"],
+                        "custom_tzids": ["Custom-Offset-Zone"],
+                        "expect_rejected": True,
+                    },
+                    response={
+                        "uploaded_vtimezone_tzids": _extract_vtimezone_tzids(wire_body),
+                        "rejected_valid_timezone": rejected_valid_tz,
+                    },
+                    policy=PolicyConfig(),
+                )
+                == []
+            )
+    finally:
+        await strict_store.close()
+
+
+@pytest.mark.spec_invariant("I-TZREF-006")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_client_mkcalendar_timezone_id_and_calendar_query_timezone_id(
+    backend: StoreBackend,
+) -> None:
+    """CalDavClient creates calendars with CALDAV:calendar-timezone-id and queries with CALDAV:timezone-id."""
+    store: CalendarStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars"), kind=CollectionKind.COLLECTION
+    )
+    app = create_app(store, default_user="alice")
+    try:
+        async with (
+            TestServer(app) as server,
+            TestClient(server) as test_client,
+            CalDavClient(session=test_client.session) as client,
+        ):
+            cal_url = str(server.make_url("/calendars/ny/"))
+            assert (
+                await client.mkcalendar(cal_url, timezone_id="America/New_York") == 201
+            )
+            items = await client.propfind(
+                cal_url,
+                depth=0,
+                props=[f"{{{CALDAV}}}{CalDavProp.CALENDAR_TIMEZONE_ID}"],
+            )
+            tzid_prop = next(
+                (
+                    ps.properties.get(
+                        PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID)
+                    )
+                    for ps in items[0].propstats
+                    if ps.status_code == 200
+                ),
+                None,
+            )
+            await client.put_resource(
+                str(server.make_url("/calendars/ny/floating.ics")),
+                _FLOATING_EVENT_ICS.decode("utf-8"),
+            )
+            # Query floating event using timezone_id="Asia/Tokyo" (10:00 JST = 01:00Z).
+            found = await client.calendar_query(
+                cal_url,
+                time_start="20260715T003000Z",
+                time_end="20260715T023000Z",
+                timezone_id="Asia/Tokyo",
+            )
+            assert (
+                evaluate_raw(
+                    "tzref_client_behavior",
+                    operation={
+                        "kind": "client_timezone_id_usage",
+                        "expected_tzid": "America/New_York",
+                        "expected_hrefs": ["/calendars/ny/floating.ics"],
+                    },
+                    response={
+                        "collection_tzid": tzid_prop,
+                        "matched_hrefs": [r.href for r in found],
+                    },
                     policy=PolicyConfig(),
                 )
                 == []
