@@ -24,6 +24,8 @@ class ServerContext:
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS
     max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES
     base_path: str = ""
+    timezone_service_urls: tuple[str, ...] = ()
+    reject_unknown_timezones: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_path", normalize_base_path(self.base_path))

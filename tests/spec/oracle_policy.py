@@ -14,10 +14,22 @@ from enum import StrEnum
 from typing import Any
 
 from .oracle_policy_caldav import (
+    CalendarDescriptionProtectionMode as CalendarDescriptionProtectionMode,
+)
+from .oracle_policy_caldav import (
+    CalPropAllpropMode as CalPropAllpropMode,
+)
+from .oracle_policy_caldav import (
     ExpandValueDateMode as ExpandValueDateMode,
 )
 from .oracle_policy_caldav import (
     NonStandardFilterSupportMode as NonStandardFilterSupportMode,
+)
+from .oracle_policy_caldav import (
+    TzrefDefaultResponseMode as TzrefDefaultResponseMode,
+)
+from .oracle_policy_caldav import (
+    TzrefUnknownTimezoneWriteMode as TzrefUnknownTimezoneWriteMode,
 )
 from .oracle_policy_methods import (
     CollectionPutMode as CollectionPutMode,
@@ -516,35 +528,6 @@ class MoveCreationdateMode(StrEnum):
     MAY_CHANGE = "MAY_CHANGE"
 
 
-class CalPropAllpropMode(StrEnum):
-    """RFC 4791 §5.2.1–§5.2.5 & §7.5.1 (SHOULD NOT): CalDAV live properties in bare `DAV:allprop`.
-
-    RFC 4791 §5.2.1–§5.2.5 and §7.5.1 state that `CALDAV:calendar-description`,
-    `CALDAV:calendar-timezone`, `CALDAV:supported-calendar-component-set`,
-    `CALDAV:supported-calendar-data`, `CALDAV:max-resource-size`, and
-    `CALDAV:supported-collation-set` (on calendar collections and calendar object
-    resources) SHOULD NOT be returned by a bare `PROPFIND DAV:allprop` request.
-    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit these CalDAV properties.
-    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include these CalDAV properties.
-    """
-
-    EXCLUDE = "EXCLUDE"
-    MAY_INCLUDE = "MAY_INCLUDE"
-
-
-class CalendarDescriptionProtectionMode(StrEnum):
-    """RFC 4791 §5.2.1 (MAY): whether `CALDAV:calendar-description` may be protected.
-
-    RFC 4791 §5.2.1 states that if defined, `CALDAV:calendar-description` MAY be protected.
-    - `WRITABLE`: `PROPPATCH` set/remove of `CALDAV:calendar-description` MUST succeed (`200`).
-    - `MAY_BE_PROTECTED`: `PROPPATCH` may succeed (`200`) or reject modification with
-      `403` and `<DAV:cannot-modify-protected-property/>`.
-    """
-
-    WRITABLE = "WRITABLE"
-    MAY_BE_PROTECTED = "MAY_BE_PROTECTED"
-
-
 class OrdinaryCollectionReportMode(StrEnum):
     """RFC 4791 §7.2 (MAY) & RFC 6578 §3.2: whether calendaring/sync reports run on ordinary collections.
 
@@ -772,6 +755,12 @@ class PolicyConfig:
     )
     expand_value_date_mode: ExpandValueDateMode = (
         ExpandValueDateMode.PRESERVE_VALUE_DATE
+    )
+    tzref_default_response_mode: TzrefDefaultResponseMode = (
+        TzrefDefaultResponseMode.INCLUDE_BY_DEFAULT
+    )
+    tzref_unknown_timezone_write_mode: TzrefUnknownTimezoneWriteMode = (
+        TzrefUnknownTimezoneWriteMode.PRESERVE_SUPPLIED
     )
     identical_put_last_modified_mode: IdenticalPutLastModifiedMode = (
         IdenticalPutLastModifiedMode.STABLE

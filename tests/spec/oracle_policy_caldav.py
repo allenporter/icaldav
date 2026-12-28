@@ -32,3 +32,58 @@ class ExpandValueDateMode(StrEnum):
 
     PRESERVE_VALUE_DATE = "PRESERVE_VALUE_DATE"
     CONVERT_TO_UTC = "CONVERT_TO_UTC"
+
+
+class TzrefDefaultResponseMode(StrEnum):
+    """RFC 7809 §3.1.3: VTIMEZONE inclusion when CalDAV-Timezones header is absent.
+
+    - `INCLUDE_BY_DEFAULT`: Return stored standard VTIMEZONE components unless
+      the client explicitly sends `CalDAV-Timezones: F`.
+    - `MAY_OMIT_STANDARD`: Server may omit standard IANA VTIMEZONE components
+      even when the `CalDAV-Timezones` header is absent.
+    """
+
+    INCLUDE_BY_DEFAULT = "INCLUDE_BY_DEFAULT"
+    MAY_OMIT_STANDARD = "MAY_OMIT_STANDARD"
+
+
+class TzrefUnknownTimezoneWriteMode(StrEnum):
+    """RFC 7809 §3.1.4: handling non-standard TZIDs supplied with a VTIMEZONE on write.
+
+    - `PRESERVE_SUPPLIED`: Accept and preserve client-supplied non-standard
+      VTIMEZONE definitions (Option 1 of RFC 7809 §3.1.4).
+    - `REJECT_UNKNOWN`: Reject unknown/non-standard time zones with 403/409/412
+      and `<CALDAV:valid-timezone/>` (Option 2 of RFC 7809 §3.1.4).
+    """
+
+    PRESERVE_SUPPLIED = "PRESERVE_SUPPLIED"
+    REJECT_UNKNOWN = "REJECT_UNKNOWN"
+
+
+class CalPropAllpropMode(StrEnum):
+    """RFC 4791 §5.2.1–§5.2.5 & §7.5.1 (SHOULD NOT): CalDAV live properties in bare `DAV:allprop`.
+
+    RFC 4791 §5.2.1–§5.2.5 and §7.5.1 state that `CALDAV:calendar-description`,
+    `CALDAV:calendar-timezone`, `CALDAV:supported-calendar-component-set`,
+    `CALDAV:supported-calendar-data`, `CALDAV:max-resource-size`, and
+    `CALDAV:supported-collation-set` (on calendar collections and calendar object
+    resources) SHOULD NOT be returned by a bare `PROPFIND DAV:allprop` request.
+    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit these CalDAV properties.
+    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include these CalDAV properties.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class CalendarDescriptionProtectionMode(StrEnum):
+    """RFC 4791 §5.2.1 (MAY): whether `CALDAV:calendar-description` may be protected.
+
+    RFC 4791 §5.2.1 states that if defined, `CALDAV:calendar-description` MAY be protected.
+    - `WRITABLE`: `PROPPATCH` set/remove of `CALDAV:calendar-description` MUST succeed (`200`).
+    - `MAY_BE_PROTECTED`: `PROPPATCH` may succeed (`200`) or reject modification with
+      `403` and `<DAV:cannot-modify-protected-property/>`.
+    """
+
+    WRITABLE = "WRITABLE"
+    MAY_BE_PROTECTED = "MAY_BE_PROTECTED"

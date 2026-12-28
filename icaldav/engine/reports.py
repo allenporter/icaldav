@@ -35,6 +35,7 @@ from icaldav.engine.property_specs import (
 )
 from icaldav.engine.time_range import MAX_EXPANSION_RANGE, parse_time_range
 from icaldav.engine.validation import (
+    apply_caldav_timezones,
     parse_calendar_timezone,
     parse_calendar_timezone_id,
 )
@@ -140,27 +141,43 @@ def _match_calendar_resources(
 
 def _project_ics_batch(
     ics_items: Sequence[str],
-    spec: CalendarDataSpec,
+    spec: CalendarDataSpec | None,
     default_tz: tzinfo,
+    *,
+    include_timezones: bool,
 ) -> list[str]:
     budget = ExpansionBudget()
-    return [
-        apply_calendar_data_spec(ics_data, spec, default_tz=default_tz, budget=budget)
-        for ics_data in ics_items
-    ]
+    results: list[str] = []
+    for ics_data in ics_items:
+        projected = (
+            apply_calendar_data_spec(
+                ics_data, spec, default_tz=default_tz, budget=budget
+            )
+            if spec is not None and not spec.is_empty
+            else ics_data
+        )
+        results.append(
+            apply_caldav_timezones(projected, include_timezones=include_timezones)
+        )
+    return results
 
 
 async def project_query_data(
     matched: Sequence[CalendarResource],
     spec: CalendarDataSpec | None,
     resolved_tz: tzinfo,
+    *,
+    include_timezones: bool | None = None,
 ) -> list[str]:
-    """Apply optional `CALDAV:calendar-data` partial retrieval to `matched`."""
-    if spec is not None and not spec.is_empty:
-        return await asyncio.to_thread(
-            _project_ics_batch, [res.ics_data for res in matched], spec, resolved_tz
-        )
-    return [res.ics_data for res in matched]
+    """Apply optional `CALDAV:calendar-data` partial retrieval and `CalDAV-Timezones` filtering."""
+    effective_include = True if include_timezones is None else include_timezones
+    return await asyncio.to_thread(
+        _project_ics_batch,
+        [res.ics_data for res in matched],
+        spec,
+        resolved_tz,
+        include_timezones=effective_include,
+    )
 
 
 async def _resolve_targets_for_projection(
@@ -230,6 +247,7 @@ async def project_calendar_resources(
     owner_href: str | None = None,
     resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
     caller_known: bool | None = None,
+    include_timezones: bool | None = None,
 ) -> list[WebDavResourceStatus]:
     """Project `CalendarResource`s into `WebDavResourceStatus` blocks for REPORT responses."""
     if not resources:
@@ -263,7 +281,12 @@ async def project_calendar_resources(
         caller_known=caller_known,
     )
     projected_data = (
-        await project_query_data(resources, calendar_data_spec, resolved_tz)
+        await project_query_data(
+            resources,
+            calendar_data_spec,
+            resolved_tz,
+            include_timezones=include_timezones,
+        )
         if is_prop_mode and _CALENDAR_DATA_TAG in requested_props
         else None
     )
@@ -320,6 +343,7 @@ async def evaluate_calendar_query(
     resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
     default_tz: tzinfo | None = None,
     caller_known: bool | None = None,
+    include_timezones: bool | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate a calendar-query component filter tree and project requested WebDAV properties."""
     validate_comp_filter(query.comp_filter)
@@ -362,6 +386,7 @@ async def evaluate_calendar_query(
         owner_href=owner_href,
         resource_targets=resource_targets,
         caller_known=caller_known,
+        include_timezones=include_timezones,
     )
     return WebDavMultiStatus(responses=responses)
 
@@ -379,6 +404,7 @@ async def evaluate_sync_collection(
     resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
     default_tz: tzinfo | None = None,
     caller_known: bool | None = None,
+    include_timezones: bool | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate collection sync query honoring requested `<DAV:prop>` and tombstones."""
     validate_calendar_data_spec(query.calendar_data_spec)
@@ -418,6 +444,7 @@ async def evaluate_sync_collection(
         owner_href=owner_href,
         resource_targets=resource_targets,
         caller_known=caller_known,
+        include_timezones=include_timezones,
     )
     for del_href in resolved_changes.deleted_hrefs:
         responses.append(WebDavResourceStatus(href=del_href, status_code=404))

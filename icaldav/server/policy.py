@@ -14,13 +14,23 @@ from icaldav.engine.proppatch import (
     validate_calendar_collection_props,
 )
 from icaldav.engine.validation import (
+    apply_caldav_timezones,
     extract_calendar_uid,
     parse_calendar_content_type_value,
     validate_calendar_object,
 )
-from icaldav.protocol import CALDAV, CalDavError, CalDavProp
+from icaldav.protocol import (
+    CALDAV,
+    CALDAV_TIMEZONES_HEADER,
+    CALENDAR_CONTENT_TYPE,
+    CalDavError,
+    CalDavProp,
+)
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
-from icaldav.server.http import calendar_location_not_ok_error
+from icaldav.server.http import (
+    calendar_location_not_ok_error,
+    parse_caldav_timezones_header,
+)
 from icaldav.store.types import CalDavCollectionMeta, CalendarStore, CollectionKind
 from icaldav.webdav.engine.property_specs import (
     PropertySpec,
@@ -63,10 +73,12 @@ class CalDavPolicy(WebDavPolicy):
         *,
         max_resource_size: int | None,
         limits: CalendarLimits | None = None,
+        reject_unknown_timezones: bool = False,
     ) -> None:
         self._store = store
         self._max_resource_size = max_resource_size
         self._limits = limits if limits is not None else CalendarLimits()
+        self._reject_unknown_timezones = reject_unknown_timezones
 
     async def _get_supported_components(
         self, coll_path: CollectionPath
@@ -144,7 +156,9 @@ class CalDavPolicy(WebDavPolicy):
             raise DavHttpError.from_dav_error(
                 CALDAV, CalDavError.VALID_CALENDAR_DATA
             ) from err
-        validation = validate_calendar_object(ics_data)
+        validation = validate_calendar_object(
+            ics_data, reject_unknown_timezones=self._reject_unknown_timezones
+        )
         if (
             validation.error_condition is not None
             or validation.uid is None
@@ -475,6 +489,48 @@ class CalDavPolicy(WebDavPolicy):
     ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
         """Synchronize `CALDAV:calendar-timezone-id` into canonical `CALDAV:calendar-timezone` storage."""
         return normalize_calendar_timezone_props(set_props, remove_props)
+
+    def get_response_headers(
+        self,
+        request: web.Request,
+        meta: ResourceMeta,
+    ) -> dict[str, str]:
+        """Validate `CalDAV-Timezones` before conditional checks and emit `Vary` on calendar resources."""
+        headers = super().get_response_headers(request, meta)
+        if meta.content_type.split(";", 1)[0].strip().lower() == CALENDAR_CONTENT_TYPE:
+            parse_caldav_timezones_header(request)
+            existing_vary = headers.get(HttpHeader.VARY)
+            headers[HttpHeader.VARY] = (
+                f"{existing_vary}, {CALDAV_TIMEZONES_HEADER}"
+                if existing_vary
+                else CALDAV_TIMEZONES_HEADER
+            )
+        return headers
+
+    async def transform_get_response(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        meta: ResourceMeta,
+        headers: dict[str, str],
+    ) -> bytes | None:
+        """Apply RFC 7809 §3.1.3 `CalDAV-Timezones` header on calendar object `GET`/`HEAD`."""
+        del meta, headers
+        include_tz = parse_caldav_timezones_header(request)
+        parent_kind = await self._store.get_collection_kind(path.collection_path)
+        if parent_kind != CollectionKind.CALENDAR:
+            return None
+        res = await self._store.get_resource(path)
+        if res is None:
+            return None
+        # Absent header follows INCLUDE_BY_DEFAULT: synthesize missing standard VTIMEZONEs for legacy clients.
+        effective_include = True if include_tz is None else include_tz
+        transformed = apply_caldav_timezones(
+            res.ics_data, include_timezones=effective_include
+        )
+        if transformed == res.ics_data:
+            return None
+        return transformed.encode("utf-8")
 
     def max_resource_size_error(
         self,

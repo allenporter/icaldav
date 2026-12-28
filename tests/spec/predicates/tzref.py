@@ -6,12 +6,19 @@ from collections.abc import Callable
 from typing import Any
 
 from ..invariant_schema import InvariantExample
-from ..oracle_policy import CalPropAllpropMode, PolicyConfig
+from ..oracle_policy import (
+    CalPropAllpropMode,
+    PolicyConfig,
+    TzrefDefaultResponseMode,
+    TzrefUnknownTimezoneWriteMode,
+)
 from .common import InvariantPredicate
 
 _CALENDAR_TIMEZONE_ID = "{urn:ietf:params:xml:ns:caldav}calendar-timezone-id"
+_TIMEZONE_SERVICE_SET = "{urn:ietf:params:xml:ns:caldav}timezone-service-set"
 _VALID_TIMEZONE = "{urn:ietf:params:xml:ns:caldav}valid-timezone"
 _PRECOND_STATUSES = frozenset({403, 409, 412})
+_WRITE_OK_STATUSES = frozenset({200, 201, 204})
 
 
 def _check_timezone_id_removed(resp: dict[str, Any]) -> list[str]:
@@ -215,7 +222,205 @@ def check_tzref_query_timezone_id(
     return handler(op, resp)
 
 
+def _check_response_timezones_f(
+    standard: set[str], custom: set[str], returned: set[str]
+) -> list[str]:
+    violations: list[str] = []
+    leaked = standard & returned
+    if leaked:
+        violations.append(
+            f"RFC 7809 §3.1.3: CalDAV-Timezones: F must omit standard VTIMEZONEs {sorted(leaked)}"
+        )
+    missing_custom = custom - returned
+    if missing_custom:
+        violations.append(
+            f"RFC 7809 §3.1.3: CalDAV-Timezones: F must retain non-standard VTIMEZONEs {sorted(missing_custom)}"
+        )
+    return violations
+
+
+def _check_response_timezones_absent(
+    standard: set[str],
+    custom: set[str],
+    returned: set[str],
+    policy: PolicyConfig,
+) -> list[str]:
+    if (
+        policy.tzref_default_response_mode
+        == TzrefDefaultResponseMode.INCLUDE_BY_DEFAULT
+    ):
+        missing = (standard | custom) - returned
+        return (
+            [
+                f"RFC 7809 §3.1.3: absent header under INCLUDE_BY_DEFAULT must include {sorted(missing)}"
+            ]
+            if missing
+            else []
+        )
+    missing_custom = custom - returned
+    return (
+        [
+            f"RFC 7809 §3.1.3: absent header under MAY_OMIT_STANDARD must retain non-standard VTIMEZONEs {sorted(missing_custom)}"
+        ]
+        if missing_custom
+        else []
+    )
+
+
+def _check_response_timezones(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    if resp.get("status") not in (200, 207):
+        return [
+            f"RFC 7809 §3.1.3: response must be 200 or 207, got {resp.get('status')!r}"
+        ]
+    returned = set(resp.get("returned_vtimezone_tzids", []))
+    standard = set(op.get("standard_tzids", []))
+    custom = set(op.get("custom_tzids", []))
+    header = op.get("header_value")
+    if header == "F":
+        return _check_response_timezones_f(standard, custom, returned)
+    if header == "T":
+        missing = (standard | custom) - returned
+        return (
+            [
+                f"RFC 7809 §3.1.3: CalDAV-Timezones: T must include VTIMEZONEs for {sorted(missing)}"
+            ]
+            if missing
+            else []
+        )
+    return _check_response_timezones_absent(standard, custom, returned, policy)
+
+
+def check_tzref_response_timezones(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """Check RFC 7809 §3.1.3 / §7.1 CalDAV-Timezones request header behavior."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    if kind == "response_timezones":
+        return _check_response_timezones(op, resp, policy)
+    if kind == "response_timezones_invalid_header":
+        if resp.get("status") != 400:
+            return [
+                f"RFC 7809 §7.1: invalid CalDAV-Timezones header must return 400, got {resp.get('status')!r}"
+            ]
+        return []
+    raise ValueError(f"Unknown tzref_response_timezones kind: {kind!r}")
+
+
+def check_tzref_request_timezones(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """Check RFC 7809 §3.1.4 omitted standard VTIMEZONEs and non-standard TZ write policy."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    if kind == "request_omit_standard_vtimezone":
+        if resp.get("status") not in _WRITE_OK_STATUSES:
+            return [
+                f"RFC 7809 §3.1.4: PUT omitting standard VTIMEZONE must succeed, got {resp.get('status')!r}"
+            ]
+        return []
+    if kind == "request_nonstandard_vtimezone":
+        if (
+            policy.tzref_unknown_timezone_write_mode
+            == TzrefUnknownTimezoneWriteMode.PRESERVE_SUPPLIED
+        ):
+            if resp.get("status") not in _WRITE_OK_STATUSES:
+                return [
+                    f"RFC 7809 §3.1.4: PRESERVE_SUPPLIED must accept supplied VTIMEZONE, got {resp.get('status')!r}"
+                ]
+            return []
+        violations: list[str] = []
+        if resp.get("status") not in _PRECOND_STATUSES:
+            violations.append(
+                f"RFC 7809 §3.1.4: REJECT_UNKNOWN must return 403/409/412, got {resp.get('status')!r}"
+            )
+        if _VALID_TIMEZONE not in resp.get("error_conditions", []):
+            violations.append(
+                f"RFC 7809 §3.1.4: REJECT_UNKNOWN must emit {_VALID_TIMEZONE}"
+            )
+        return violations
+    raise ValueError(f"Unknown tzref_request_timezones kind: {kind!r}")
+
+
+def _check_options_capability(resp: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 200:
+        violations.append(
+            f"RFC 7809 §3.1.1: OPTIONS must return 200, got {resp.get('status')!r}"
+        )
+    if "calendar-no-timezone" not in resp.get("dav_tokens", []):
+        violations.append(
+            "RFC 7809 §3.1.1: OPTIONS DAV header must include 'calendar-no-timezone'"
+        )
+    return violations
+
+
+def _check_timezone_service_set(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(
+            f"RFC 7809 §5.1: PROPFIND must return 207, got {resp.get('status')!r}"
+        )
+    if not op.get("is_calendar_home"):
+        if resp.get("prop_status") != 404:
+            violations.append(
+                f"RFC 7809 §5.1: timezone-service-set must be 404 off calendar home, got {resp.get('prop_status')!r}"
+            )
+        return violations
+    if resp.get("prop_status") != 200:
+        violations.append(
+            f"RFC 7809 §5.1: timezone-service-set must be 200 on calendar home, got {resp.get('prop_status')!r}"
+        )
+    if sorted(resp.get("service_urls", [])) != sorted(op.get("expected_urls", [])):
+        violations.append(
+            f"RFC 7809 §5.1: service URLs {resp.get('service_urls')!r} != {op.get('expected_urls')!r}"
+        )
+    return violations
+
+
+def _check_timezone_service_set_allprop(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(
+            f"RFC 7809 §5.1: PROPFIND must return 207, got {resp.get('status')!r}"
+        )
+    if (
+        op.get("bare_allprop")
+        and policy.calprop_allprop_mode == CalPropAllpropMode.EXCLUDE
+        and _TIMEZONE_SERVICE_SET in resp.get("returned_200_tags", [])
+    ):
+        violations.append(
+            f"RFC 7809 §5.1: bare DAV:allprop must not return {_TIMEZONE_SERVICE_SET}"
+        )
+    return violations
+
+
+def check_tzref_discovery_and_service_set(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """Check RFC 7809 §3.1.1 OPTIONS capability and §3.1.2/§5.1 CALDAV:timezone-service-set."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    if kind == "options_capability":
+        return _check_options_capability(resp)
+    if kind == "timezone_service_set":
+        return _check_timezone_service_set(op, resp)
+    if kind == "timezone_service_set_allprop":
+        return _check_timezone_service_set_allprop(op, resp, policy)
+    raise ValueError(f"Unknown tzref_discovery_and_service_set kind: {kind!r}")
+
+
 TZREF_PREDICATES: dict[str, InvariantPredicate] = {
     "tzref_calendar_timezone_id": check_tzref_calendar_timezone_id,
     "tzref_query_timezone_id": check_tzref_query_timezone_id,
+    "tzref_response_timezones": check_tzref_response_timezones,
+    "tzref_request_timezones": check_tzref_request_timezones,
+    "tzref_discovery_and_service_set": check_tzref_discovery_and_service_set,
 }

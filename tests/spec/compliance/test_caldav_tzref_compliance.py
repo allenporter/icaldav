@@ -21,7 +21,7 @@ from ..caldav_bridge import (
     parse_multistatus_verbatim,
 )
 from ..invariant_registry import evaluate_raw
-from ..oracle_policy import PolicyConfig
+from ..oracle_policy import PolicyConfig, TzrefUnknownTimezoneWriteMode
 from ..wire_helpers import (
     BACKENDS,
     ICS_HEADERS,
@@ -31,8 +31,11 @@ from ..wire_helpers import (
 )
 
 _CALDAV_NS = "urn:ietf:params:xml:ns:caldav"
+_DAV_HREF_TAG = "{DAV:}href"
 _TZ_TAG = f"{{{_CALDAV_NS}}}calendar-timezone"
 _TZID_TAG = f"{{{_CALDAV_NS}}}calendar-timezone-id"
+_TZ_SERVICE_SET_TAG = f"{{{_CALDAV_NS}}}timezone-service-set"
+_CAL_DATA_TAG = f"{{{_CALDAV_NS}}}calendar-data"
 _TZID_RE = re.compile(r"^TZID:([^\r\n]+)$", re.MULTILINE)
 
 _NY_VTIMEZONE = (
@@ -909,3 +912,479 @@ async def test_calendar_query_malformed_timezone_id_xml_rejected_400(
         )
         == []
     )
+
+
+def _extract_vtimezone_tzids(ics_text: str) -> list[str]:
+    """Extract all VTIMEZONE TZID values in an iCalendar string."""
+    tzids: list[str] = []
+    in_vtz = False
+    for raw_line in ics_text.replace("\r\n", "\n").splitlines():
+        line = raw_line.strip()
+        if line == "BEGIN:VTIMEZONE":
+            in_vtz = True
+        elif line == "END:VTIMEZONE":
+            in_vtz = False
+        elif in_vtz and line.startswith("TZID:"):
+            tzids.append(line.split(":", 1)[1].strip())
+    return tzids
+
+
+_MIXED_STD_AND_CUSTOM_ICS = (
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+    b"BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+    b"BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+    b"TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+    b"END:VTIMEZONE\r\n"
+    b"BEGIN:VTIMEZONE\r\nTZID:Custom-Offset-Zone\r\n"
+    b"BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
+    b"TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0200\r\nEND:STANDARD\r\n"
+    b"END:VTIMEZONE\r\n"
+    b"BEGIN:VEVENT\r\nUID:mixed-tz-1@example.com\r\nDTSTAMP:20260715T000000Z\r\n"
+    b"DTSTART;TZID=America/New_York:20260715T100000\r\n"
+    b"DTEND;TZID=Custom-Offset-Zone:20260715T170000\r\n"
+    b"SUMMARY:Mixed TZ\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+
+_OMITTED_STD_VTZ_ICS = (
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+    b"BEGIN:VEVENT\r\nUID:omit-std-vtz@example.com\r\nDTSTAMP:20260715T000000Z\r\n"
+    b"DTSTART;TZID=America/New_York:20260715T100000\r\n"
+    b"DTEND;TZID=America/New_York:20260715T110000\r\n"
+    b"SUMMARY:No VTIMEZONE\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+
+
+@pytest.mark.spec_invariant("I-TZREF-003")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_get_and_report_caldav_timezones_header(
+    tzref_bridge: CalDavWireBridge,
+) -> None:
+    """GET and REPORT honor CalDAV-Timezones: F (strip standard, keep custom), T (include all), and absent."""
+    put_resp = await tzref_bridge.request(
+        "PUT",
+        "/calendars/work/mixed.ics",
+        body=_MIXED_STD_AND_CUSTOM_ICS,
+        headers=ICS_HEADERS,
+    )
+    assert put_resp.status == 201
+
+    # GET with CalDAV-Timezones: F strips America/New_York but keeps Custom-Offset-Zone.
+    get_f = await tzref_bridge.request(
+        "GET", "/calendars/work/mixed.ics", headers={"CalDAV-Timezones": "F"}
+    )
+    assert (
+        evaluate_raw(
+            "tzref_response_timezones",
+            operation={
+                "kind": "response_timezones",
+                "header_value": "F",
+                "standard_tzids": ["America/New_York"],
+                "custom_tzids": ["Custom-Offset-Zone"],
+            },
+            response={
+                "status": get_f.status,
+                "returned_vtimezone_tzids": _extract_vtimezone_tzids(
+                    get_f.body.decode("utf-8")
+                ),
+            },
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+    # GET without CalDAV-Timezones includes stored VTIMEZONEs under INCLUDE_BY_DEFAULT.
+    get_default = await tzref_bridge.request("GET", "/calendars/work/mixed.ics")
+    assert (
+        evaluate_raw(
+            "tzref_response_timezones",
+            operation={
+                "kind": "response_timezones",
+                "standard_tzids": ["America/New_York"],
+                "custom_tzids": ["Custom-Offset-Zone"],
+            },
+            response={
+                "status": get_default.status,
+                "returned_vtimezone_tzids": _extract_vtimezone_tzids(
+                    get_default.body.decode("utf-8")
+                ),
+            },
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+    # REPORT calendar-multiget with CalDAV-Timezones: F strips standard VTIMEZONE.
+    mg_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><C:calendar-data/></D:prop>"
+        b"<D:href>/calendars/work/mixed.ics</D:href>"
+        b"</C:calendar-multiget>"
+    )
+    mg_f = await tzref_bridge.request(
+        "REPORT",
+        "/calendars/work/",
+        body=mg_body,
+        headers={**XML_HEADERS, "Depth": "1", "CalDAV-Timezones": "F"},
+    )
+    mg_entries = (
+        parse_multistatus_verbatim(mg_f.body).entries if mg_f.status == 207 else []
+    )
+    _, cal_xml, _ = (
+        _find_prop_entry(mg_entries[0], _CAL_DATA_TAG) if mg_entries else (0, None, [])
+    )
+    cal_text, _ = _parse_prop_text(cal_xml)
+    assert (
+        evaluate_raw(
+            "tzref_response_timezones",
+            operation={
+                "kind": "response_timezones",
+                "header_value": "F",
+                "standard_tzids": ["America/New_York"],
+                "custom_tzids": ["Custom-Offset-Zone"],
+            },
+            response={
+                "status": mg_f.status,
+                "returned_vtimezone_tzids": _extract_vtimezone_tzids(cal_text or ""),
+            },
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-TZREF-003")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_get_caldav_timezones_t_synthesizes_missing_standard_vtimezone(
+    tzref_bridge: CalDavWireBridge,
+) -> None:
+    """GET with CalDAV-Timezones: T or absent header synthesizes missing standard VTIMEZONEs and emits Vary."""
+    put_resp = await tzref_bridge.request(
+        "PUT",
+        "/calendars/work/omit.ics",
+        body=_OMITTED_STD_VTZ_ICS,
+        headers=ICS_HEADERS,
+    )
+    assert put_resp.status == 201
+    etag = put_resp.header("ETag")
+    assert etag is not None
+
+    get_t = await tzref_bridge.request(
+        "GET", "/calendars/work/omit.ics", headers={"CalDAV-Timezones": "T"}
+    )
+    assert "CalDAV-Timezones" in (get_t.header("Vary") or "")
+    assert (
+        evaluate_raw(
+            "tzref_response_timezones",
+            operation={
+                "kind": "response_timezones",
+                "header_value": "T",
+                "standard_tzids": ["America/New_York"],
+                "custom_tzids": [],
+            },
+            response={
+                "status": get_t.status,
+                "returned_vtimezone_tzids": _extract_vtimezone_tzids(
+                    get_t.body.decode("utf-8")
+                ),
+            },
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+    # Absent header under INCLUDE_BY_DEFAULT also synthesizes standard VTIMEZONE and emits Vary.
+    get_absent = await tzref_bridge.request("GET", "/calendars/work/omit.ics")
+    assert "CalDAV-Timezones" in (get_absent.header("Vary") or "")
+    assert (
+        evaluate_raw(
+            "tzref_response_timezones",
+            operation={
+                "kind": "response_timezones",
+                "standard_tzids": ["America/New_York"],
+                "custom_tzids": [],
+            },
+            response={
+                "status": get_absent.status,
+                "returned_vtimezone_tzids": _extract_vtimezone_tzids(
+                    get_absent.body.decode("utf-8")
+                ),
+            },
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+    # HEAD Content-Length matches GET body length for both T and F.
+    head_t = await tzref_bridge.request(
+        "HEAD", "/calendars/work/omit.ics", headers={"CalDAV-Timezones": "T"}
+    )
+    assert head_t.status == 200
+    assert int(head_t.header("Content-Length") or "0") == len(get_t.body)
+
+    # 304 Not Modified still carries Vary: CalDAV-Timezones.
+    not_mod = await tzref_bridge.request(
+        "GET", "/calendars/work/omit.ics", headers={"If-None-Match": etag}
+    )
+    assert not_mod.status == 304
+    assert "CalDAV-Timezones" in (not_mod.header("Vary") or "")
+
+    # Invalid CalDAV-Timezones header fails 400 even when If-None-Match matches.
+    bad_cond = await tzref_bridge.request(
+        "GET",
+        "/calendars/work/omit.ics",
+        headers={"If-None-Match": etag, "CalDAV-Timezones": "INVALID"},
+    )
+    assert (
+        evaluate_raw(
+            "tzref_response_timezones",
+            operation={"kind": "response_timezones_invalid_header"},
+            response={"status": bad_cond.status},
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-TZREF-003")
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("bad_header", ["true", "X", ""])
+async def test_invalid_caldav_timezones_header_rejected_400(
+    tzref_bridge: CalDavWireBridge,
+    bad_header: str,
+) -> None:
+    """Invalid CalDAV-Timezones header values are rejected with 400 Bad Request."""
+    await tzref_bridge.request(
+        "PUT",
+        "/calendars/work/mixed.ics",
+        body=_MIXED_STD_AND_CUSTOM_ICS,
+        headers=ICS_HEADERS,
+    )
+    resp = await tzref_bridge.request(
+        "GET",
+        "/calendars/work/mixed.ics",
+        headers={"CalDAV-Timezones": bad_header},
+    )
+    assert (
+        evaluate_raw(
+            "tzref_response_timezones",
+            operation={"kind": "response_timezones_invalid_header"},
+            response={"status": resp.status},
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-TZREF-004")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_put_omitting_standard_vtimezone_and_preserve_custom(
+    tzref_bridge: CalDavWireBridge,
+) -> None:
+    """PUT omitting standard VTIMEZONE succeeds and default mode preserves supplied custom VTIMEZONE."""
+    omit_resp = await tzref_bridge.request(
+        "PUT",
+        "/calendars/work/omit-std.ics",
+        body=_OMITTED_STD_VTZ_ICS,
+        headers=ICS_HEADERS,
+    )
+    assert (
+        evaluate_raw(
+            "tzref_request_timezones",
+            operation={"kind": "request_omit_standard_vtimezone"},
+            response={"status": omit_resp.status},
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+    custom_resp = await tzref_bridge.request(
+        "PUT",
+        "/calendars/work/custom.ics",
+        body=_MIXED_STD_AND_CUSTOM_ICS,
+        headers=ICS_HEADERS,
+    )
+    assert (
+        evaluate_raw(
+            "tzref_request_timezones",
+            operation={"kind": "request_nonstandard_vtimezone"},
+            response={"status": custom_resp.status, "error_conditions": []},
+            policy=PolicyConfig(),
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-TZREF-004")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_put_nonstandard_vtimezone_rejected_under_strict_mode(
+    backend: StoreBackend,
+) -> None:
+    """Router configured with reject_unknown_timezones=True rejects custom TZID with CALDAV:valid-timezone."""
+    store: CalendarStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars"), kind=CollectionKind.COLLECTION
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars/work"), kind=CollectionKind.CALENDAR
+    )
+    app = create_app(store, default_user="alice", reject_unknown_timezones=True)
+    try:
+        async with CalDavWireBridge(app=app) as bridge:
+            resp = await bridge.request(
+                "PUT",
+                "/calendars/work/custom.ics",
+                body=_MIXED_STD_AND_CUSTOM_ICS,
+                headers=ICS_HEADERS,
+            )
+            err = extract_dav_error_tag(resp.body)
+            assert (
+                evaluate_raw(
+                    "tzref_request_timezones",
+                    operation={"kind": "request_nonstandard_vtimezone"},
+                    response={
+                        "status": resp.status,
+                        "error_conditions": [err] if err is not None else [],
+                    },
+                    policy=PolicyConfig(
+                        tzref_unknown_timezone_write_mode=TzrefUnknownTimezoneWriteMode.REJECT_UNKNOWN
+                    ),
+                )
+                == []
+            )
+    finally:
+        await store.close()
+
+
+@pytest.mark.spec_invariant("I-TZREF-005")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_options_calendar_no_timezone_and_timezone_service_set(
+    backend: StoreBackend,
+) -> None:
+    """OPTIONS advertises calendar-no-timezone and calendar home exposes CALDAV:timezone-service-set."""
+    store: CalendarStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars"), kind=CollectionKind.COLLECTION
+    )
+    await store.create_collection(
+        CollectionPath(path="/calendars/work"), kind=CollectionKind.CALENDAR
+    )
+    tz_url = "https://timezones.example.com"
+    app = create_app(
+        store,
+        default_user="alice",
+        timezone_service_urls=(tz_url,),
+    )
+    try:
+        async with CalDavWireBridge(app=app) as bridge:
+            for path in ("/", "/calendars/work/"):
+                opt = await bridge.request("OPTIONS", path)
+                dav_header = opt.header("DAV") or ""
+                tokens = [t.strip() for t in dav_header.split(",") if t.strip()]
+                assert (
+                    evaluate_raw(
+                        "tzref_discovery_and_service_set",
+                        operation={"kind": "options_capability"},
+                        response={"status": opt.status, "dav_tokens": tokens},
+                        policy=PolicyConfig(),
+                    )
+                    == []
+                )
+
+            pf_body = (
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:prop><C:timezone-service-set/></D:prop>"
+                b"</D:propfind>"
+            )
+            home_resp = await bridge.request(
+                "PROPFIND", "/", body=pf_body, headers={**XML_HEADERS, "Depth": "0"}
+            )
+            home_entries = parse_multistatus_verbatim(home_resp.body).entries
+            prop_status, prop_xml, _ = _find_prop_entry(
+                home_entries[0], _TZ_SERVICE_SET_TAG
+            )
+            urls = (
+                [
+                    child.text or ""
+                    for child in ET.fromstring(prop_xml)
+                    if child.tag == _DAV_HREF_TAG
+                ]
+                if prop_status == 200 and prop_xml is not None
+                else []
+            )
+            assert (
+                evaluate_raw(
+                    "tzref_discovery_and_service_set",
+                    operation={
+                        "kind": "timezone_service_set",
+                        "is_calendar_home": True,
+                        "expected_urls": [tz_url],
+                    },
+                    response={
+                        "status": home_resp.status,
+                        "prop_status": prop_status,
+                        "service_urls": urls,
+                    },
+                    policy=PolicyConfig(),
+                )
+                == []
+            )
+
+            cal_resp = await bridge.request(
+                "PROPFIND",
+                "/calendars/work/",
+                body=pf_body,
+                headers={**XML_HEADERS, "Depth": "0"},
+            )
+            cal_entries = parse_multistatus_verbatim(cal_resp.body).entries
+            cal_prop_status, _, _ = _find_prop_entry(
+                cal_entries[0], _TZ_SERVICE_SET_TAG
+            )
+            assert (
+                evaluate_raw(
+                    "tzref_discovery_and_service_set",
+                    operation={
+                        "kind": "timezone_service_set",
+                        "is_calendar_home": False,
+                    },
+                    response={
+                        "status": cal_resp.status,
+                        "prop_status": cal_prop_status,
+                    },
+                    policy=PolicyConfig(),
+                )
+                == []
+            )
+
+            allprop_body = (
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>'
+            )
+            ap_resp = await bridge.request(
+                "PROPFIND",
+                "/",
+                body=allprop_body,
+                headers={**XML_HEADERS, "Depth": "0"},
+            )
+            ap_tags = _prop_200_tags(
+                parse_multistatus_verbatim(ap_resp.body).entries[0]
+            )
+            assert (
+                evaluate_raw(
+                    "tzref_discovery_and_service_set",
+                    operation={
+                        "kind": "timezone_service_set_allprop",
+                        "bare_allprop": True,
+                    },
+                    response={"status": ap_resp.status, "returned_200_tags": ap_tags},
+                    policy=PolicyConfig(),
+                )
+                == []
+            )
+    finally:
+        await store.close()

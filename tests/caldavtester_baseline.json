@@ -52,8 +52,8 @@
       "ignored": 1
     },
     "CalDAV/errors.xml": {
-      "ok": 35,
-      "failed": 11,
+      "ok": 34,
+      "failed": 12,
       "error": 0,
       "ignored": 29
     },

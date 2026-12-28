@@ -1,8 +1,5 @@
 """Zero-dependency WebDAV protocol vocabulary, pure HTTP/ETag helpers, and Infoset codec hooks.
 
-This module sits at the base of the `icaldav.webdav` dependency DAG and imports
-only the Python standard library.
-
 RFC References:
     - RFC 4918 Section 14: WebDAV XML Element Definitions (Namespace: DAV:).
     - RFC 3744: WebDAV Access Control Protocol.
@@ -425,6 +422,7 @@ class HttpHeader(StrEnum):
     RANGE = "Range"
     TIMEOUT = "Timeout"
     TRANSFER_ENCODING = "Transfer-Encoding"
+    VARY = "Vary"
     WWW_AUTHENTICATE = "WWW-Authenticate"
     X_CONTENT_TYPE_OPTIONS = "X-Content-Type-Options"
     X_FORWARDED_PROTO = "X-Forwarded-Proto"

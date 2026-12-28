@@ -126,6 +126,8 @@ def _build_caldav_property(
 ) -> ET.Element | None:
     if name in (CalDavProp.CALENDAR_HOME_SET, CalDavProp.CALENDAR_USER_ADDRESS_SET):
         return el(_C(name), href_el(val, base_path=base_path))
+    if name == CalDavProp.TIMEZONE_SERVICE_SET:
+        return el(_C(name), *(el(_D(DavTag.HREF), text=url) for url in val))
     if name == CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET:
         return build_supported_calendar_component_set_element(val)
     if name == CalDavProp.SUPPORTED_CALENDAR_DATA:

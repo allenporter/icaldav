@@ -181,10 +181,24 @@ def _format_optional[T](
     return formatter(value) if value is not None else None
 
 
+def _is_calendar_home_target(ctx: WebDavResourceTarget) -> bool:
+    """Return True iff `ctx` is a calendar home collection for the caller (RFC 7809 §3.1.2/§5.1)."""
+    if ctx.kind not in (WebDavResourceKind.ROOT, WebDavResourceKind.COLLECTION):
+        return False
+    if ctx.collection_kind == CalDavTag.CALENDAR:
+        return False
+    caller = ctx.caller_principal
+    if isinstance(caller, PrincipalInfo):
+        home_href = caller.calendar_home_path
+        return ctx.href.rstrip("/") == home_href.rstrip("/")
+    return ctx.kind == WebDavResourceKind.ROOT
+
+
 def build_caldav_property_specs(
     max_resource_size: int | None = None,
     *,
     limits: CalendarLimits | None = None,
+    timezone_service_urls: tuple[str, ...] = (),
 ) -> dict[PropertyTag, PropertySpec]:
     """Build CalDAV extension `PropertySpec` entries for merging onto WebDAV specs."""
     active_limits = limits if limits is not None else CalendarLimits()
@@ -266,6 +280,15 @@ def build_caldav_property_specs(
             include_in_allprop=False,
             collection_only=True,
         ),
+        PropertyTag(CALDAV, CalDavProp.TIMEZONE_SERVICE_SET): PropertySpec(
+            resolver=lambda ctx: (
+                list(timezone_service_urls)
+                if timezone_service_urls and _is_calendar_home_target(ctx)
+                else None
+            ),
+            include_in_allprop=False,
+            protected=True,
+        ),
         PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA): PropertySpec(
             include_in_allprop=False,
             protected=True,
@@ -282,12 +305,21 @@ def caldav_property_specs(
     max_resource_size: int | None = None,
     *,
     limits: CalendarLimits | None = None,
+    timezone_service_urls: tuple[str, ...] = (),
 ) -> Mapping[PropertyTag, PropertySpec]:
     """Return merged WebDAV + CalDAV `PropertySpec` registry."""
-    if max_resource_size is None and (limits is None or not limits.has_any()):
+    if (
+        max_resource_size is None
+        and (limits is None or not limits.has_any())
+        and not timezone_service_urls
+    ):
         return PROPERTY_SPECS
     return merge_property_specs(
-        build_caldav_property_specs(max_resource_size, limits=limits)
+        build_caldav_property_specs(
+            max_resource_size,
+            limits=limits,
+            timezone_service_urls=timezone_service_urls,
+        )
     )
 
 

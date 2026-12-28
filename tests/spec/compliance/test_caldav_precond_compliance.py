@@ -836,7 +836,7 @@ async def test_i_precond_005_uid_change_on_overwrite_rejected(
                 b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
                 b"BEGIN:VEVENT\r\nUID:no-vtz@example.com\r\n"
                 b"DTSTAMP:20260715T000000Z\r\n"
-                b"DTSTART;TZID=America/New_York:20260715T100000\r\n"
+                b"DTSTART;TZID=X-Custom/NoVTimezone:20260715T100000\r\n"
                 b"END:VEVENT\r\nEND:VCALENDAR\r\n"
             ),
             "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource",
@@ -976,7 +976,7 @@ async def test_i_precond_005_copymove_rejects_seeded_missing_vtimezone(
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:cm-no-vtz@example.com\r\n"
         b"DTSTAMP:20260715T000000Z\r\n"
-        b"DTSTART;TZID=America/New_York:20260715T100000\r\n"
+        b"DTSTART;TZID=X-Custom/NoVTimezone:20260715T100000\r\n"
         b"END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
     await store.save_resource(

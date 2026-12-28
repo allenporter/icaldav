@@ -255,6 +255,8 @@ def _build_tester_cmd(uvx_bin: str, port: int) -> list[str]:
         f"caldav-server-tester=={PINNED_TESTER_VERSION}",
         "--with",
         f"caldav=={PINNED_CALDAV_VERSION}",
+        "--with",
+        "vobject",
         "caldav-server-tester",
         "--caldav-url",
         f"http://127.0.0.1:{port}/",

@@ -13,7 +13,7 @@ from ical.calendar_stream import IcsCalendarStream
 from ical.compat import CompatOptions
 from ical.exceptions import CalendarError
 from ical.parse_context import with_compat_options
-from ical.parsing.component import ParsedComponent, parse_content
+from ical.parsing.component import ParsedComponent, encode_content, parse_content
 from ical.parsing.property import ParsedPropertyParameter
 from ical.timezone import IcsTimezoneInfo, Timezone
 
@@ -154,8 +154,10 @@ def _collect_referenced_tzids(comp: ParsedComponent) -> tuple[set[str], bool]:
     return tzids, False
 
 
-def _validate_timezones(vcal: ParsedComponent) -> CalDavError | None:
-    """Validate top-level VTIMEZONEs and verify every TZID parameter matches one."""
+def _validate_timezones(
+    vcal: ParsedComponent, *, reject_unknown_timezones: bool = False
+) -> CalDavError | None:
+    """Validate top-level VTIMEZONEs and verify TZID parameters (RFC 4791 §4.1, RFC 7809 §3.1.4)."""
     # Validate top-level VTIMEZONEs before full Calendar parsing so CalDAV maps
     # missing VTIMEZONEs to valid-calendar-object-resource rather than ical's
     # generic CalendarParseError (valid-calendar-data), and unescaped TZIDs match.
@@ -173,7 +175,13 @@ def _validate_timezones(vcal: ParsedComponent) -> CalDavError | None:
     referenced_tzids, has_empty = _collect_referenced_tzids(vcal)
     if has_empty:
         return CalDavError.VALID_CALENDAR_DATA
-    if not referenced_tzids.issubset(defined_tzids):
+    if reject_unknown_timezones and not (defined_tzids | referenced_tzids).issubset(
+        _KNOWN_TIMEZONES
+    ):
+        return CalDavError.VALID_TIMEZONE
+    missing_tzids = referenced_tzids - defined_tzids
+    # RFC 7809 §3.1.4 permits omitting VTIMEZONE components for known standard IANA TZIDs.
+    if not missing_tzids.issubset(_KNOWN_TIMEZONES):
         return CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
     return None
 
@@ -216,7 +224,9 @@ def _check_uids_and_components(vcal: ParsedComponent) -> CalendarValidationResul
     return CalendarValidationResult(uid=uids[0], component_type=next(iter(comp_types)))
 
 
-def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
+def validate_calendar_object(
+    ics_data: str, *, reject_unknown_timezones: bool = False
+) -> CalendarValidationResult:
     """Validate raw iCalendar text against RFC 4791 §4.1, §5.2.4, & §5.3.2.1.
 
     Checks:
@@ -228,8 +238,11 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
       as `VTODO` inside `VEVENT`, and no `X-*` subcomponents nested inside
       standard components; top-level `X-*` and RFC 9073 IANA subcomponents
       remain permitted) (`CALDAV:valid-calendar-object-resource`).
-    - A matching top-level `VTIMEZONE` component for each unique `TZID` parameter
-      value (`CALDAV:valid-calendar-object-resource`).
+    - A matching top-level `VTIMEZONE` component for each non-standard `TZID`
+      parameter value (`CALDAV:valid-calendar-object-resource`); known IANA
+      `TZID`s may omit `VTIMEZONE` per RFC 7809 §3.1.4. When
+      `reject_unknown_timezones=True`, any non-IANA `TZID` fails with
+      `CALDAV:valid-timezone`.
     - At least one non-`VTIMEZONE` component, all of a single component type
       (`CALDAV:valid-calendar-object-resource`).
     - Every component explicitly declares a non-empty `UID` (not auto-generated)
@@ -247,7 +260,9 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     if hierarchy_err is not None:
         return CalendarValidationResult(error_condition=hierarchy_err)
 
-    tz_err = _validate_timezones(vcal)
+    tz_err = _validate_timezones(
+        vcal, reject_unknown_timezones=reject_unknown_timezones
+    )
     if tz_err is not None:
         return CalendarValidationResult(error_condition=tz_err)
 
@@ -375,3 +390,54 @@ def validate_calendar_timezone(ics_data: str) -> str | None:
     except ValueError as err:
         return str(err)
     return None
+
+
+def _vtimezone_tzid(comp: ParsedComponent) -> str | None:
+    for prop in comp.properties:
+        if prop.name.upper() == ICalParam.TZID and prop.value:
+            return prop.value
+    return None
+
+
+def apply_caldav_timezones(ics_data: str, *, include_timezones: bool | None) -> str:
+    """Apply RFC 7809 §3.1.3 `CalDAV-Timezones` (`T` / `F`) filtering or synthesis to `ics_data`."""
+    if include_timezones is None:
+        return ics_data
+    vcal = _parse_single_vcalendar(ics_data)
+    if vcal is None:
+        return ics_data
+
+    if include_timezones is False:
+        kept = [
+            comp
+            for comp in vcal.components
+            if not (
+                comp.name.upper() == ICalComponent.VTIMEZONE
+                and _vtimezone_tzid(comp) in _KNOWN_TIMEZONES
+            )
+        ]
+        if len(kept) == len(vcal.components):
+            return ics_data
+        vcal.components = kept
+        return encode_content([vcal])
+
+    defined_tzids = {
+        tzid
+        for comp in vcal.components
+        if comp.name.upper() == ICalComponent.VTIMEZONE
+        and (tzid := _vtimezone_tzid(comp)) is not None
+    }
+    referenced_tzids, _ = _collect_referenced_tzids(vcal)
+    missing_std = sorted(
+        tzid for tzid in (referenced_tzids - defined_tzids) if tzid in _KNOWN_TIMEZONES
+    )
+    if not missing_std:
+        return ics_data
+
+    synthesized: list[ParsedComponent] = []
+    for tzid in missing_std:
+        tz_vcal = _parse_single_vcalendar(build_calendar_timezone_ics(tzid))
+        if tz_vcal is not None:
+            synthesized.extend(tz_vcal.components)
+    vcal.components = [*synthesized, *vcal.components]
+    return encode_content([vcal])

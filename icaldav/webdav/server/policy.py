@@ -176,6 +176,17 @@ class WebDavPolicy:
         """Normalize validated `PROPPATCH` mutations before persisting to `PropertyStore`."""
         return dict(set_props), list(remove_props)
 
+    async def transform_get_response(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        meta: ResourceMeta,
+        headers: dict[str, str],
+    ) -> bytes | None:
+        """Optionally transform `GET`/`HEAD` response bytes (returning `None` for zero-copy streaming)."""
+        del request, path, meta, headers
+        return None
+
     def max_resource_size_error(
         self,
         request: web.Request,
