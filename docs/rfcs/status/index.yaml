@@ -30,7 +30,57 @@ groundtruth_rfcs:
     rfc: 6764
     title: "Locating CalDAV and CardDAV Services"
 
+  - file: "docs/rfcs/status/rfc7809.yaml"
+    local_txt: "docs/rfcs/rfc7809.txt"
+    rfc: 7809
+    title: "Calendaring Extensions to WebDAV (CalDAV): Time Zones by Reference"
+
 planned_rfcs:
+  - spec: "RFC 8144"
+    title: "Use of the Prefer Header Field in Web Distributed Authoring and Versioning (WebDAV)"
+    track: "caldav"
+    priority: "p1"
+    state: "ready"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc8144"
+    blocked_by: []
+    notes: "Prefer: return=minimal / return=representation on PROPFIND, PROPPATCH, MKCOL, MKCALENDAR, and REPORT; widely used by Apple Calendar, DAVx5, Cyrus, and Nextcloud."
+
+  - spec: "RFC 5689"
+    title: "Extended MKCOL for Web Distributed Authoring and Versioning (WebDAV)"
+    track: "caldav"
+    priority: "p1"
+    state: "ready"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc5689"
+    blocked_by: []
+    notes: "Allows creating calendar collections and setting initial properties atomically via MKCOL with an XML body (OPTIONS DAV: extended-mkcol)."
+
+  - spec: "RFC 5995"
+    title: "Using POST to Add Members to Web Distributed Authoring and Versioning (WebDAV) Collections"
+    track: "caldav"
+    priority: "p1"
+    state: "ready"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc5995"
+    blocked_by: []
+    notes: "Server-side POST member creation and DAV:add-member property (client post_resource and DavProp.ADD_MEMBER already exist; closes RFC 4918 §9.5)."
+
+  - spec: "RFC 7616"
+    title: "HTTP Digest Access Authentication"
+    track: "caldav"
+    priority: "p2"
+    state: "ready"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc7616"
+    blocked_by: []
+    notes: "Client-side (and optional server-side) HTTP Digest auth for interop with default Baikal/SabreDAV/Apache deployments (RFC 4918 §20.1)."
+
+  - spec: "RFC 4331"
+    title: "Quota and Size Properties for Distributed Authoring and Versioning (DAV) Collections"
+    track: "caldav"
+    priority: "p3"
+    state: "ready"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc4331"
+    blocked_by: []
+    notes: "Optional DAV:quota-available-bytes and DAV:quota-used-bytes live properties."
+
   - spec: "RFC 8620"
     title: "The JSON Meta Application Protocol (JMAP)"
     track: "jmap"
@@ -119,11 +169,11 @@ planned_rfcs:
       - "RFC 8620"
     notes: "JMAP sharing/ACL mapping; revisit alongside draft-pot-caldav-sharing if multi-user sharing becomes a priority."
 
-  - spec: "RFC 7809"
-    title: "Calendaring Extensions to WebDAV (CalDAV): Time Zones by Reference"
+  - spec: "RFC 7808"
+    title: "Time Zone Data Distribution Service (TZDIST)"
     track: "caldav"
     priority: "out_of_scope"
     state: "out_of_scope"
-    spec_url: "https://datatracker.ietf.org/doc/html/rfc7809"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc7808"
     blocked_by: []
-    notes: "Optional optimization allowing clients to omit VTIMEZONE definitions."
+    notes: "Companion HTTP/JSON tzdata service for RFC 7809 CALDAV:timezone-service-set; not required for core RFC 7809 IANA TZID exchange."
