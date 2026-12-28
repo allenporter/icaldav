@@ -93,6 +93,8 @@ class CalendarQuery:
     prop_mode: PropfindMode = PropfindMode.PROP
     timezone: str | None = None
     """Optional raw iCalendar payload from `<CALDAV:timezone>` (RFC 4791 §9.8)."""
+    timezone_id: str | None = None
+    """Optional time zone identifier from `<CALDAV:timezone-id>` (RFC 7809 §6.2)."""
     calendar_data_spec: CalendarDataSpec | None = None
     """Optional partial-retrieval directives from `<CALDAV:calendar-data>` (RFC 4791 §9.6)."""
 

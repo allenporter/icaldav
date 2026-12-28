@@ -20,6 +20,7 @@ from icaldav.engine.report_capabilities import (
     ORDINARY_RESOURCE_REPORTS,
     REGULAR_COLLECTION_REPORTS,
 )
+from icaldav.engine.validation import extract_calendar_timezone_id
 from icaldav.protocol import (
     CALDAV,
     CALENDAR_CONTENT_TYPE,
@@ -47,7 +48,7 @@ from icaldav.webdav.engine.property_specs import (
     merge_property_specs,
     resolve_displayname,
 )
-from icaldav.webdav.protocol import DAV, DavProp
+from icaldav.webdav.protocol import DAV, DavProp, decode_plain_text_property_value
 from icaldav.webdav.store.principals import WebDavPrincipal
 from icaldav.webdav.store.types import CollectionMeta, PropertyTag, ResourceMeta
 
@@ -57,6 +58,22 @@ _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
 _DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _EMAIL_TAG = PropertyTag(DAV, "email")
 _CALENDAR_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
+_CALENDAR_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)
+
+
+def _resolve_calendar_timezone_id(ctx: WebDavResourceTarget) -> str | None:
+    """Resolve `CALDAV:calendar-timezone-id` from stored `CALDAV:calendar-timezone` (RFC 7809 §3.1.5)."""
+    if ctx.collection_kind != CalDavTag.CALENDAR or not ctx.custom_properties:
+        return None
+    raw_tz = ctx.custom_properties.get(_CALENDAR_TIMEZONE_TAG)
+    if not raw_tz:
+        return None
+    try:
+        return extract_calendar_timezone_id(decode_plain_text_property_value(raw_tz))
+    except ValueError:
+        return None
+
+
 _CALENDAR_USER_ADDRESS_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET
 )
@@ -241,6 +258,11 @@ def build_caldav_property_specs(
             collection_only=True,
         ),
         PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE): PropertySpec(
+            include_in_allprop=False,
+            collection_only=True,
+        ),
+        PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID): PropertySpec(
+            resolver=_resolve_calendar_timezone_id,
             include_in_allprop=False,
             collection_only=True,
         ),

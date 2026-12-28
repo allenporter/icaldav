@@ -15,8 +15,8 @@ from icaldav.engine.reports import (
     evaluate_calendar_query,
     evaluate_sync_collection,
     resolve_collection_default_tz,
+    resolve_query_timezone,
 )
-from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.server.collections import (
     filter_collection_resources,
     report_read_transaction,
@@ -77,7 +77,7 @@ def _calendar_query_required_privileges(
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
     """Validate filter tree, calendar-data spec, and optional request timezone."""
     validate_comp_filter(query.comp_filter)
-    tz = parse_calendar_timezone(query.timezone) if query.timezone is not None else None
+    tz = resolve_query_timezone(query)
     validate_calendar_data_spec_http(query.calendar_data_spec)
     return tz
 

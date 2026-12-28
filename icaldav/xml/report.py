@@ -84,6 +84,7 @@ _CALDAV_TEXT_MATCH = _C(CalDavFilterTag.TEXT_MATCH)
 _CALDAV_PROP_FILTER = _C(CalDavFilterTag.PROP_FILTER)
 _CALDAV_COMP_FILTER = _C(CalDavFilterTag.COMP_FILTER)
 _CALDAV_TIMEZONE = _C(CalDavFilterTag.TIMEZONE)
+_CALDAV_TIMEZONE_ID = _C(CalDavFilterTag.TIMEZONE_ID)
 _CALDAV_CALENDAR_DATA = _C(CalDavProp.CALENDAR_DATA)
 
 _DAV_ALLPROP = _D(DavTag.ALLPROP)
@@ -91,7 +92,14 @@ _DAV_PROPNAME = _D(DavTag.PROPNAME)
 _DAV_GETETAG = _D(DavProp.GETETAG)
 
 _ALLOWED_QUERY_CHILDREN = frozenset(
-    {_DAV_ALLPROP, _DAV_PROPNAME, DAV_PROP, _CALDAV_FILTER, _CALDAV_TIMEZONE}
+    {
+        _DAV_ALLPROP,
+        _DAV_PROPNAME,
+        DAV_PROP,
+        _CALDAV_FILTER,
+        _CALDAV_TIMEZONE,
+        _CALDAV_TIMEZONE_ID,
+    }
 )
 _ALLOWED_MULTIGET_CHILDREN = frozenset(
     {_DAV_ALLPROP, _DAV_PROPNAME, DAV_PROP, DAV_HREF}
@@ -154,12 +162,32 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
             "calendar-query REPORT missing required <C:filter>/<C:comp-filter>"
         )
     comp_filter = parse_calendar_filter(filter_elem)
-    timezone = r.opt_text(_CALDAV_TIMEZONE, strip=False, label="CALDAV:timezone")
+    tz_choice = r.opt_one_of(
+        _CALDAV_TIMEZONE,
+        _CALDAV_TIMEZONE_ID,
+        label="of CALDAV:timezone or CALDAV:timezone-id",
+    )
+    timezone: str | None = None
+    timezone_id: str | None = None
+    if tz_choice is not None:
+        tz_tag, tz_elem = tz_choice
+        if list(tz_elem):
+            label = (
+                "CALDAV:timezone"
+                if tz_tag == _CALDAV_TIMEZONE
+                else "CALDAV:timezone-id"
+            )
+            raise ValueError(f"{label} must contain text only, not child elements")
+        if tz_tag == _CALDAV_TIMEZONE:
+            timezone = tz_elem.text or ""
+        else:
+            timezone_id = tz_elem.text or ""
     return CalendarQuery(
         props=props,
         prop_mode=prop_mode,
         comp_filter=comp_filter,
         timezone=timezone,
+        timezone_id=timezone_id,
         calendar_data_spec=cal_data_spec,
     )
 

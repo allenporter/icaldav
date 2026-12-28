@@ -44,6 +44,9 @@ class CalDavProp(StrEnum):
     CALENDAR_TIMEZONE = "calendar-timezone"
     """iCalendar VTIMEZONE component specifying default timezone for a calendar collection. RFC 4791 §5.2.2."""
 
+    CALENDAR_TIMEZONE_ID = "calendar-timezone-id"
+    """Time zone identifier specifying default timezone for a calendar collection. RFC 7809 §5.2."""
+
     CALENDAR_HOME_SET = "calendar-home-set"
     """Base directory URL where a user's calendar collections reside. RFC 4791 §6.2.1."""
 
@@ -125,6 +128,9 @@ class CalDavFilterTag(StrEnum):
     TIMEZONE = "timezone"
     """Request-scoped VTIMEZONE for floating/DATE resolution in calendar-query. RFC 4791 §9.8."""
 
+    TIMEZONE_ID = "timezone-id"
+    """Request-scoped time zone identifier for floating/DATE resolution in calendar-query. RFC 7809 §6.2."""
+
 
 class CalDavDataTag(StrEnum):
     """Standard CalDAV partial-retrieval XML element local tag names (RFC 4791 §9.6)."""
@@ -199,6 +205,9 @@ class CalDavError(StrEnum):
 
     VALID_CALENDAR_DATA = "valid-calendar-data"
     """Calendar data is not valid iCalendar syntax or violates VTIMEZONE rules. RFC 4791 §5.3.2.1."""
+
+    VALID_TIMEZONE = "valid-timezone"
+    """Time zone identifier or definition is not known or valid on the server. RFC 7809 §3.1.4–§3.1.6."""
 
     VALID_CALENDAR_OBJECT_RESOURCE = "valid-calendar-object-resource"
     """Calendar data violates RFC 4791 §4.1 calendar object resource rules. RFC 4791 §5.3.2.1."""

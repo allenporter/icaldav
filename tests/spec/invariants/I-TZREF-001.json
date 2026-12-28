@@ -1,0 +1,308 @@
+{
+  "id": "I-TZREF-001",
+  "title": "CALDAV:calendar-timezone-id Bidirectional Sync, Allprop Exclusion, and Precondition Rejection",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7809,
+      "section": "3.1.5",
+      "line_start": 309,
+      "line_end": 317,
+      "quote": "This WebDAV property MUST be present on all resources that also support the CALDAV:calendar-timezone WebDAV property.  Its value MUST match the value of the \"TZID\" iCalendar property in the \"VTIMEZONE\" component in the CALDAV:calendar-timezone WebDAV property on the same resource.  The server MUST accept clients that set either the CALDAV:calendar-timezone or the CALDAV:calendar-timezone-id, and it MUST adjust the value of the alternate property to reflect any changes."
+    },
+    {
+      "rfc": 7809,
+      "section": "3.1.5",
+      "line_start": 322,
+      "line_end": 325,
+      "quote": "If a client attempts to update the CALDAV:calendar-timezone-id with a value that does not correspond to a time zone that is known to the server, the server MUST reject the property update using a CALDAV:valid-timezone pre-condition error."
+    },
+    {
+      "rfc": 7809,
+      "section": "5.2",
+      "line_start": 471,
+      "line_end": 474,
+      "quote": "Conformance:  This property SHOULD be defined on all resources where the CALDAV:calendar-timezone property is also defined.  If defined, it SHOULD NOT be returned by a \"PROPFIND\" DAV:allprop request (as defined in Section 14.2 of [RFC4918])."
+    }
+  ],
+  "statement": "CALDAV:calendar-timezone-id MUST be exposed on every resource supporting CALDAV:calendar-timezone with PCDATA matching the TZID of CALDAV:calendar-timezone, MUST synchronize bidirectionally when either property is set or removed, MUST reject unknown time zone identifiers with 403/409/412 <CALDAV:valid-timezone/> leaving prior state unchanged, and MUST follow CalPropAllpropMode for bare DAV:allprop retrieval.",
+  "rationale": "Clients using time zones by reference depend on CALDAV:calendar-timezone-id and CALDAV:calendar-timezone staying strictly synchronized and on unknown TZIDs failing loudly with CALDAV:valid-timezone so they can fall back to sending a full VTIMEZONE.",
+  "check": "tzref_calendar_timezone_id",
+  "positive_examples": [
+    {
+      "name": "set-timezone-id-synthesizes-matching-calendar-timezone",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "expected_tzid": "America/New_York",
+        "removed": false
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 200,
+        "tzid_text": "America/New_York",
+        "tzid_has_child_elements": false,
+        "tz_prop_status": 200,
+        "tz_vtimezone_tzid": "America/New_York"
+      }
+    },
+    {
+      "name": "remove-timezone-id-clears-both-properties",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "removed": true
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 404,
+        "tz_prop_status": 404
+      }
+    },
+    {
+      "name": "unknown-timezone-id-rejected-with-valid-timezone",
+      "operation": {
+        "kind": "timezone_id_invalid"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-timezone"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "timezone-id-excluded-from-bare-allprop-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "timezone_id_allprop",
+        "bare_allprop": true
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "timezone-id-included-in-bare-allprop-under-may-include-mode",
+      "policy_modes": {"calprop_allprop_mode": "MAY_INCLUDE"},
+      "operation": {
+        "kind": "timezone_id_allprop",
+        "bare_allprop": true
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}calendar-timezone-id"
+        ]
+      }
+    },
+    {
+      "name": "timezone-id-returned-when-explicitly-included-with-allprop",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "timezone_id_allprop",
+        "bare_allprop": false
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}calendar-timezone-id"
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "sync-wrong-http-status",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "expected_tzid": "America/New_York",
+        "removed": false
+      },
+      "response": {
+        "status": 200,
+        "tzid_prop_status": 200,
+        "tzid_text": "America/New_York",
+        "tzid_has_child_elements": false,
+        "tz_prop_status": 200,
+        "tz_vtimezone_tzid": "America/New_York"
+      }
+    },
+    {
+      "name": "sync-removed-still-returns-timezone-id",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "removed": true
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 200,
+        "tz_prop_status": 404
+      }
+    },
+    {
+      "name": "sync-removed-still-returns-calendar-timezone",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "removed": true
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 404,
+        "tz_prop_status": 200
+      }
+    },
+    {
+      "name": "sync-timezone-id-missing-404",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "expected_tzid": "America/New_York",
+        "removed": false
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 404,
+        "tzid_text": "America/New_York",
+        "tzid_has_child_elements": false,
+        "tz_prop_status": 200,
+        "tz_vtimezone_tzid": "America/New_York"
+      }
+    },
+    {
+      "name": "sync-calendar-timezone-missing-404",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "expected_tzid": "America/New_York",
+        "removed": false
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 200,
+        "tzid_text": "America/New_York",
+        "tzid_has_child_elements": false,
+        "tz_prop_status": 404,
+        "tz_vtimezone_tzid": "America/New_York"
+      }
+    },
+    {
+      "name": "sync-timezone-id-has-child-elements",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "expected_tzid": "America/New_York",
+        "removed": false
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 200,
+        "tzid_text": "America/New_York",
+        "tzid_has_child_elements": true,
+        "tz_prop_status": 200,
+        "tz_vtimezone_tzid": "America/New_York"
+      }
+    },
+    {
+      "name": "sync-timezone-id-text-mismatch",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "expected_tzid": "America/New_York",
+        "removed": false
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 200,
+        "tzid_text": "Europe/London",
+        "tzid_has_child_elements": false,
+        "tz_prop_status": 200,
+        "tz_vtimezone_tzid": "America/New_York"
+      }
+    },
+    {
+      "name": "sync-vtimezone-tzid-mismatch",
+      "operation": {
+        "kind": "timezone_id_sync",
+        "expected_tzid": "America/New_York",
+        "removed": false
+      },
+      "response": {
+        "status": 207,
+        "tzid_prop_status": 200,
+        "tzid_text": "America/New_York",
+        "tzid_has_child_elements": false,
+        "tz_prop_status": 200,
+        "tz_vtimezone_tzid": "Europe/London"
+      }
+    },
+    {
+      "name": "invalid-timezone-id-wrong-http-status",
+      "operation": {"kind": "timezone_id_invalid"},
+      "response": {
+        "status": 400,
+        "prop_status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-timezone"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "invalid-timezone-id-accepted-200",
+      "operation": {"kind": "timezone_id_invalid"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-timezone"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "invalid-timezone-id-missing-precondition",
+      "operation": {"kind": "timezone_id_invalid"},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": []
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "invalid-timezone-id-mutates-prior-state",
+      "operation": {"kind": "timezone_id_invalid"},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-timezone"]
+      },
+      "after": {"unchanged": false}
+    },
+    {
+      "name": "allprop-wrong-http-status",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "timezone_id_allprop", "bare_allprop": true},
+      "response": {
+        "status": 200,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    },
+    {
+      "name": "allprop-leaks-timezone-id-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "timezone_id_allprop", "bare_allprop": true},
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}calendar-timezone-id"
+        ]
+      }
+    },
+    {
+      "name": "allprop-include-omits-timezone-id",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "timezone_id_allprop", "bare_allprop": false},
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    }
+  ]
+}

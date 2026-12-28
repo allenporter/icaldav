@@ -15,7 +15,10 @@ from icaldav.engine.property_specs import (
     resolve_caldav_supported_reports,
 )
 from icaldav.engine.time_range import InvalidFilterError
-from icaldav.engine.validation import InvalidCalendarTimezoneError
+from icaldav.engine.validation import (
+    InvalidCalendarTimezoneError,
+    InvalidCalendarTimezoneIdError,
+)
 from icaldav.protocol import (
     CALDAV,
     CALDAV_COMPLIANCE_CLASS,
@@ -50,6 +53,9 @@ _CALDAV_ERROR_MAPPERS: dict[type[Exception], DomainErrorMapper] = {
     ),
     InvalidCalendarTimezoneError: lambda _err, _bp: dav_error_response(
         CALDAV, CalDavError.VALID_CALENDAR_DATA
+    ),
+    InvalidCalendarTimezoneIdError: lambda _err, _bp: dav_error_response(
+        CALDAV, CalDavError.VALID_TIMEZONE
     ),
     UnsupportedCalendarDataError: lambda _err, _bp: dav_error_response(
         CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA

@@ -62,15 +62,19 @@ sections:
     requirements:
       - id: "REQ-7809-3-1-5-1"
         summary: "Must expose CALDAV:calendar-timezone-id on all resources supporting CALDAV:calendar-timezone, synchronized bidirectionally with CALDAV:calendar-timezone and omitted from DAV:allprop."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Setting either CALDAV:calendar-timezone or CALDAV:calendar-timezone-id must keep the alternate property synchronized."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-TZREF-001"]
+        diff_pbt_not_applicable: "Single-property TZID synchronization and allprop exclusion; deterministic compliance matrix suffices."
+        details: "CALDAV:calendar-timezone-id is resolved live from stored CALDAV:calendar-timezone (omitted from bare DAV:allprop) and synchronized via PROPPATCH and MKCALENDAR using ical.timezone.Timezone.from_tzif; verified by I-TZREF-001 compliance tests."
 
       - id: "REQ-7809-3-1-5-2"
         summary: "Must reject unknown CALDAV:calendar-timezone-id property updates with a CALDAV:valid-timezone precondition error."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Requires CALDAV:valid-timezone precondition error on PROPPATCH/MKCALENDAR when TZID is unknown."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-TZREF-001"]
+        diff_pbt_not_applicable: "Static IANA TZID validation and precondition rejection; deterministic compliance matrix suffices."
+        details: "validate_calendar_collection_props rejects unknown TZIDs and conflicting CALDAV:calendar-timezone / CALDAV:calendar-timezone-id pairs with 403 <CALDAV:valid-timezone/> leaving prior state intact; verified by I-TZREF-001 compliance tests."
 
   - id: "3.1.6"
     title: "Support of Time Zone Identifiers in CALDAV:calendar-query REPORT"
@@ -78,15 +82,19 @@ sections:
     requirements:
       - id: "REQ-7809-3-1-6-1"
         summary: "Must support CALDAV:timezone-id XML element in CALDAV:calendar-query REPORT as an alternative to CALDAV:timezone."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Requires parsing CALDAV:timezone-id in calendar-query XML, enforcing RFC 7809 §6.1 DTD mutual exclusion with CALDAV:timezone, and resolving the IANA time zone for floating time-range evaluation."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-TZREF-002"]
+        diff_pbt_not_applicable: "Single-element TZID parsing and DTD mutual exclusion delegating to shared time-range evaluator; deterministic compliance matrix suffices."
+        details: "parse_calendar_query parses mutually exclusive <CALDAV:timezone> | <CALDAV:timezone-id> (400 if both present or child elements present) and resolves IANA ZoneInfo for floating/DATE time-range evaluation; verified by I-TZREF-002 compliance tests."
 
       - id: "REQ-7809-3-1-6-2"
         summary: "Must reject unknown CALDAV:timezone-id values in CALDAV:calendar-query REPORT with a CALDAV:valid-timezone precondition error."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Not yet implemented. Requires emitting 403/412 with <CALDAV:valid-timezone/> when CALDAV:timezone-id is unknown."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-TZREF-002"]
+        diff_pbt_not_applicable: "Static IANA TZID precondition rejection; deterministic compliance matrix suffices."
+        details: "resolve_query_timezone validates CALDAV:timezone-id before Depth: 0 early return and raises InvalidCalendarTimezoneIdError mapped to 403 <CALDAV:valid-timezone/>; verified by I-TZREF-002 compliance tests."
 
   - id: "4"
     title: "New Client Behavior"
