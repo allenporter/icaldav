@@ -126,7 +126,7 @@ For the July 2026 OAuth 2.0 PKCE, callback state, and `AuthStore` review, see [s
 
 | Invariant | Enforcement Point |
 | :--- | :--- |
-| Router refuses to start if `acl_store` is configured without `auth` or `default_user` (or without `principal_store`) | `WebDavRouter.__init__()` in `icaldav/webdav/server/router.py` |
+| Router refuses to start if `acl_store` is configured without `auth`/`default_user` or `principal_store`, or if `principal_store` is paired with an `AclStore`/auth config without active `acl_store` | `WebDavRouter.__init__()` in `icaldav/webdav/server/router.py` |
 | `dict_basic_verifier` and `dict_bearer_verifier` compare SHA-256 digests with `hmac.compare_digest` | `icaldav/webdav/server/auth.py` |
 | Multiple `Authorization` headers or malformed Basic/Bearer headers are rejected with `401` | `create_auth_middleware()` in `icaldav/webdav/server/auth.py` |
 | `request.raw_path` is validated and single-decoded once in middleware before handlers run | `create_path_validation_middleware()` in `icaldav/webdav/server/http.py` |
