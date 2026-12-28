@@ -17,6 +17,14 @@ def collection_href(path: CollectionPath) -> str:
     return "/" if path.canonical == "/" else f"{path.canonical}/"
 
 
+def segments_path(segments: Sequence[str], *, trailing_slash: bool = False) -> str:
+    """Format decoded path segments into a canonical path (`'/'` when empty)."""
+    if not segments:
+        return "/"
+    joined = f"/{'/'.join(segments)}"
+    return f"{joined}/" if trailing_slash else joined
+
+
 def normalize_base_path(base_path: str) -> str:
     """Validate and normalize a decoded mount prefix (e.g. `'/dav/'` -> `'/dav'`, `'/'` -> `''`).
 
@@ -84,11 +92,11 @@ def is_same_origin_url(
 
 
 def _format_local_segments(segments: list[str]) -> str:
-    if not segments:
-        return "/"
-    if segments[0] == "principals" or len(segments) == 1:
-        return f"/{'/'.join(segments)}/"
-    return f"/{'/'.join(segments)}"
+    return segments_path(
+        segments,
+        trailing_slash=bool(segments)
+        and (segments[0] == "principals" or len(segments) == 1),
+    )
 
 
 def normalize_decoded_local_path(raw_path: str) -> str | None:

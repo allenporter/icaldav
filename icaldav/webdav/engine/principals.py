@@ -35,6 +35,42 @@ def build_principal_group_snapshot(
     )
 
 
+def build_transitive_group_membership(
+    principals: Sequence[WebDavPrincipal],
+) -> dict[str, frozenset[str]]:
+    """Compute transitive group membership per normalized principal href from one snapshot."""
+    direct_parents: dict[str, set[str]] = {}
+    for group in principals:
+        group_path = normalize_principal_href(group.principal_path)
+        for member in group.group_members:
+            direct_parents.setdefault(normalize_principal_href(member), set()).add(
+                group_path
+            )
+    groups_by_href: dict[str, frozenset[str]] = {}
+    for principal in principals:
+        start = normalize_principal_href(principal.principal_path)
+        visited: set[str] = set()
+        stack = list(direct_parents.get(start, ()))
+        while stack:
+            parent = stack.pop()
+            if parent == start or parent in visited:
+                continue
+            visited.add(parent)
+            stack.extend(direct_parents.get(parent, ()))
+        groups_by_href[start] = frozenset(visited)
+    return groups_by_href
+
+
+async def load_transitive_group_membership(
+    principal_store: WebDavPrincipalStore | None,
+) -> dict[str, frozenset[str]]:
+    """Load transitive group membership per normalized principal href from `principal_store`."""
+    if principal_store is None:
+        return {}
+    # Compute transitive membership from one snapshot to avoid N+1 reads under lock.
+    return build_transitive_group_membership(await principal_store.list_principals())
+
+
 def principal_display_name(principal: WebDavPrincipal) -> str:
     """Return a non-empty display name for `principal`, falling back to `user_id` (RFC 3744 §4)."""
     return (principal.display_name or "").strip() or principal.user_id

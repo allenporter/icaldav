@@ -9,7 +9,11 @@ from typing import Protocol, runtime_checkable
 from aiohttp import web
 
 from icaldav.webdav.engine.expand import ExpandLimitError
-from icaldav.webdav.engine.paths import collection_href, normalize_base_path
+from icaldav.webdav.engine.paths import (
+    collection_href,
+    normalize_base_path,
+    segments_path,
+)
 from icaldav.webdav.engine.principal_reports import UnsupportedReportError
 from icaldav.webdav.engine.principal_search import PrincipalCollectionPrivilegeError
 from icaldav.webdav.engine.property_specs import merge_property_specs
@@ -346,7 +350,7 @@ class WebDavRouter:
         if (handler := self._static_handlers.get(request.method)) is not None:
             return await handler(request)
         if (priv := _METHOD_NOT_ALLOWED_PRIV.get(request.method)) is not None:
-            href = f"/{'/'.join(segments)}/" if segments else "/"
+            href = segments_path(segments, trailing_slash=True)
             await check_privileges(request, self.ctx, [(href, priv)])
         return web.Response(
             status=405,
@@ -357,7 +361,7 @@ class WebDavRouter:
     async def _classify_target(
         self, request: web.Request, segments: tuple[str, ...]
     ) -> tuple[RequestTarget, bool]:
-        norm_path = f"/{'/'.join(segments)}"
+        norm_path = segments_path(segments)
         has_trailing_slash = request_has_trailing_slash(request)
         coll_exists = (
             await self.ctx.store.get_collection_meta(CollectionPath(path=norm_path))
