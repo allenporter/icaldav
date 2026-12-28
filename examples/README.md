@@ -26,7 +26,15 @@ In Terminal 2:
 icaldav client propfind http://127.0.0.1:8080/work
 ```
 
-### 3. Upload Sample Events (`PUT`)
+### 3. Upload Sample Events (`PUT` vs `calendar add-event`)
+
+> **Note:** `icaldav client put` sends the raw file bytes as-is without validating or synthesizing RFC 5545 fields (such as `DTSTAMP`, `CREATED`, or `SEQUENCE`), so the uploaded payload may not be strictly valid iCalendar. To normalize and populate those fields on the fly via `CalDavCalendar`, use `icaldav calendar add-event --file` / `add-todo --file` instead:
+> ```bash
+> icaldav calendar add-event http://127.0.0.1:8080/work/ --file examples/work_meeting.ics
+> icaldav calendar add-todo http://127.0.0.1:8080/work/ --file examples/todo_task.ics
+> ```
+
+Raw `PUT` upload:
 ```bash
 # Upload work meeting
 icaldav client put http://127.0.0.1:8080/work/meeting.ics examples/work_meeting.ics

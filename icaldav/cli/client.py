@@ -76,7 +76,15 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
     add_client_auth_flags(get_parser)
 
     put_parser = client_subparsers.add_parser(
-        "put", help="Upload raw .ics calendar resource file"
+        "put",
+        help="Upload raw .ics bytes as-is (no validation or DTSTAMP synthesis)",
+        description=(
+            "Upload a local .ics file verbatim via HTTP PUT without validating "
+            "or populating RFC 5545 fields (such as UID, DTSTAMP, CREATED, or "
+            "SEQUENCE). The uploaded file may not be valid iCalendar; use "
+            "'icaldav calendar add-event --file' or 'add-todo --file' for "
+            "store-style mutations."
+        ),
     )
     put_parser.add_argument("url", help="Target calendar resource URL")
     put_parser.add_argument("file", type=Path, help="Path to local .ics file to upload")

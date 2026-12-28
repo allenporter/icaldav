@@ -35,7 +35,8 @@ CLI Command Reference & Usage Examples:
      $ icaldav client mkcalendar URL [--name NAME] [--description DESC] [--component VEVENT]
    - GET (Fetch Calendar Object Resource):
      $ icaldav client get URL [-u USER] [-p PASS] [--token TOKEN]
-   - PUT (Upload Calendar Object Resource File):
+   - PUT (Upload Raw Calendar Object Resource File As-Is; does not validate or
+     add UID/DTSTAMP — use `icaldav calendar add-event/add-todo` for store-style writes):
      $ icaldav client put URL FILE.ics [-u USER] [-p PASS] [--token TOKEN]
    - DELETE (Delete Calendar Resource):
      $ icaldav client delete URL [-u USER] [-p PASS] [--token TOKEN]
