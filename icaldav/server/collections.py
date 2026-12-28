@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
+from datetime import UTC, tzinfo
 
 from aiohttp import web
 
+from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.property_specs import load_calendar_resource_target
-from icaldav.engine.reports import calendar_query_metadata_flags
+from icaldav.engine.reports import (
+    calendar_query_metadata_flags,
+    resolve_collection_default_tz,
+)
 from icaldav.server.context import ServerContext
 from icaldav.server.http import collection_ancestors
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
@@ -16,7 +22,12 @@ from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DAV, DavError
-from icaldav.webdav.server.access import filter_hrefs_by_privileges
+from icaldav.webdav.server.access import (
+    check_privileges,
+    current_user,
+    filter_hrefs_by_privileges,
+    resolve_owner_href,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, RequestTarget
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
@@ -67,6 +78,35 @@ async def filter_collection_resources(
         require_all=require_all,
     )
     return [res for res in resources if res.href in allowed]
+
+
+@asynccontextmanager
+async def report_read_transaction(
+    ctx: ServerContext,
+    webdav_ctx: WebDavContext,
+    request: web.Request,
+    target_href: str,
+    required_privs: Sequence[PropertyTag],
+) -> AsyncGenerator[tuple[str | None, str | None]]:
+    """Resolve caller/owner identity, open a read transaction, and enforce `required_privs`."""
+    user_id = current_user(request)
+    owner_href = await resolve_owner_href(webdav_ctx)
+    async with ctx.store.transaction(write=False):
+        await check_privileges(
+            request, webdav_ctx, [(target_href, priv) for priv in required_privs]
+        )
+        yield user_id, owner_href
+
+
+async def resolve_report_default_tz(
+    ctx: ServerContext,
+    coll: CollectionPath,
+    spec: CalendarDataSpec | None,
+) -> tzinfo:
+    """Return the collection default timezone when `spec` needs timezone expansion, else UTC."""
+    if spec is None or not spec.needs_timezone:
+        return UTC
+    return await resolve_collection_default_tz(ctx.store, coll)
 
 
 async def snapshot_report_targets(

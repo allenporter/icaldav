@@ -19,7 +19,9 @@ from icaldav.engine.reports import (
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.server.collections import (
     filter_collection_resources,
+    report_read_transaction,
     require_calendar_collection,
+    resolve_report_default_tz,
     snapshot_report_targets,
 )
 from icaldav.server.context import ServerContext
@@ -39,8 +41,6 @@ from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, SyncLevel
 from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
-    current_user,
-    resolve_owner_href,
 )
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.handlers.report import parse_report_or_deny
@@ -137,7 +137,6 @@ class ReportHandler:
         )
         req_target = request.get(REQUEST_TARGET_KEY)
         is_leaf = req_target is not None and req_target.is_leaf
-        user_id = current_user(request)
         requested_props = (
             calendar_query_props(query.props)
             if query.prop_mode == PropfindMode.PROP
@@ -146,12 +145,10 @@ class ReportHandler:
         required_privs = _calendar_query_required_privileges(
             query.prop_mode, requested_props
         )
-        owner_href = await resolve_owner_href(webdav_ctx)
 
-        async with self.ctx.store.transaction(write=False):
-            await check_privileges(
-                request, webdav_ctx, [(target_href, priv) for priv in required_privs]
-            )
+        async with report_read_transaction(
+            self.ctx, webdav_ctx, request, target_href, required_privs
+        ) as (user_id, owner_href):
             # RFC 4918 §10.2: ignore Depth on leaf targets and evaluate the target resource itself.
             effective_depth = Depth.ONE if is_leaf else parse_depth_header(request)
             await evaluate_if_header(
@@ -207,11 +204,10 @@ class ReportHandler:
         target_href, query = await parse_report_or_deny(
             request, webdav_ctx, parse_sync_collection, body_bytes
         )
-        user_id = current_user(request)
-        owner_href = await resolve_owner_href(webdav_ctx)
 
-        async with self.ctx.store.transaction(write=False):
-            await check_privileges(request, webdav_ctx, [(target_href, _READ_PRIV)])
+        async with report_read_transaction(
+            self.ctx, webdav_ctx, request, target_href, (_READ_PRIV,)
+        ) as (user_id, owner_href):
             parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
             if query.sync_level not in (SyncLevel.ONE, SyncLevel.INFINITE):
                 return web.Response(
@@ -241,10 +237,11 @@ class ReportHandler:
                 user_id,
                 owner_href,
             )
-            spec = query.calendar_data_spec
-            default_tz: tzinfo = (
-                await resolve_collection_default_tz(self.ctx.store, coll)
-                if matched and spec is not None and spec.needs_timezone
+            default_tz = (
+                await resolve_report_default_tz(
+                    self.ctx, coll, query.calendar_data_spec
+                )
+                if matched
                 else UTC
             )
 
