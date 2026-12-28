@@ -65,11 +65,10 @@ from icaldav.webdav.server.policy import (
 )
 from icaldav.webdav.store.principals import WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
-    AclStore,
-    LockStore,
-    PropertyStore,
-    SyncStore,
+    WebDavStorage,
+    WebDavStorageProvider,
     WebDavStore,
+    resolve_storage,
 )
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -180,12 +179,8 @@ class WebDavRouter:
 
     def __init__(
         self,
-        store: WebDavStore,
+        storage: WebDavStorage | WebDavStorageProvider | WebDavStore,
         *,
-        property_store: PropertyStore | None = None,
-        lock_store: LockStore | None = None,
-        acl_store: AclStore | None = None,
-        sync_store: SyncStore | None = None,
         principal_store: WebDavPrincipalStore | None = None,
         policy: WebDavPolicy | None = None,
         extensions: WebDavExtensions | None = None,
@@ -199,7 +194,13 @@ class WebDavRouter:
         base_path: str = "",
         observers: Sequence[MutationObserver] = (),
     ) -> None:
-        """Initialize the router with a `WebDavStore`, optional sidecars, auth, policy, and extensions.
+        """Initialize the router with a `WebDavStorage`, all-in-one store, or bare `WebDavStore`.
+
+        All-in-one stores implementing `WebDavStorageProvider` (such as
+        `SQLiteStore` and `FilesystemStore`) enable properties, locks, and sync
+        automatically via `as_storage()`, and enable ACLs when `principal_store`
+        is provided. Pass a `WebDavStorage(...)` bundle explicitly to customize
+        capabilities or compose standalone sidecars.
 
         `base_path` is an optional decoded path-absolute mount prefix (e.g.
         `"/dav"`). Outbound `<DAV:href>` values are prefixed while store and ACL
@@ -210,10 +211,9 @@ class WebDavRouter:
         `observers` registers optional `MutationObserver` instances notified
         after committed mutations (see `MutationObserver` and `guides/server.md`).
 
-        Raises `ValueError` if `base_path` is invalid, if `acl_store` is configured
+        Raises `ValueError` if `base_path` is invalid, if ACLs are active
         without either `auth` or `default_user` (since ACLs fail closed with 403
-        for anonymous callers), or if `acl_store` is configured without
-        `principal_store`.
+        for anonymous callers), or if ACLs are active without `principal_store`.
         """
         validate_router_args(
             max_resource_size=max_resource_size,
@@ -221,11 +221,12 @@ class WebDavRouter:
             auth=auth,
             default_user=default_user,
         )
-        if acl_store is not None and principal_store is None:
-            raise ValueError("acl_store requires principal_store")
-        if acl_store is not None and auth is None and default_user is None:
+        resolved = resolve_storage(storage, enable_acls=principal_store is not None)
+        if resolved.acls is not None and principal_store is None:
+            raise ValueError("WebDavStorage.acls requires principal_store")
+        if resolved.acls is not None and auth is None and default_user is None:
             raise ValueError(
-                "ACL enforcement is active (acl_store is configured) with neither "
+                "ACL enforcement is active (WebDavStorage.acls is configured) with neither "
                 "auth nor default_user; every request would fail closed with 403. "
                 "Pass auth=HttpAuthConfig(...) for authenticated/anonymous access or "
                 "default_user='...' for single-user mode."
@@ -237,14 +238,15 @@ class WebDavRouter:
         self.auth = auth
         self.base_path = normalized_base_path
         self.ctx = WebDavContext(
-            store=store,
+            store=resolved.files,
             policy=resolved_policy,
             extensions=resolved_extensions,
             property_specs=merge_property_specs(resolved_extensions.property_specs),
-            property_store=property_store,
-            lock_store=lock_store,
-            acl_store=acl_store,
-            sync_store=sync_store,
+            property_store=resolved.properties,
+            lock_store=resolved.locks,
+            acl_store=resolved.acls,
+            sync_store=resolved.sync,
+            transaction=resolved.transaction,
             principal_store=principal_store,
             max_resource_size=max_resource_size,
             owner_href=normalize_owner_href(owner_href),
@@ -462,27 +464,41 @@ class WebDavRouter:
         return await self._dispatch_target(request, target, coll_exists=coll_exists)
 
     async def _close_stores(self, _app: web.Application) -> None:
-        try:
-            await self.ctx.store.close()
-        finally:
-            principal_store = self.ctx.principal_store
-            if (
-                principal_store is not None
-                and principal_store is not self.ctx.store
-                and isinstance(principal_store, _Closable)
-            ):
-                result = principal_store.close()
+        candidates: tuple[object, ...] = (
+            self.ctx.store,
+            self.ctx.property_store,
+            self.ctx.lock_store,
+            self.ctx.acl_store,
+            self.ctx.sync_store,
+            self.ctx.principal_store,
+            self.ctx.transaction,
+        )
+        seen: set[int] = set()
+        first_err: BaseException | None = None
+        for obj in candidates:
+            if obj is None or id(obj) in seen or not isinstance(obj, _Closable):
+                continue
+            seen.add(id(obj))
+            try:
+                result = obj.close()
                 if inspect.isawaitable(result):
                     await result
+            except BaseException as err:
+                if first_err is None or (
+                    isinstance(first_err, Exception) and not isinstance(err, Exception)
+                ):
+                    first_err = err
+        if first_err is not None:
+            raise first_err
 
     def create_app(self) -> web.Application:
         """Create and configure an `aiohttp.web.Application` serving WebDAV routes.
 
         When `base_path` is non-empty, bare `""` root routes are also registered
         so `parent.add_subapp(base_path, app)` handles requests with or without
-        a trailing slash. Registers an `on_cleanup` hook that closes `store`
-        (and `principal_store` if distinct and closable) on shutdown, so callers
-        must not read or reuse `:memory:` stores after the application shuts down.
+        a trailing slash. Registers an `on_cleanup` hook that closes every
+        distinct closable store and sidecar wired into the router on shutdown,
+        so callers must not read or reuse `:memory:` stores after shutdown.
         """
         error_mappers = {**_WEBDAV_ERROR_MAPPERS, **self.ctx.extensions.error_mappers}
         middlewares = [
@@ -514,12 +530,8 @@ class WebDavRouter:
 
 
 def create_app(
-    store: WebDavStore,
+    storage: WebDavStorage | WebDavStorageProvider | WebDavStore,
     *,
-    property_store: PropertyStore | None = None,
-    lock_store: LockStore | None = None,
-    acl_store: AclStore | None = None,
-    sync_store: SyncStore | None = None,
     principal_store: WebDavPrincipalStore | None = None,
     policy: WebDavPolicy | None = None,
     extensions: WebDavExtensions | None = None,
@@ -531,20 +543,16 @@ def create_app(
     base_path: str = "",
     observers: Sequence[MutationObserver] = (),
 ) -> web.Application:
-    """Instantiate a `WebDavRouter` `aiohttp.web.Application` for `store`.
+    """Instantiate a `WebDavRouter` `aiohttp.web.Application` for `storage`.
 
     `base_path` specifies an optional decoded path-absolute mount prefix (see
     `WebDavRouter`). `observers` registers optional post-commit `MutationObserver`
-    listeners. Raises `ValueError` if `base_path` is invalid or if
-    `acl_store` is configured without `auth` or `default_user`. The returned app
-    closes `store` (and any distinct closable `principal_store`) on shutdown.
+    listeners. Raises `ValueError` if `base_path` is invalid or if ACLs are
+    active without `principal_store` or `auth`/`default_user`. The returned app
+    closes every distinct closable store and sidecar on shutdown.
     """
     return WebDavRouter(
-        store,
-        property_store=property_store,
-        lock_store=lock_store,
-        acl_store=acl_store,
-        sync_store=sync_store,
+        storage,
         principal_store=principal_store,
         policy=policy,
         extensions=extensions,

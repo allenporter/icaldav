@@ -33,21 +33,22 @@ from icaldav.webdav.server import (
     dict_basic_verifier,
     dict_bearer_verifier,
 )
-from icaldav.webdav.store.memory import MemoryWebDavStore
-from icaldav.webdav.store.memory_sidecars import (
+from icaldav.webdav.store import (
+    CollectionPath,
     MemoryAclStore,
     MemoryLockStore,
     MemoryPropertyStore,
     MemorySyncStore,
-)
-from icaldav.webdav.store.principals import WebDavPrincipal
-from icaldav.webdav.store.sqlite_sidecars import (
+    MemoryWebDavStore,
+    PropertyTag,
+    ResourcePath,
     SQLiteAclStore,
     SQLiteLockStore,
     SQLitePropertyStore,
+    SQLiteSyncStore,
+    WebDavPrincipal,
+    WebDavStorage,
 )
-from icaldav.webdav.store.sqlite_sync_sidecar import SQLiteSyncStore
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import parse_xml
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
 from icaldav.webdav.xml.propfind import (
@@ -158,11 +159,13 @@ async def test_router_base_path_subapp_full_lifecycle(aiohttp_client) -> None:
         require_tls_for_basic=False,
     )
     dav_app = WebDavRouter(
-        store,
-        property_store=props,
-        lock_store=locks,
-        acl_store=acls,
-        sync_store=sync,
+        WebDavStorage(
+            files=store,
+            properties=props,
+            locks=locks,
+            acls=acls,
+            sync=sync,
+        ),
         principal_store=principals,
         auth=auth,
         owner_href="/principals/alice/",
@@ -492,8 +495,7 @@ async def test_router_base_path_subapp_full_lifecycle(aiohttp_client) -> None:
         require_tls_for_basic=False,
     )
     bob_app = WebDavRouter(
-        store,
-        acl_store=acls,
+        WebDavStorage(files=store, acls=acls),
         principal_store=principals,
         auth=bob_auth,
         owner_href="/principals/alice/",
@@ -625,11 +627,13 @@ async def test_same_file_sqlite_sidecars_without_base_do_not_deadlock(
         display_name="Alice",
     )
     router = WebDavRouter(
-        store,
-        property_store=props,
-        lock_store=locks,
-        acl_store=acls,
-        sync_store=sync,
+        WebDavStorage(
+            files=store,
+            properties=props,
+            locks=locks,
+            acls=acls,
+            sync=sync,
+        ),
         principal_store=DictPrincipalStore([alice]),
         default_user="alice",
     )
@@ -706,11 +710,13 @@ async def test_uninitialized_shared_base_sidecars_handle_get_put_and_reserved_co
         display_name="Alice",
     )
     router = WebDavRouter(
-        store,
-        property_store=props,
-        lock_store=locks,
-        acl_store=acls,
-        sync_store=sync,
+        WebDavStorage(
+            files=store,
+            properties=props,
+            locks=locks,
+            acls=acls,
+            sync=sync,
+        ),
         principal_store=DictPrincipalStore([alice]),
         default_user="alice",
     )
@@ -809,8 +815,7 @@ async def test_virtual_principal_collections_reports_acl_if_and_mkcol(
         ),
     )
     router = WebDavRouter(
-        MemoryWebDavStore(),
-        acl_store=acls,
+        WebDavStorage(files=MemoryWebDavStore(), acls=acls),
         principal_store=principals,
         default_user="alice",
         owner_href="/principals/users/alice/",
@@ -895,10 +900,12 @@ async def test_content_location_methods_and_base_path(aiohttp_client) -> None:
         user_id="alice", principal_path="/principals/users/alice/", display_name="Alice"
     )
     router = WebDavRouter(
-        MemoryWebDavStore(),
-        property_store=MemoryPropertyStore(),
-        lock_store=MemoryLockStore(),
-        acl_store=MemoryAclStore(),
+        WebDavStorage(
+            files=MemoryWebDavStore(),
+            properties=MemoryPropertyStore(),
+            locks=MemoryLockStore(),
+            acls=MemoryAclStore(),
+        ),
         principal_store=DictPrincipalStore((alice,)),
         default_user="alice",
         owner_href="/principals/users/alice/",

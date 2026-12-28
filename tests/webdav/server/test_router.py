@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -11,6 +12,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+import icaldav.webdav.store as webdav_store
+from icaldav.store import SQLiteStore
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
@@ -28,18 +31,19 @@ from icaldav.webdav.server import (
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import xml_response
-from icaldav.webdav.store.memory import MemoryWebDavStore
-from icaldav.webdav.store.memory_sidecars import (
+from icaldav.webdav.store import (
+    CollectionPath,
     MemoryAclStore,
     MemoryLockStore,
     MemoryPropertyStore,
     MemorySyncStore,
-)
-from icaldav.webdav.store.principals import WebDavPrincipal
-from icaldav.webdav.store.sqlite_sidecars import (
+    MemoryWebDavStore,
+    PropertyTag,
+    ResourcePath,
     SQLitePropertyStore,
+    WebDavPrincipal,
+    WebDavStorage,
 )
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import parse_xml
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
 from icaldav.webdav.xml.propfind import (
@@ -80,8 +84,8 @@ class _ClosingTrackStore(MemoryWebDavStore):
 
 
 def test_router_rejects_acl_store_without_principal_store() -> None:
-    with pytest.raises(ValueError, match="acl_store requires principal_store"):
-        WebDavRouter(MemoryWebDavStore(), acl_store=MemoryAclStore())
+    with pytest.raises(ValueError, match="WebDavStorage.acls requires principal_store"):
+        WebDavRouter(WebDavStorage(files=MemoryWebDavStore(), acls=MemoryAclStore()))
 
 
 def test_router_rejects_acl_store_without_auth_or_default_user() -> None:
@@ -89,8 +93,7 @@ def test_router_rejects_acl_store_without_auth_or_default_user() -> None:
         ValueError, match=r"auth=HttpAuthConfig\(\.\.\.\).*default_user="
     ):
         WebDavRouter(
-            MemoryWebDavStore(),
-            acl_store=MemoryAclStore(),
+            WebDavStorage(files=MemoryWebDavStore(), acls=MemoryAclStore()),
             principal_store=DictPrincipalStore(()),
         )
 
@@ -147,16 +150,19 @@ async def test_router_closes_sync_principal_store_on_cleanup() -> None:
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "expected_dav"),
+    ("storage", "expected_dav"),
     [
-        ({}, "1"),
-        ({"lock_store": MemoryLockStore()}, "1, 2"),
+        (MemoryWebDavStore(), "1"),
+        (
+            WebDavStorage(files=MemoryWebDavStore(), locks=MemoryLockStore()),
+            "1, 2",
+        ),
     ],
 )
 async def test_options_advertises_enabled_capabilities(
-    aiohttp_client, kwargs: dict, expected_dav: str
+    aiohttp_client, storage: MemoryWebDavStore | WebDavStorage, expected_dav: str
 ) -> None:
-    router = WebDavRouter(MemoryWebDavStore(), **kwargs)
+    router = WebDavRouter(storage)
     client: TestClient = await aiohttp_client(router.create_app())
     resp = await client.options("/")
     assert resp.status == 200
@@ -171,8 +177,7 @@ async def test_options_acl_enforces_read_and_advertises_access_control(
 ) -> None:
     acls = MemoryAclStore()
     router = WebDavRouter(
-        MemoryWebDavStore(),
-        acl_store=acls,
+        WebDavStorage(files=MemoryWebDavStore(), acls=acls),
         principal_store=DictPrincipalStore(()),
         auth=ANON_AUTH,
     )
@@ -280,7 +285,7 @@ async def test_mkcol_and_copy_move_fallback_with_sidecars(aiohttp_client) -> Non
     store = MemoryWebDavStore()
     props = MemoryPropertyStore()
     locks = MemoryLockStore()
-    router = WebDavRouter(store, property_store=props, lock_store=locks)
+    router = WebDavRouter(WebDavStorage(files=store, properties=props, locks=locks))
     client: TestClient = await aiohttp_client(router.create_app())
 
     assert (await client.request("MKCOL", "/missing/child")).status == 409
@@ -343,7 +348,7 @@ async def test_collection_move_preserves_sqlite_dead_props(
 ) -> None:
     store = MemoryWebDavStore()
     props = SQLitePropertyStore(tmp_path / "props.db")
-    router = WebDavRouter(store, property_store=props)
+    router = WebDavRouter(WebDavStorage(files=store, properties=props))
     try:
         client: TestClient = await aiohttp_client(router.create_app())
         assert (await client.request("MKCOL", "/src")).status == 201
@@ -434,7 +439,7 @@ async def test_unmapped_lock_constraints_and_rollback(aiohttp_client) -> None:
 
     store = MemoryWebDavStore()
     locks = MemoryLockStore()
-    router = WebDavRouter(store, lock_store=locks)
+    router = WebDavRouter(WebDavStorage(files=store, locks=locks))
     client: TestClient = await aiohttp_client(router.create_app())
 
     body = build_lock_request_xml(scope="exclusive")
@@ -465,7 +470,9 @@ async def test_unmapped_lock_constraints_and_rollback(aiohttp_client) -> None:
     )
 
     restricted_client: TestClient = await aiohttp_client(
-        WebDavRouter(store, lock_store=locks, policy=_NoUnmappedLock()).create_app()
+        WebDavRouter(
+            WebDavStorage(files=store, locks=locks), policy=_NoUnmappedLock()
+        ).create_app()
     )
     assert (
         await restricted_client.request("LOCK", "/blocked.txt", data=body)
@@ -521,7 +528,7 @@ async def test_unmapped_lock_enforces_parent_collection_write_lock(
             request[USER_REQUEST_KEY] = hdr_user
         return await handler(request)
 
-    router = WebDavRouter(store, lock_store=locks)
+    router = WebDavRouter(WebDavStorage(files=store, locks=locks))
     app = router.create_app()
     app.middlewares.append(_user_mw)
     client: TestClient = await aiohttp_client(app)
@@ -625,9 +632,7 @@ async def test_unmapped_lock_allows_bind_only_caller_with_parent_tag(
         return await handler(request)
 
     router = WebDavRouter(
-        store,
-        lock_store=locks,
-        acl_store=acls,
+        WebDavStorage(files=store, locks=locks, acls=acls),
         principal_store=principals,
         auth=ANON_AUTH,
         owner_href="/principals/alice/",
@@ -715,7 +720,8 @@ async def test_sync_collection_and_custom_extensions(aiohttp_client) -> None:
         extra_allow_methods=("MKCUSTOM",),
     )
     router = WebDavRouter(
-        MemoryWebDavStore(), sync_store=sync_store, extensions=extensions
+        WebDavStorage(files=MemoryWebDavStore(), sync=sync_store),
+        extensions=extensions,
     )
     client: TestClient = await aiohttp_client(router.create_app())
 
@@ -788,8 +794,7 @@ async def test_acl_and_principal_reports(aiohttp_client) -> None:
     )
     principals = DictPrincipalStore((alice, bob))
     router = WebDavRouter(
-        MemoryWebDavStore(),
-        acl_store=MemoryAclStore(),
+        WebDavStorage(files=MemoryWebDavStore(), acls=MemoryAclStore()),
         principal_store=principals,
         default_user="alice",
         owner_href="/principals/alice/",
@@ -898,11 +903,13 @@ async def test_security_and_rfc_edge_fixes(aiohttp_client) -> None:
         return await handler(request)
 
     router = WebDavRouter(
-        store,
-        property_store=props,
-        lock_store=locks,
-        acl_store=acls,
-        sync_store=sync,
+        WebDavStorage(
+            files=store,
+            properties=props,
+            locks=locks,
+            acls=acls,
+            sync=sync,
+        ),
         principal_store=principals,
         extensions=ext,
         auth=ANON_AUTH,
@@ -1180,7 +1187,7 @@ async def test_cross_kind_copymove_overwrite_and_lock_rules(aiohttp_client) -> N
     locks = MemoryLockStore()
     sync = MemorySyncStore()
     router = WebDavRouter(
-        store, property_store=props, lock_store=locks, sync_store=sync
+        WebDavStorage(files=store, properties=props, locks=locks, sync=sync)
     )
     client: TestClient = await aiohttp_client(router.create_app())
 
@@ -1381,7 +1388,9 @@ async def test_cross_kind_copymove_overwrite_and_lock_rules(aiohttp_client) -> N
 
 async def test_null_namespace_property_proppatch_and_propfind(aiohttp_client) -> None:
     """Null-namespace properties round-trip cleanly without invalid prefixes or DAV: spoofing."""
-    router = WebDavRouter(MemoryWebDavStore(), property_store=MemoryPropertyStore())
+    router = WebDavRouter(
+        WebDavStorage(files=MemoryWebDavStore(), properties=MemoryPropertyStore())
+    )
     client: TestClient = await aiohttp_client(router.create_app())
     assert (await client.put("/item.txt", data=b"x")).status == 201
 
@@ -1413,3 +1422,131 @@ async def test_null_namespace_property_proppatch_and_propfind(aiohttp_client) ->
     assert b"<nonamespace>randomvalue</nonamespace>" in pf_raw
     assert b"not-dav" not in pf_raw
     assert b"xmlns:ns" not in pf_raw
+
+
+async def test_storage_provider_enables_capabilities_and_respects_opt_out() -> None:
+    """All-in-one stores enable properties, locks, sync, and tx via `as_storage()` and allow opt-out."""
+    store = SQLiteStore(":memory:")
+    try:
+        router = WebDavRouter(store)
+        assert router.ctx.store is store
+        assert router.ctx.property_store is store
+        assert router.ctx.lock_store is store
+        assert router.ctx.sync_store is store
+        assert router.ctx.transaction is store
+        assert router.ctx.acl_store is None
+
+        no_locks = WebDavRouter(store.as_storage(locks=False))
+        assert no_locks.ctx.lock_store is None
+        assert no_locks.ctx.property_store is store
+        assert no_locks.ctx.transaction is store
+    finally:
+        await store.close()
+
+
+async def test_storage_provider_enables_acls_when_principal_store_provided() -> None:
+    """All-in-one stores enable fail-closed ACLs when `principal_store` is passed."""
+    principals = DictPrincipalStore(
+        (WebDavPrincipal(user_id="alice", principal_path="/principals/alice/"),)
+    )
+    store = SQLiteStore(":memory:")
+    try:
+        with pytest.raises(ValueError, match="ACL enforcement is active"):
+            WebDavRouter(store, principal_store=principals)
+
+        router = WebDavRouter(store, principal_store=principals, default_user="alice")
+        assert router.ctx.acl_store is store
+
+        opt_out = WebDavRouter(store.as_storage(acls=False), principal_store=principals)
+        assert opt_out.ctx.acl_store is None
+
+        manual = WebDavRouter(WebDavStorage(files=store, locks=store))
+        assert manual.ctx.transaction is store
+    finally:
+        await store.close()
+
+
+async def test_router_closes_remaining_sidecars_on_cancelled_error() -> None:
+    """Shutdown still closes remaining sidecars and preserves `CancelledError`."""
+    closed: list[str] = []
+
+    class _CancellingStore(MemoryWebDavStore):
+        async def close(self) -> None:
+            closed.append("files")
+            raise asyncio.CancelledError
+
+    class _TrackedLocks(MemoryLockStore):
+        async def close(self) -> None:
+            closed.append("locks")
+
+    router = WebDavRouter(
+        WebDavStorage(files=_CancellingStore(), locks=_TrackedLocks())
+    )
+    app = router.create_app()
+    app.freeze()
+    await app.startup()
+    with pytest.raises(asyncio.CancelledError):
+        await app.cleanup()
+    assert closed == ["files", "locks"]
+
+
+async def test_router_closes_all_distinct_closable_sidecars_on_cleanup() -> None:
+    """Shutdown closes every distinct closable sidecar even if an earlier close raises."""
+    closed: list[str] = []
+
+    class _TrackedStore(MemoryWebDavStore):
+        async def close(self) -> None:
+            closed.append("files")
+
+    class _FailingProps(MemoryPropertyStore):
+        async def close(self) -> None:
+            closed.append("properties")
+            raise RuntimeError("boom")
+
+    class _TrackedLocks(MemoryLockStore):
+        async def close(self) -> None:
+            closed.append("locks")
+
+    class _TrackedSync(MemorySyncStore):
+        async def close(self) -> None:
+            closed.append("sync")
+
+    router = WebDavRouter(
+        WebDavStorage(
+            files=_TrackedStore(),
+            properties=_FailingProps(),
+            locks=_TrackedLocks(),
+            sync=_TrackedSync(),
+        )
+    )
+    app = router.create_app()
+    app.freeze()
+    await app.startup()
+    with pytest.raises(RuntimeError, match="boom"):
+        await app.cleanup()
+    assert closed == ["files", "properties", "locks", "sync"]
+
+
+def test_webdav_store_public_facade_exports() -> None:
+    """`icaldav.webdav.store` exposes its public contracts, types, and sidecars via `__all__`."""
+    for name in (
+        "WebDavStorage",
+        "WebDavStorageProvider",
+        "WebDavStore",
+        "PropertyStore",
+        "LockStore",
+        "AclStore",
+        "SyncStore",
+        "TransactionalStore",
+        "MemoryWebDavStore",
+        "MemoryPropertyStore",
+        "MemoryLockStore",
+        "MemoryAclStore",
+        "MemorySyncStore",
+        "SQLitePropertyStore",
+        "SQLiteLockStore",
+        "SQLiteAclStore",
+        "SQLiteSyncStore",
+    ):
+        assert name in webdav_store.__all__
+        assert hasattr(webdav_store, name)

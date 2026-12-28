@@ -42,11 +42,12 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 from icaldav.webdav.server.router import WebDavRouter
-from icaldav.webdav.store.memory import MemoryWebDavStore
-from icaldav.webdav.store.memory_sidecars import (
+from icaldav.webdav.store import (
     MemoryAclStore,
     MemoryLockStore,
     MemoryPropertyStore,
+    MemoryWebDavStore,
+    WebDavStorage,
 )
 
 from ..caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
@@ -748,10 +749,12 @@ def _make_webdav_app(
     sq_store: SQLiteStore | None = None
     if backend == "memory":
         router = WebDavRouter(
-            MemoryWebDavStore(),
-            property_store=MemoryPropertyStore(),
-            lock_store=MemoryLockStore(),
-            acl_store=MemoryAclStore(),
+            WebDavStorage(
+                files=MemoryWebDavStore(),
+                properties=MemoryPropertyStore(),
+                locks=MemoryLockStore(),
+                acls=MemoryAclStore(),
+            ),
             principal_store=pstore,
             auth=ANON_AUTH,
             owner_href=_EDITORS.principal_path,
@@ -760,9 +763,6 @@ def _make_webdav_app(
         sq_store = SQLiteStore(":memory:")
         router = WebDavRouter(
             sq_store,
-            property_store=sq_store,
-            lock_store=sq_store,
-            acl_store=sq_store,
             principal_store=pstore,
             auth=ANON_AUTH,
             owner_href=_EDITORS.principal_path,
