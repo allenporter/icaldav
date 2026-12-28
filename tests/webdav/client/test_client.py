@@ -1035,6 +1035,11 @@ def test_retry_policy_rejects_invalid_values(kwargs: dict[str, Any]) -> None:
         RetryPolicy(**kwargs)
 
 
+def test_retry_policy_defaults_to_three_retries() -> None:
+    """RetryPolicy() enables retries by default so opt-in is not a silent no-op."""
+    assert RetryPolicy().max_retries == 3
+
+
 def test_retry_policy_freezes_statuses_and_normalizes_methods() -> None:
     """RetryPolicy freezes retry_statuses and uppercases retry_methods."""
     statuses = {429, 503}

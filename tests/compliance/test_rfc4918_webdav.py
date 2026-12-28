@@ -3,6 +3,7 @@
 import aiohttp
 import pytest
 
+from icaldav.client.exceptions import CalDavPreconditionError
 from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.types import PropertyTag
 from tests.compliance.conftest import ComplianceHarness
@@ -136,8 +137,9 @@ async def test_rfc4918_copy_resource(harness: ComplianceHarness) -> None:
     assert dst_ics == SAMPLE_RESOURCE
 
     # 2. COPY with Overwrite=F returns 412 Precondition Failed
-    with pytest.raises(aiohttp.ClientResponseError):
+    with pytest.raises(CalDavPreconditionError) as exc_412:
         await harness.client.copy_resource(src_url, dst_url, overwrite=False)
+    assert exc_412.value.status == 412
 
     # 3. COPY with Overwrite=T returns 204 No Content
     status_ow = await harness.client.copy_resource(src_url, dst_url, overwrite=True)

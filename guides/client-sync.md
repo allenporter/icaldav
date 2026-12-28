@@ -209,9 +209,8 @@ except CalDavPreconditionError:
 
 Note that `list_*` and `get_*` on `CalDavCalendar` **always** issue live `calendar-query` requests to the server (only `get_calendar()` reads locally from `store`). For one-off scripts or stateless services that do not need a local cache, omit `store` (`store=None`):
 
-- `add_*`, `edit_*`, and `delete_*` operate directly against the server without a local cache.
+- `add_*`, `edit_*`, and `delete_*` operate directly against the server without a local cache (still translating HTTP `412` conflicts into `CalDavPreconditionError`).
 - Calling `cal.sync()` or `cal.get_calendar()` raises `ValueError`.
-- Bare HTTP `412` responses without a `<DAV:error>` XML body are not translated to `CalDavPreconditionError` (they propagate as `aiohttp.ClientResponseError`).
 
 ```python
 from datetime import UTC, datetime
@@ -240,7 +239,7 @@ See the `icaldav.client` API reference for additional low-level methods (`delete
 
 ## Reusing a Session, Timeouts, Retries, and Limits
 
-`CalDavClient` defaults to a 30-second total timeout on sessions it creates, a 32 MiB decompressed response limit (`max_xml_response_bytes`, which also bounds `get_resource` and `free_busy_query` text responses with `CalDavResponseTooLargeError`), and no automatic retries (`retry_policy=None`). Note that `RetryPolicy` itself defaults to `max_retries=0`, so pass a positive `max_retries` explicitly to enable retries.
+`CalDavClient` defaults to a 30-second total timeout on sessions it creates, a 32 MiB decompressed response limit (`max_xml_response_bytes`, which also bounds `get_resource` and `free_busy_query` text responses with `CalDavResponseTooLargeError`), and no automatic retries (`retry_policy=None`). Passing `RetryPolicy()` enables exponential backoff with `max_retries=3` by default (pass `max_retries=0` to disable).
 
 Long-running services (such as Home Assistant or FastAPI workers) can share an existing `aiohttp.ClientSession`; caller-owned sessions keep their own timeout and are never closed by `CalDavClient.close()`:
 
