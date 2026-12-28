@@ -1,4 +1,7 @@
-# Architecture Refactoring Roadmap & Task List
+# Architecture Refactoring Roadmap & Task List (Historical)
+
+> [!NOTE]
+> Phases 1–4 are complete (0 legacy XML handler violations). For the live architecture and verification commands, see [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
 
 Progress tracking and task breakdown for decoupling WebDAV handlers from XML serialization via the Intermediate Representation (IR) Engine (`icaldav/engine/`).
 
