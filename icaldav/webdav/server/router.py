@@ -65,6 +65,7 @@ from icaldav.webdav.server.policy import (
 )
 from icaldav.webdav.store.principals import WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
+    AclStore,
     WebDavStorage,
     WebDavStorageProvider,
     WebDavStore,
@@ -226,7 +227,15 @@ class WebDavRouter:
         resolved = resolve_storage(storage, enable_acls=principal_store is not None)
         if resolved.acls is not None and principal_store is None:
             raise ValueError("WebDavStorage.acls requires principal_store")
-        if principal_store is not None and resolved.acls is None:
+        if (
+            principal_store is not None
+            and resolved.acls is None
+            and (
+                isinstance(resolved.files, AclStore)
+                or auth is not None
+                or default_user is not None
+            )
+        ):
             raise ValueError(
                 "principal_store requires WebDavStorage.acls "
                 "(pass acls=True to as_storage() or configure WebDavStorage.acls)"
