@@ -4,7 +4,7 @@ This directory contains `icaldav`'s clean-room RFC verification harness:
 
 - **`invariants/I-*.json`** — Machine-checkable protocol invariants grounded in verbatim, line-pinned quotes from `docs/rfcs/rfc*.txt`, each paired with positive and negative canary examples.
 - **`oracle_policy.py`** — Explicit `StrEnum` policy modes (`PolicyConfig`) for RFC-allowed variations (`SHOULD`/`SHOULD NOT`/`MAY`) and RFC-silent/ambiguous choices.
-- **`predicates/` & `invariant_registry.py`** — Executable predicates evaluated against both synthetic canary examples (`test_invariants.py`) and live wire traces (`test_caldav_*_compliance.py`).
+- **`predicates/` & `invariant_registry.py`** — Executable predicates evaluated against both synthetic canary examples (`harness/test_invariants.py`) and live wire traces (`compliance/test_*_compliance.py`).
 - **`caldav_bridge.py`** — Zero-fixup live HTTP/XML bridge (`CalDavWireBridge`, `parse_multistatus_verbatim`) running against `CalDavRouter` on both `memory` and `sqlite` backends.
 - **`reference_oracle.py`** — Pure-Python reference CalDAV/WebDAV state machine (`ReferenceCalDavOracle`) for stateful differential and concurrent linearizability testing.
 
@@ -16,7 +16,7 @@ Every normative RFC requirement flows through four stages:
 
 1. **RFC Text → Tracked Requirements (`docs/rfcs/status/rfc*.yaml`)**: Every normative section (`MUST`/`SHALL`/`REQUIRED`) in the mirrored RFCs (`docs/rfcs/rfc*.txt`) is accounted for, linked to invariants, and graded (`prototype` vs `production_grade`).
 2. **Requirements → Clean-Room Invariants & Predicates (`invariants/I-*.json`, `predicates/*.py`)**: Each predicate acts as an independent "judge" of protocol compliance. Predicates are tested **without touching `icaldav`** using synthetic JSON `positive_examples` (fake good server responses that must pass with 0 violations) and `negative_examples` (fake broken server responses that must fail with ≥ 1 violation).
-3. **Predicates → Live & Randomized Drivers (`test_caldav_*_compliance.py`, `test_differential_oracle.py`, `test_hypothesis_pbt.py`, `test_concurrent_linearizability.py`)**: Real HTTP/XML requests hit `icaldav` through the zero-fixup bridge, and raw wire outputs are evaluated by the predicates or compared in lockstep against `ReferenceCalDavOracle`.
+3. **Predicates → Live & Randomized Drivers (`compliance/`, `pbt/`, `differential/`)**: Real HTTP/XML requests hit `icaldav` through the zero-fixup bridge, and raw wire outputs are evaluated by the predicates or compared in lockstep against `ReferenceCalDavOracle`.
 4. **Defect Burndown (`icaldav/`)**: Confirmed server bugs are tracked as `@pytest.mark.xfail(strict=True)` until fixed; a requirement may only become `production_grade` once all linked invariants pass without `xfail`.
 
 ---
@@ -43,7 +43,7 @@ Run these first in any new session to see the exact state of all tracked gaps:
 ./script/check-rfc-coverage --details          # RFC maturity, unbacked REQs, and Diff/PBT gaps
 ./script/check-predicate-quality --ratchet     # Predicate check kill rate, uncovered sites, unused live keys
 ./script/check-predicate-quality --module calprop --details  # Line-by-line gaps for one predicate module
-./script/test tests/spec/test_invariants.py    # Fast (<1s) JSON canary + policy-sensitivity suite
+./script/test tests/spec/harness/test_invariants.py  # Fast (<1s) JSON canary + policy-sensitivity suite
 ```
 
 ---

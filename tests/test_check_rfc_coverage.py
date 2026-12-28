@@ -70,7 +70,16 @@ def _write_repo(
     spec_dir = root / "tests" / "spec"
     spec_dir.mkdir(parents=True, exist_ok=True)
     for name, content in compliance_files.items():
-        (spec_dir / name).write_text(content, encoding="utf-8")
+        if "/" in name:
+            target = spec_dir / name
+        elif name.endswith("_compliance.py"):
+            target = spec_dir / "compliance" / name
+        elif "pbt" in name or "hypothesis" in name:
+            target = spec_dir / "pbt" / name
+        else:
+            target = spec_dir / "differential" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
 
     return script_copy
 

@@ -20,14 +20,7 @@ VALID_PLANNED_TRACKS = frozenset({"caldav", "jmap"})
 VALID_PLANNED_PRIORITIES = frozenset({"p0", "p1", "p2", "p3", "out_of_scope"})
 VALID_PLANNED_STATES = frozenset({"ready", "blocked", "out_of_scope"})
 _EVAL_FUNC_NAMES = frozenset({"evaluate_raw", "evaluate_invariant"})
-_DIFF_PBT_FILES = frozenset(
-    {
-        "test_differential_oracle.py",
-        "test_hypothesis_pbt.py",
-        "test_concurrent_linearizability.py",
-        "test_lock_pbt.py",
-    }
-)
+_DIFF_PBT_DIRS = ("pbt", "differential")
 _SECTION_HEADING_RE = re.compile(
     r"^(?:Appendix\s+([A-Z](?:\.[0-9]+)*)\.?\s+|((?:[0-9]+|[A-Z])(?:\.[0-9]+)*)\.?\s{2,})(.+?)\s*$"
 )
@@ -567,7 +560,7 @@ def _scan_diff_pbt_file(path: Path, repo_root: Path, scan: _ComplianceScan) -> N
         scan.errors.append(f"Error in {rel_path}: failed to parse Python ({exc})")
         return
 
-    is_dedicated_file = path.name in _DIFF_PBT_FILES
+    is_dedicated_file = path.parent.name in _DIFF_PBT_DIRS
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -591,10 +584,15 @@ def _scan_compliance_suite(repo_root: Path) -> _ComplianceScan:
     spec_dir = repo_root / "tests" / "spec"
     if not spec_dir.is_dir():
         return scan
-    for path in sorted(spec_dir.glob("test_caldav_*_compliance.py")):
-        _scan_compliance_file(path, repo_root, scan)
-    for path in sorted(spec_dir.glob("test_*.py")):
-        _scan_diff_pbt_file(path, repo_root, scan)
+    compliance_dir = spec_dir / "compliance"
+    if compliance_dir.is_dir():
+        for path in sorted(compliance_dir.glob("test_*_compliance.py")):
+            _scan_compliance_file(path, repo_root, scan)
+    for subdir in _DIFF_PBT_DIRS:
+        sub_path = spec_dir / subdir
+        if sub_path.is_dir():
+            for path in sorted(sub_path.glob("test_*.py")):
+                _scan_diff_pbt_file(path, repo_root, scan)
     return scan
 
 
@@ -1433,7 +1431,7 @@ def _check_invariant_coverage(ctx: _AuditContext) -> None:
     if missing_live:
         ctx.errors.append(
             "Error: Spec invariants not referenced in any live compliance test "
-            f"(tests/spec/test_caldav_*_compliance.py): {missing_live}"
+            f"(tests/spec/compliance/test_*_compliance.py): {missing_live}"
         )
 
 

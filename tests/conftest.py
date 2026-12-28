@@ -14,14 +14,14 @@ from typing import Any
 import pytest
 from hypothesis import settings
 
-from tests.spec.invariant_registry import get_live_evaluated_op_kinds
-from tests.spec.test_rfc_coverage import (
+from tests.spec.harness.test_rfc_coverage import (
+    COMPLIANCE_DIR,
     INVARIANTS_DIR,
-    SPEC_DIR,
     find_missing_live_op_kinds,
     is_filtered_run,
     load_expected_invariant_op_kinds,
 )
+from tests.spec.invariant_registry import get_live_evaluated_op_kinds
 
 
 @dataclass
@@ -78,8 +78,8 @@ def load_script_module(script_name: str) -> ModuleType:
     return module
 
 
-def _is_compliance_filename(name: str) -> bool:
-    return name.startswith("test_caldav_") and name.endswith("_compliance.py")
+def _is_compliance_file(path: Path) -> bool:
+    return path.parent == COMPLIANCE_DIR and path.name.endswith("_compliance.py")
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -102,11 +102,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         workeroutput: dict[str, Any] = config.workeroutput
         workeroutput["live_op_kinds"] = sorted(get_live_evaluated_op_kinds())
         workeroutput["live_compliance_files"] = sorted(
-            {
-                item.path.name
-                for item in session.items
-                if _is_compliance_filename(item.path.name)
-            }
+            {item.path.name for item in session.items if _is_compliance_file(item.path)}
         )
         return
 
@@ -117,7 +113,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if is_filtered_run(config):
         return
 
-    required_files = {p.name for p in SPEC_DIR.glob("test_caldav_*_compliance.py")}
+    required_files = {p.name for p in COMPLIANCE_DIR.glob("test_*_compliance.py")}
     if not required_files or not required_files.issubset(
         state.collected_compliance_files
     ):
