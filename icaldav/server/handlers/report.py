@@ -32,6 +32,7 @@ from icaldav.server.handlers.multiget import (
 )
 from icaldav.server.http import (
     multistatus_response,
+    parse_caldav_timezones_header,
     validate_calendar_data_spec_http,
 )
 from icaldav.store.types import CalendarResource
@@ -149,6 +150,7 @@ class ReportHandler:
         async with report_read_transaction(
             self.ctx, webdav_ctx, request, target_href, required_privs
         ) as (user_id, owner_href):
+            include_timezones = parse_caldav_timezones_header(request)
             # RFC 4918 §10.2: ignore Depth on leaf targets and evaluate the target resource itself.
             effective_depth = Depth.ONE if is_leaf else parse_depth_header(request)
             await evaluate_if_header(
@@ -186,6 +188,7 @@ class ReportHandler:
             resource_targets=resource_targets,
             default_tz=default_tz,
             caller_known=caller_known,
+            include_timezones=include_timezones,
         )
         return multistatus_response(result, base_path=self.ctx.base_path)
 
@@ -208,6 +211,7 @@ class ReportHandler:
         async with report_read_transaction(
             self.ctx, webdav_ctx, request, target_href, (_READ_PRIV,)
         ) as (user_id, owner_href):
+            include_timezones = parse_caldav_timezones_header(request)
             parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
             if query.sync_level not in (SyncLevel.ONE, SyncLevel.INFINITE):
                 return web.Response(
@@ -257,5 +261,6 @@ class ReportHandler:
             resource_targets=resource_targets,
             default_tz=default_tz,
             caller_known=caller_known,
+            include_timezones=include_timezones,
         )
         return multistatus_response(result, base_path=self.ctx.base_path)

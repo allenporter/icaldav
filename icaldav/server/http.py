@@ -9,7 +9,7 @@ from icaldav.engine.calendar_data import (
     validate_calendar_data_spec,
 )
 from icaldav.engine.time_range import InvalidFilterError
-from icaldav.protocol import CALDAV, CalDavError
+from icaldav.protocol import CALDAV, CALDAV_TIMEZONES_HEADER, CalDavError
 from icaldav.webdav.engine.models import WebDavMultiStatus
 from icaldav.webdav.server.http import DavHttpError, xml_response
 from icaldav.webdav.store.types import CollectionPath
@@ -26,6 +26,27 @@ def calendar_location_not_ok_error() -> DavHttpError:
 def multistatus_response(ms: WebDavMultiStatus, *, base_path: str = "") -> web.Response:
     """Serialize a `WebDavMultiStatus` including CalDAV properties into a 207 XML response."""
     return xml_response(build_propfind_response_xml(ms, base_path=base_path))
+
+
+def parse_caldav_timezones_header(request: web.Request) -> bool | None:
+    """Parse RFC 7809 §7.1 `CalDAV-Timezones` request header (`'T'` -> True, `'F'` -> False, absent -> None)."""
+    values = request.headers.getall(CALDAV_TIMEZONES_HEADER, [])
+    if not values:
+        return None
+    if len(values) != 1:
+        raise DavHttpError(
+            status=400,
+            text="Bad Request: Duplicate CalDAV-Timezones header",
+        )
+    raw = values[0].strip()
+    if raw == "T":
+        return True
+    if raw == "F":
+        return False
+    raise DavHttpError(
+        status=400,
+        text=f"Bad Request: Invalid CalDAV-Timezones header {raw!r} (expected 'T' or 'F')",
+    )
 
 
 def validate_calendar_data_spec_http(spec: CalendarDataSpec | None) -> None:
@@ -59,5 +80,6 @@ __all__ = [
     "collection_ancestors",
     "is_valid_collection_segment",
     "multistatus_response",
+    "parse_caldav_timezones_header",
     "validate_calendar_data_spec_http",
 ]

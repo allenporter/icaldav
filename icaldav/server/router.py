@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
@@ -197,6 +198,8 @@ class CalDavRouter:
         owner_href: str | None = None,
         base_path: str = "",
         observers: Sequence[MutationObserver] = (),
+        timezone_service_urls: Sequence[str] = (),
+        reject_unknown_timezones: bool = False,
     ) -> None:
         """Initialize `CalDavRouter` composing `WebDavRouter` with `CalDavPolicy`.
 
@@ -231,6 +234,17 @@ class CalDavRouter:
 
         normalized_owner_href = normalize_owner_href(owner_href)
         normalized_base_path = normalize_base_path(base_path)
+        normalized_tz_urls = tuple(url.strip() for url in timezone_service_urls)
+        for url in normalized_tz_urls:
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme.lower() not in ("http", "https")
+                or not parsed.netloc
+                or any(ch.isspace() or ord(ch) < 0x21 for ch in url)
+            ):
+                raise ValueError(
+                    f"timezone_service_urls entries must be valid http(s) URLs, got {url!r}"
+                )
         resolved_principal_store = (
             principal_store
             if principal_store is not None
@@ -258,9 +272,14 @@ class CalDavRouter:
             max_multiget_hrefs=max_multiget_hrefs,
             max_free_busy_instances=max_free_busy_instances,
             base_path=normalized_base_path,
+            timezone_service_urls=normalized_tz_urls,
+            reject_unknown_timezones=reject_unknown_timezones,
         )
         self.policy = CalDavPolicy(
-            store, max_resource_size=max_resource_size, limits=resolved_limits
+            store,
+            max_resource_size=max_resource_size,
+            limits=resolved_limits,
+            reject_unknown_timezones=reject_unknown_timezones,
         )
         self.report_handler = ReportHandler(self.ctx)
         extensions = build_caldav_extensions(self.ctx, self.report_handler)
@@ -345,6 +364,8 @@ def create_app(
     owner_href: str | None = None,
     base_path: str = "",
     observers: Sequence[MutationObserver] = (),
+    timezone_service_urls: Sequence[str] = (),
+    reject_unknown_timezones: bool = False,
 ) -> web.Application:
     """Instantiate a `CalDavRouter` `aiohttp.web.Application` for `store`.
 
@@ -370,4 +391,6 @@ def create_app(
         owner_href=owner_href,
         base_path=base_path,
         observers=observers,
+        timezone_service_urls=timezone_service_urls,
+        reject_unknown_timezones=reject_unknown_timezones,
     ).create_app()

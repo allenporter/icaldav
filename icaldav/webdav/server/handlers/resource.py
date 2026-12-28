@@ -138,6 +138,33 @@ class ResourceHandler:
             }
             return web.Response(status=304, headers=not_modified_headers)
 
+        transformed = await self.ctx.policy.transform_get_response(
+            request, path, meta, headers
+        )
+        if transformed is not None:
+            effective_meta = ResourceMeta(
+                path=meta.path,
+                etag=meta.etag,
+                content_type=meta.content_type,
+                content_length=len(transformed),
+                created_at=meta.created_at,
+                last_modified=meta.last_modified,
+            )
+            status, first, last, length = resolve_byte_range(
+                request, effective_meta, headers
+            )
+            if request.method == HttpMethod.HEAD or length == 0:
+                resp = web.StreamResponse(status=status, headers=headers)
+                resp.content_length = length
+                await resp.prepare(request)
+                await resp.write_eof()
+                return resp
+            return web.Response(
+                status=status,
+                headers=headers,
+                body=transformed[first : last + 1],
+            )
+
         status, first, last, length = resolve_byte_range(request, meta, headers)
         resp = web.StreamResponse(status=status, headers=headers)
         resp.content_length = length

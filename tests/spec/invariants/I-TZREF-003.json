@@ -1,0 +1,176 @@
+{
+  "id": "I-TZREF-003",
+  "title": "CalDAV-Timezones Request Header Handling on iCalendar Responses",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7809,
+      "section": "3.1.3",
+      "line_start": 212,
+      "line_end": 232,
+      "quote": "Servers MUST support the HTTP \"CalDAV-Timezones\" request header field (see Section 7.1).  If the \"CalDAV-Timezones\" request header field has the value \"T\" on any HTTP request that returns iCalendar data, then the server MUST include all the appropriate \"VTIMEZONE\" components in the iCalendar data (all the ones that are referenced by \"TZID\" property parameters).  If the \"CalDAV-Timezones\" request header field has the value \"F\" on any HTTP request that returns iCalendar data, then the server MUST NOT return any \"VTIMEZONE\" components if the time zone identifier matches one provided by any of the advertised time zone distribution servers (see Section 3.1.2).  However, the server MUST return the appropriate \"VTIMEZONE\" component for each time zone with an identifier not available on the advertised time zone distribution servers."
+    },
+    {
+      "rfc": 7809,
+      "section": "3.1.3",
+      "line_start": 245,
+      "line_end": 247,
+      "quote": "Thus, in the absence of a \"CalDAV-Timezones\" request header field, servers advertising the \"calendar-no-timezone\" capability MAY opt to not send standard \"VTIMEZONE\" components."
+    },
+    {
+      "rfc": 7809,
+      "section": "7.1",
+      "line_start": 549,
+      "line_end": 549,
+      "quote": "CalDAV-Timezones = \"T\" / \"F\""
+    }
+  ],
+  "statement": "HTTP requests returning iCalendar data (GET and REPORT) MUST honor CalDAV-Timezones: T (including all referenced VTIMEZONE components), MUST honor CalDAV-Timezones: F (omitting standard IANA VTIMEZONEs while preserving non-standard VTIMEZONEs), MUST follow TzrefDefaultResponseMode when the header is absent, and MUST reject invalid CalDAV-Timezones header values with 400 Bad Request.",
+  "rationale": "Clients use CalDAV-Timezones: F to eliminate redundant VTIMEZONE bandwidth while still requiring non-standard VTIMEZONEs and explicit CalDAV-Timezones: T expansion when needed.",
+  "check": "tzref_response_timezones",
+  "positive_examples": [
+    {
+      "name": "header-t-includes-all-referenced-vtimezones",
+      "operation": {
+        "kind": "response_timezones",
+        "header_value": "T",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": ["Custom-Zone"]
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": ["America/New_York", "Custom-Zone"]
+      }
+    },
+    {
+      "name": "header-f-strips-standard-and-preserves-custom",
+      "operation": {
+        "kind": "response_timezones",
+        "header_value": "F",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": ["Custom-Zone"]
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": ["Custom-Zone"]
+      }
+    },
+    {
+      "name": "header-absent-includes-under-include-by-default-mode",
+      "policy_modes": {"tzref_default_response_mode": "INCLUDE_BY_DEFAULT"},
+      "operation": {
+        "kind": "response_timezones",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": []
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": ["America/New_York"]
+      }
+    },
+    {
+      "name": "header-absent-may-omit-under-may-omit-standard-mode",
+      "policy_modes": {"tzref_default_response_mode": "MAY_OMIT_STANDARD"},
+      "operation": {
+        "kind": "response_timezones",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": []
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": []
+      }
+    },
+    {
+      "name": "invalid-header-rejected-400",
+      "operation": {"kind": "response_timezones_invalid_header"},
+      "response": {"status": 400}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "response-wrong-http-status",
+      "operation": {
+        "kind": "response_timezones",
+        "header_value": "T",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": []
+      },
+      "response": {
+        "status": 500,
+        "returned_vtimezone_tzids": ["America/New_York"]
+      }
+    },
+    {
+      "name": "header-t-omits-referenced-vtimezone",
+      "operation": {
+        "kind": "response_timezones",
+        "header_value": "T",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": []
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": []
+      }
+    },
+    {
+      "name": "header-f-leaks-standard-vtimezone",
+      "operation": {
+        "kind": "response_timezones",
+        "header_value": "F",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": ["Custom-Zone"]
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": ["America/New_York", "Custom-Zone"]
+      }
+    },
+    {
+      "name": "header-f-strips-custom-vtimezone",
+      "operation": {
+        "kind": "response_timezones",
+        "header_value": "F",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": ["Custom-Zone"]
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": []
+      }
+    },
+    {
+      "name": "header-absent-omits-standard-under-include-by-default-mode",
+      "policy_modes": {"tzref_default_response_mode": "INCLUDE_BY_DEFAULT"},
+      "operation": {
+        "kind": "response_timezones",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": []
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": []
+      }
+    },
+    {
+      "name": "header-absent-omits-custom-under-may-omit-standard-mode",
+      "policy_modes": {"tzref_default_response_mode": "MAY_OMIT_STANDARD"},
+      "operation": {
+        "kind": "response_timezones",
+        "standard_tzids": ["America/New_York"],
+        "custom_tzids": ["Custom-Zone"]
+      },
+      "response": {
+        "status": 200,
+        "returned_vtimezone_tzids": []
+      }
+    },
+    {
+      "name": "invalid-header-accepted-200",
+      "operation": {"kind": "response_timezones_invalid_header"},
+      "response": {"status": 200}
+    }
+  ]
+}

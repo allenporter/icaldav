@@ -1,0 +1,155 @@
+{
+  "id": "I-TZREF-005",
+  "title": "OPTIONS calendar-no-timezone Capability and CALDAV:timezone-service-set Discovery",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7809,
+      "section": "3.1.1",
+      "line_start": 179,
+      "line_end": 182,
+      "quote": "A server that supports this specification MUST include \"calendar-no- timezone\" as a field in the DAV response header field from an \"OPTIONS\" request on a calendar home collection (see Section 6.2.1 of [RFC4791]) or calendar collection (see Section 4.2 of [RFC4791])."
+    },
+    {
+      "rfc": 7809,
+      "section": "3.1.2",
+      "line_start": 188,
+      "line_end": 194,
+      "quote": "A CalDAV server supporting this specification MUST have one or more associated time zone distribution services [RFC7808] that provide data for the set of time zones known to the server and expected to be used by clients.  A CalDAV server advertises the set of time zone distribution services it makes use of via a CALDAV:timezone-service- set WebDAV property (see Section 5.1) defined on calendar home collections."
+    },
+    {
+      "rfc": 7809,
+      "section": "5.1",
+      "line_start": 429,
+      "line_end": 432,
+      "quote": "Conformance:  This property SHOULD be defined on CalDAV calendar home collection resources.  If defined, it SHOULD NOT be returned by a \"PROPFIND\" DAV:allprop request (as defined in Section 14.2 of [RFC4918])."
+    }
+  ],
+  "statement": "Servers supporting RFC 7809 MUST include calendar-no-timezone in the DAV header on OPTIONS for calendar home collections and calendar collections, and when configured with timezone distribution services MUST expose CALDAV:timezone-service-set as one or more DAV:href values on calendar home collections while respecting CalPropAllpropMode on bare DAV:allprop.",
+  "rationale": "Clients check OPTIONS for calendar-no-timezone before omitting VTIMEZONE components and query CALDAV:timezone-service-set on calendar home collections to locate associated TZDIST endpoints.",
+  "check": "tzref_discovery_and_service_set",
+  "positive_examples": [
+    {
+      "name": "options-advertises-calendar-no-timezone",
+      "operation": {"kind": "options_capability"},
+      "response": {
+        "status": 200,
+        "dav_tokens": ["1", "2", "access-control", "calendar-access", "calendar-no-timezone"]
+      }
+    },
+    {
+      "name": "service-set-advertised-on-calendar-home",
+      "operation": {
+        "kind": "timezone_service_set",
+        "is_calendar_home": true,
+        "expected_urls": ["https://timezones.example.com"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "service_urls": ["https://timezones.example.com"]
+      }
+    },
+    {
+      "name": "service-set-404-on-non-home-collection",
+      "operation": {
+        "kind": "timezone_service_set",
+        "is_calendar_home": false
+      },
+      "response": {"status": 207, "prop_status": 404}
+    },
+    {
+      "name": "service-set-excluded-from-bare-allprop-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "timezone_service_set_allprop", "bare_allprop": true},
+      "response": {"status": 207, "returned_200_tags": ["{DAV:}resourcetype"]}
+    },
+    {
+      "name": "service-set-included-under-may-include-mode",
+      "policy_modes": {"calprop_allprop_mode": "MAY_INCLUDE"},
+      "operation": {"kind": "timezone_service_set_allprop", "bare_allprop": true},
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}timezone-service-set"
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "options-wrong-status",
+      "operation": {"kind": "options_capability"},
+      "response": {"status": 405, "dav_tokens": ["calendar-no-timezone"]}
+    },
+    {
+      "name": "options-missing-calendar-no-timezone",
+      "operation": {"kind": "options_capability"},
+      "response": {"status": 200, "dav_tokens": ["1", "calendar-access"]}
+    },
+    {
+      "name": "service-set-wrong-http-status",
+      "operation": {
+        "kind": "timezone_service_set",
+        "is_calendar_home": true,
+        "expected_urls": ["https://timezones.example.com"]
+      },
+      "response": {
+        "status": 200,
+        "prop_status": 200,
+        "service_urls": ["https://timezones.example.com"]
+      }
+    },
+    {
+      "name": "service-set-missing-on-calendar-home",
+      "operation": {
+        "kind": "timezone_service_set",
+        "is_calendar_home": true,
+        "expected_urls": ["https://timezones.example.com"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404,
+        "service_urls": ["https://timezones.example.com"]
+      }
+    },
+    {
+      "name": "service-set-mismatched-urls",
+      "operation": {
+        "kind": "timezone_service_set",
+        "is_calendar_home": true,
+        "expected_urls": ["https://timezones.example.com"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "service_urls": ["https://other.example.com"]
+      }
+    },
+    {
+      "name": "service-set-exposed-on-non-home",
+      "operation": {"kind": "timezone_service_set", "is_calendar_home": false},
+      "response": {"status": 207, "prop_status": 200}
+    },
+    {
+      "name": "service-set-allprop-wrong-status",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "timezone_service_set_allprop", "bare_allprop": true},
+      "response": {"status": 200, "returned_200_tags": ["{DAV:}resourcetype"]}
+    },
+    {
+      "name": "service-set-leaked-in-bare-allprop",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "timezone_service_set_allprop", "bare_allprop": true},
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}timezone-service-set"
+        ]
+      }
+    }
+  ]
+}

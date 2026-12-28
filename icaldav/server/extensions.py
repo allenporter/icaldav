@@ -22,6 +22,7 @@ from icaldav.engine.validation import (
 from icaldav.protocol import (
     CALDAV,
     CALDAV_COMPLIANCE_CLASS,
+    CALDAV_NO_TIMEZONE_CLASS,
     CalDavError,
     CalDavTag,
 )
@@ -75,7 +76,9 @@ def build_caldav_extensions(
     )
     return WebDavExtensions(
         property_specs=build_caldav_property_specs(
-            server_ctx.max_resource_size, limits=server_ctx.calendar_limits
+            server_ctx.max_resource_size,
+            limits=server_ctx.calendar_limits,
+            timezone_service_urls=server_ctx.timezone_service_urls,
         ),
         property_builder=property_builder,
         extra_resource_types={CalDavTag.CALENDAR: qname(CALDAV, CalDavTag.CALENDAR)},
@@ -85,7 +88,7 @@ def build_caldav_extensions(
             CALDAV_FREE_BUSY_QUERY: report_handler.handle_free_busy_query,
             DAV_SYNC_COLLECTION: report_handler.handle_sync_collection,
         },
-        dav_capabilities=(CALDAV_COMPLIANCE_CLASS,),
+        dav_capabilities=(CALDAV_COMPLIANCE_CLASS, CALDAV_NO_TIMEZONE_CLASS),
         extra_allow_methods=(HttpMethod.MKCALENDAR,),
         collection_classifier=classify_caldav_collection,
         supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,

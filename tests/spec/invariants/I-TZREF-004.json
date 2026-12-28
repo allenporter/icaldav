@@ -1,0 +1,75 @@
+{
+  "id": "I-TZREF-004",
+  "title": "Omitted Standard VTIMEZONEs and Non-Standard Time Zone Policy on CalDAV Requests",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7809,
+      "section": "3.1.4",
+      "line_start": 255,
+      "line_end": 262,
+      "quote": "In addition to servers not sending time zone definitions to clients in iCalendar data, this specification also allows clients to not include time zone definitions when sending iCalendar data to the server, as per Section 4.  This behavior applies to all HTTP requests on CalDAV resources that include iCalendar data either directly in the request body (such as a \"PUT\" request on a calendar object resource) or embedded in a \"structured\" request body such as a one used by a \"PROPPATCH\" request."
+    },
+    {
+      "rfc": 7809,
+      "section": "3.1.4",
+      "line_start": 269,
+      "line_end": 277,
+      "quote": "1.  Servers can preserve the original time zone definitions in the iCalendar data sent by the client, so that those can be returned to that client or other clients who subsequently request iCalendar data.  2.  Servers can refuse to accept any unknown/nonstandard time zones -- in which case, they MUST reject the HTTP request containing such data using a WebDAV precondition code of CALDAV:valid-timezone."
+    }
+  ],
+  "statement": "Servers supporting RFC 7809 MUST accept calendar object resources omitting VTIMEZONE components for known standard IANA TZIDs, and for non-standard TZIDs supplied with VTIMEZONEs MUST follow TzrefUnknownTimezoneWriteMode (preserving them under PRESERVE_SUPPLIED or rejecting with 403/409/412 <CALDAV:valid-timezone/> under REJECT_UNKNOWN).",
+  "rationale": "Allowing clients to omit standard VTIMEZONEs on upload eliminates redundant payloads while enforcing deterministic handling of custom time zones.",
+  "check": "tzref_request_timezones",
+  "positive_examples": [
+    {
+      "name": "put-omitting-standard-vtimezone-succeeds",
+      "operation": {"kind": "request_omit_standard_vtimezone"},
+      "response": {"status": 201}
+    },
+    {
+      "name": "put-nonstandard-vtimezone-preserved-under-preserve-mode",
+      "policy_modes": {"tzref_unknown_timezone_write_mode": "PRESERVE_SUPPLIED"},
+      "operation": {"kind": "request_nonstandard_vtimezone"},
+      "response": {"status": 201, "error_conditions": []}
+    },
+    {
+      "name": "put-nonstandard-vtimezone-rejected-under-reject-mode",
+      "policy_modes": {"tzref_unknown_timezone_write_mode": "REJECT_UNKNOWN"},
+      "operation": {"kind": "request_nonstandard_vtimezone"},
+      "response": {
+        "status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-timezone"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "put-omitting-standard-vtimezone-rejected",
+      "operation": {"kind": "request_omit_standard_vtimezone"},
+      "response": {"status": 403}
+    },
+    {
+      "name": "put-nonstandard-vtimezone-rejected-under-preserve-mode",
+      "policy_modes": {"tzref_unknown_timezone_write_mode": "PRESERVE_SUPPLIED"},
+      "operation": {"kind": "request_nonstandard_vtimezone"},
+      "response": {"status": 403, "error_conditions": []}
+    },
+    {
+      "name": "put-nonstandard-vtimezone-accepted-under-reject-mode",
+      "policy_modes": {"tzref_unknown_timezone_write_mode": "REJECT_UNKNOWN"},
+      "operation": {"kind": "request_nonstandard_vtimezone"},
+      "response": {
+        "status": 201,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-timezone"]
+      }
+    },
+    {
+      "name": "put-nonstandard-vtimezone-missing-precondition-under-reject-mode",
+      "policy_modes": {"tzref_unknown_timezone_write_mode": "REJECT_UNKNOWN"},
+      "operation": {"kind": "request_nonstandard_vtimezone"},
+      "response": {"status": 403, "error_conditions": []}
+    }
+  ]
+}

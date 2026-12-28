@@ -22,6 +22,12 @@ WELL_KNOWN_CALDAV = "/.well-known/caldav"
 CALDAV_COMPLIANCE_CLASS = "calendar-access"
 """DAV response header compliance class token for CalDAV (RFC 4791 §5.1)."""
 
+CALDAV_NO_TIMEZONE_CLASS = "calendar-no-timezone"
+"""DAV response header compliance class token for CalDAV Time Zones by Reference (RFC 7809 §3.1.1)."""
+
+CALDAV_TIMEZONES_HEADER = "CalDAV-Timezones"
+"""HTTP request header field toggling VTIMEZONE inclusion in responses (RFC 7809 §7.1)."""
+
 ICAL_VERSION = "2.0"
 """iCalendar specification version value (RFC 5545 §3.7.4)."""
 
@@ -46,6 +52,9 @@ class CalDavProp(StrEnum):
 
     CALENDAR_TIMEZONE_ID = "calendar-timezone-id"
     """Time zone identifier specifying default timezone for a calendar collection. RFC 7809 §5.2."""
+
+    TIMEZONE_SERVICE_SET = "timezone-service-set"
+    """Time zone data distribution service URLs used by the CalDAV server. RFC 7809 §5.1."""
 
     CALENDAR_HOME_SET = "calendar-home-set"
     """Base directory URL where a user's calendar collections reside. RFC 4791 §6.2.1."""

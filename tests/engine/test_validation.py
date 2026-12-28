@@ -402,7 +402,7 @@ def test_validate_calendar_object_accepts_matching_vtimezones(ics_data: str) -> 
         (
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
             "BEGIN:VEVENT\r\nUID:tz-miss\r\n"
-            "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+            "DTSTART;TZID=X-Custom/NoVTimezone:20260715T100000\r\n"
             "END:VEVENT\r\nEND:VCALENDAR\r\n",
             "valid-calendar-object-resource",
         ),
@@ -423,7 +423,7 @@ def test_validate_calendar_object_accepts_matching_vtimezones(ics_data: str) -> 
             "END:VTIMEZONE\r\n"
             "BEGIN:VEVENT\r\nUID:tz-exdate\r\n"
             "DTSTART;TZID=America/New_York:20260715T100000\r\n"
-            "EXDATE;TZID=Europe/Paris:20260716T100000\r\n"
+            "EXDATE;TZID=X-Custom/NoVTimezone:20260716T100000\r\n"
             "END:VEVENT\r\nEND:VCALENDAR\r\n",
             "valid-calendar-object-resource",
         ),
@@ -433,13 +433,13 @@ def test_validate_calendar_object_accepts_matching_vtimezones(ics_data: str) -> 
             "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
             "END:VTIMEZONE\r\n"
             "BEGIN:VEVENT\r\nUID:tz-multi\r\n"
-            "DTSTART;TZID=America/New_York,Europe/Paris:20260715T100000\r\n"
+            "DTSTART;TZID=America/New_York,X-Custom/NoVTimezone:20260715T100000\r\n"
             "END:VEVENT\r\nEND:VCALENDAR\r\n",
             "valid-calendar-object-resource",
         ),
         (
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
-            "X-ROOT;TZID=Europe/Paris:20260715T100000\r\n"
+            "X-ROOT;TZID=X-Custom/NoVTimezone:20260715T100000\r\n"
             "BEGIN:VEVENT\r\nUID:tz-root\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
             "END:VCALENDAR\r\n",
             "valid-calendar-object-resource",
@@ -447,7 +447,7 @@ def test_validate_calendar_object_accepts_matching_vtimezones(ics_data: str) -> 
         (
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
             "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
-            "X-NOTE;TZID=Europe/Paris:hi\r\n"
+            "X-NOTE;TZID=X-Custom/NoVTimezone:hi\r\n"
             "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
             "END:VTIMEZONE\r\n"
             "BEGIN:VEVENT\r\nUID:tz-in-vtz\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
@@ -468,7 +468,7 @@ def test_validate_calendar_object_accepts_matching_vtimezones(ics_data: str) -> 
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
             "BEGIN:VEVENT\r\nUID:tz-alarm\r\nDTSTART:20260715T100000Z\r\n"
             "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\n"
-            "TRIGGER;TZID=Europe/Paris:20260715T090000\r\n"
+            "TRIGGER;TZID=X-Custom/NoVTimezone:20260715T090000\r\n"
             "END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
             "valid-calendar-object-resource",
         ),
