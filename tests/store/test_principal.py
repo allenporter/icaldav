@@ -90,43 +90,6 @@ async def test_sqlite_principal_store_ensure_principal_idempotent() -> None:
         await store.close()
 
 
-async def test_sqlite_principal_store_seed_principals_idempotent(
-    tmp_path: Path,
-) -> None:
-    """Constructor seed principals insert on first connect without overwriting persisted rows."""
-    db_path = tmp_path / "principals.db"
-    alice = PrincipalInfo(
-        user_id="alice",
-        principal_path="/principals/alice/",
-        calendar_home_path="/calendars/alice/",
-        email="mailto:alice@example.com",
-        display_name="Alice",
-    )
-    store = SQLitePrincipalStore(db_path, principals=[alice])
-    try:
-        loaded = await store.get_principal("alice")
-        assert loaded.calendar_home_path == "/calendars/alice/"
-        await store.add_principal(
-            PrincipalInfo(
-                user_id="alice",
-                principal_path="/principals/alice/",
-                calendar_home_path="/calendars/custom/",
-                email="mailto:alice@example.com",
-                display_name="Alice Updated",
-            )
-        )
-    finally:
-        await store.close()
-
-    reopened = SQLitePrincipalStore(db_path, principals=[alice])
-    try:
-        persisted = await reopened.get_principal("alice")
-        assert persisted.calendar_home_path == "/calendars/custom/"
-        assert persisted.display_name == "Alice Updated"
-    finally:
-        await reopened.close()
-
-
 async def test_in_memory_principal_store_add_and_lookup() -> None:
     """Test adding multiple principals and looking up by user_id."""
     store = MemoryPrincipalStore()

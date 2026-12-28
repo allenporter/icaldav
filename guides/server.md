@@ -82,14 +82,14 @@ Starlette and FastAPI `Mount` do not always forward ASGI lifespan events to moun
 - `BasicVerifier`: `async def verify(username: str, password: str) -> str | None`
 - `BearerVerifier`: `async def verify(token: str) -> str | None`
 
-A production deployment behind a TLS-terminating reverse proxy (Caddy, nginx, Traefik) pairs `SQLitePrincipalStore` with `HttpAuthConfig(trust_forwarded_proto=True)` and gives each user their own `calendar_home_path`:
+A production deployment behind a TLS-terminating reverse proxy (Caddy, nginx, Traefik) pairs `HttpAuthConfig(trust_forwarded_proto=True)` with a `PrincipalStore` giving each user their own `calendar_home_path`. For static or config-driven users, pair `SQLiteStore("calendar.db")` with `MemoryPrincipalStore([alice])` (for dynamic persisted users added at runtime, use `SQLitePrincipalStore("calendar.db")` with `await principal_store.add_principal(...)` or implement `PrincipalStore` against your host app's user directory):
 
 ```python
 from aiohttp import web
 
 from icaldav.server import HttpAuthConfig, create_app
 from icaldav.server.auth import dict_basic_verifier
-from icaldav.store import PrincipalInfo, SQLitePrincipalStore, SQLiteStore
+from icaldav.store import MemoryPrincipalStore, PrincipalInfo, SQLiteStore
 
 alice = PrincipalInfo(
     user_id="alice",
@@ -97,10 +97,9 @@ alice = PrincipalInfo(
     calendar_home_path="/calendars/alice/",
     email="mailto:alice@example.com",
 )
-db_path = "calendar.db"
 app = create_app(
-    SQLiteStore(db_path),
-    principal_store=SQLitePrincipalStore(db_path, principals=[alice]),
+    SQLiteStore("calendar.db"),
+    principal_store=MemoryPrincipalStore([alice]),
     auth=HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "change-me"}),
         # Behind a trusted TLS proxy that sets X-Forwarded-Proto: https.

@@ -10,9 +10,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from icaldav.store.sqlite_principal import SQLitePrincipalStore
+import aiosqlite
+
+from icaldav.store.sqlite_principal import (
+    SQLitePrincipalStore,
+    _upsert_principal,
+)
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.protocol import is_valid_path_segment
+from icaldav.webdav.store.sqlite_base import transaction_scope
 
 
 def default_principal(user_id: str = "user") -> PrincipalInfo:
@@ -39,8 +45,17 @@ class MemoryPrincipalStore(SQLitePrincipalStore):
 
     def __init__(self, principals: Sequence[PrincipalInfo] | None = None) -> None:
         """Initialize store with an optional sequence of principals."""
-        seed = [_DEFAULT_PRINCIPAL] if principals is None else list(principals)
-        super().__init__(db_path=":memory:", principals=seed)
+        super().__init__(db_path=":memory:")
+        self._principals = (
+            [_DEFAULT_PRINCIPAL] if principals is None else list(principals)
+        )
+
+    async def _on_connect(self, conn: aiosqlite.Connection) -> None:
+        if not self._principals:
+            return
+        async with transaction_scope(conn, immediate=True):
+            for p in self._principals:
+                await _upsert_principal(conn, p)
 
 
 __all__ = ["MemoryPrincipalStore", "default_principal"]
