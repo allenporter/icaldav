@@ -62,7 +62,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-PROPFIND-003", "I-PROPFIND-004", "I-LOCK-001", "I-LOCK-002", "I-LOCK-003", "I-XML-001"]
-        details: "<DAV:collection> (§14.3), Infoset-preserving <DAV:owner> (§14.17, retaining children, mixed content, attributes, and xml:lang while omitting truly empty values), and <DAV:error> precondition/postcondition envelopes (§14.5, §16: lock-token-matches-request-uri, lock-token-submitted, no-conflicting-lock, propfind-finite-depth, cannot-modify-protected-property) are serialized and parsed across server and client layers (DTD/external entities are rejected with 400 per §8.2 rather than §16 SHOULD 403 no-external-entities; preserved-live-properties 409 does not trigger on single-store transfers). Verified by I-PROPFIND-003, I-PROPFIND-004, I-LOCK-001, I-LOCK-002, I-LOCK-003, I-XML-001 (100% predicate kill rate), test_lock_pbt.py, and litmus (106/106)."
+        details: "<DAV:collection> (§14.3), Infoset-preserving <DAV:owner> (§14.17, retaining children, mixed content, attributes, and xml:lang while omitting truly empty values), and <DAV:error> precondition/postcondition envelopes (§14.5, §16: lock-token-matches-request-uri, lock-token-submitted, no-conflicting-lock, propfind-finite-depth, cannot-modify-protected-property) are serialized and parsed across server and client layers (DTD/external entities are rejected with 400 per §8.2 rather than §16 SHOULD 403 no-external-entities; preserved-live-properties 409 does not trigger on single-store transfers). Verified by I-PROPFIND-003, I-PROPFIND-004, I-LOCK-001, I-LOCK-002, I-LOCK-003, I-XML-001 (100% predicate kill rate), test_pbt_lock.py, and litmus (106/106)."
 
   - id: "5"
     covers: ["5.2"]
@@ -129,7 +129,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-001"]
-        details: "OPTIONS advertises DAV: 1 (plus 2 when lock_store is enabled, access-control when acl_store is enabled, and calendar-access on CalDavRouter) across /, /principals/, collections, leaf resources, and OPTIONS *, and all RFC 4918 Class 1 and Class 2 MUST requirements are production_grade. Verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_lock_pbt.py, router unit tests, CalDAV/options.xml (4/4), and litmus (106/106)."
+        details: "OPTIONS advertises DAV: 1 (plus 2 when lock_store is enabled, access-control when acl_store is enabled, and calendar-access on CalDavRouter) across /, /principals/, collections, leaf resources, and OPTIONS *, and all RFC 4918 Class 1 and Class 2 MUST requirements are production_grade. Verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_pbt_lock.py, router unit tests, CalDAV/options.xml (4/4), and litmus (106/106)."
 
   - id: "8.3"
     title: "URL Handling & Percent-Encoding"
@@ -223,7 +223,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DELETE-001", "I-DEPTH-002"]
-        details: "DELETE removes calendar object resources and collections (calendar and ordinary) with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, unexpected-body 415 rejection (§8.4 / I-HTTP-002), atomic cleanup of resources, tombstones, properties, ACLs, and locks, and atomic rollback when a descendant cannot be deleted (§9.6.1), with WebDavClient/CalDavClient.delete_resource() parity. Verified by I-DELETE-001 (delete.py 100% predicate kill rate), I-DEPTH-002, test_differential_oracle.py, test_lock_pbt.py, CalDAV/delete.xml (3/3), and litmus (106/106)."
+        details: "DELETE removes calendar object resources and collections (calendar and ordinary) with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, unexpected-body 415 rejection (§8.4 / I-HTTP-002), atomic cleanup of resources, tombstones, properties, ACLs, and locks, and atomic rollback when a descendant cannot be deleted (§9.6.1), with WebDavClient/CalDavClient.delete_resource() parity. Verified by I-DELETE-001 (delete.py 100% predicate kill rate), I-DEPTH-002, test_differential_oracle.py, test_pbt_lock.py, CalDAV/delete.xml (3/3), and litmus (106/106)."
 
   - id: "9.7"
     covers: ["9.7.1", "9.7.2"]
@@ -300,7 +300,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-002", "I-LOCK-003", "I-LOCK-004"]
-        details: "Transactional SQLite/Memory/Filesystem lock conflict checks enforce the §9.10.5 exclusive/shared compatibility table, §6.1 #4/#8 indirect collection-lock and lock-root deletion rules, and lock-creator principal identity on mutations and refresh/unlock. Client-layer lock()/refresh_lock()/unlock() parity lives on WebDavClient (same precedent as REQ-4918-9.3-1 MKCOL). Verified by I-LOCK-002, I-LOCK-003, I-LOCK-004 (100% lock predicate kill rate), test_differential_oracle.py, test_lock_pbt.py, test_hypothesis_pbt.py, and litmus locks (40/40)."
+        details: "Transactional SQLite/Memory/Filesystem lock conflict checks enforce the §9.10.5 exclusive/shared compatibility table, §6.1 #4/#8 indirect collection-lock and lock-root deletion rules, and lock-creator principal identity on mutations and refresh/unlock. Client-layer lock()/refresh_lock()/unlock() parity lives on WebDavClient (same precedent as REQ-4918-9.3-1 MKCOL). Verified by I-LOCK-002, I-LOCK-003, I-LOCK-004 (100% lock predicate kill rate), test_differential_oracle.py, test_pbt_lock.py, test_pbt_protocol.py, and litmus locks (40/40)."
 
   - id: "6.5"
     covers: ["6.6", "10.7", "C"]
@@ -311,7 +311,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-002"]
-        details: "Lock creation generates urn:uuid UUID URNs (RFC 4122, per §6.5), parses and clamps Timeout headers (§10.7), and lazily expires stale locks on read/write across SQLite/Memory/Filesystem stores (client token/Timeout validation lives on WebDavClient). Verified by I-LOCK-002 (100% lock predicate kill rate), test_lock_pbt.py (monotonic fake-clock lazy expiry across memory and sqlite), test_differential_oracle.py, and litmus locks (40/40)."
+        details: "Lock creation generates urn:uuid UUID URNs (RFC 4122, per §6.5), parses and clamps Timeout headers (§10.7), and lazily expires stale locks on read/write across SQLite/Memory/Filesystem stores (client token/Timeout validation lives on WebDavClient). Verified by I-LOCK-002 (100% lock predicate kill rate), test_pbt_lock.py (monotonic fake-clock lazy expiry across memory and sqlite), test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "6.7"
     covers: ["6.8", "15.8", "15.10"]
@@ -322,7 +322,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-001"]
-        details: "Protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2 capability advertisement, and client PROPFIND parsing (WebDavClient.propfind() / CalDavClient.propfind() via PropfindItem.lockdiscovery and PropfindItem.supportedlock) are implemented and verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_caldav_lock_compliance.py (OPTIONS DAV: 2, DAV:supportedlock, DAV:lockdiscovery, protected PROPPATCH), test_lock_pbt.py (DAV:lockdiscovery live state and protected PROPPATCH), unit tests, and litmus locks (40/40). Malformed Multi-Status envelope handling is covered under REQ-4918-8.2-1."
+        details: "Protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2 capability advertisement, and client PROPFIND parsing (WebDavClient.propfind() / CalDavClient.propfind() via PropfindItem.lockdiscovery and PropfindItem.supportedlock) are implemented and verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_caldav_lock_compliance.py (OPTIONS DAV: 2, DAV:supportedlock, DAV:lockdiscovery, protected PROPPATCH), test_pbt_lock.py (DAV:lockdiscovery live state and protected PROPPATCH), unit tests, and litmus locks (40/40). Malformed Multi-Status envelope handling is covered under REQ-4918-8.2-1."
 
   - id: "7"
     covers: ["7.5"]
@@ -333,7 +333,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-003"]
-        details: "Write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE/MKCOL/MKCALENDAR rejects unauthorized mutations with 423 <DAV:lock-token-submitted> and verifies submitted tokens via If headers (client if_header support on WebDavClient and CalDavClient). Verified by I-LOCK-003 (lock_enforcement.py 100% predicate kill rate), test_differential_oracle.py, test_lock_pbt.py, test_hypothesis_pbt.py, and litmus locks (40/40)."
+        details: "Write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE/MKCOL/MKCALENDAR rejects unauthorized mutations with 423 <DAV:lock-token-submitted> and verifies submitted tokens via If headers (client if_header support on WebDavClient and CalDavClient). Verified by I-LOCK-003 (lock_enforcement.py 100% predicate kill rate), test_differential_oracle.py, test_pbt_lock.py, test_pbt_protocol.py, and litmus locks (40/40)."
 
   - id: "7.3"
     covers: ["9.10.4"]
@@ -344,7 +344,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-002"]
-        details: "Unmapped-URL LOCK creates an empty locked resource (201 Created, persisting after UNLOCK) on ordinary WebDAV collections while enforcing covering parent collection locks (§7.4), and intentionally rejects empty unmapped-URL LOCK inside calendar collections per RFC 4791 §4.2/§5.3.2 (client parity on WebDavClient). Verified by I-LOCK-002 (100% lock predicate kill rate), test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
+        details: "Unmapped-URL LOCK creates an empty locked resource (201 Created, persisting after UNLOCK) on ordinary WebDAV collections while enforcing covering parent collection locks (§7.4), and intentionally rejects empty unmapped-URL LOCK inside calendar collections per RFC 4791 §4.2/§5.3.2 (client parity on WebDavClient). Verified by I-LOCK-002 (100% lock predicate kill rate), test_pbt_lock.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "7.4"
     covers: ["7.6", "9.10.3"]
@@ -355,7 +355,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-004"]
-        details: "Collection Depth: 0/infinity locks, descendant DAV:write-content ACL 403 checks (including /principals/ and registered principals on LOCK / Depth: infinity, returning 207 with <DAV:need-privileges> and 424 before parse_lock_request/If/lock conflicts per §8.1/§9.10.3), atomic 207 Multi-Status descendant conflict responses, and DELETE/COPY/MOVE lock lifecycle rules are implemented (client parity on WebDavClient). Verified by I-LOCK-004 (100% lock predicate kill rate), unit and compliance tests, test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
+        details: "Collection Depth: 0/infinity locks, descendant DAV:write-content ACL 403 checks (including /principals/ and registered principals on LOCK / Depth: infinity, returning 207 with <DAV:need-privileges> and 424 before parse_lock_request/If/lock conflicts per §8.1/§9.10.3), atomic 207 Multi-Status descendant conflict responses, and DELETE/COPY/MOVE lock lifecycle rules are implemented (client parity on WebDavClient). Verified by I-LOCK-004 (100% lock predicate kill rate), unit and compliance tests, test_pbt_lock.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "9.10"
     covers: ["9.10.1", "9.10.6"]
@@ -366,7 +366,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-002"]
-        details: "LOCK creation parses <DAV:lockinfo> (ignoring foreign-namespace extension children per §17, including inside <DAV:lockscope>/<DAV:locktype>/EMPTY children) and returns Lock-Token and <DAV:prop><DAV:lockdiscovery> responses, with WebDavClient.lock() parity. Verified by I-LOCK-002 (100% lock predicate kill rate), test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
+        details: "LOCK creation parses <DAV:lockinfo> (ignoring foreign-namespace extension children per §17, including inside <DAV:lockscope>/<DAV:locktype>/EMPTY children) and returns Lock-Token and <DAV:prop><DAV:lockdiscovery> responses, with WebDavClient.lock() parity. Verified by I-LOCK-002 (100% lock predicate kill rate), test_pbt_lock.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "9.10.2"
     covers: ["7.7"]
@@ -377,7 +377,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-002"]
-        details: "Bodyless LOCK refresh ignores Depth, omits Lock-Token, validates the single-token If header selector, resets lock timeout, and returns updated <DAV:lockdiscovery>, with WebDavClient.refresh_lock() parity. Verified by I-LOCK-002 (100% lock predicate kill rate), test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
+        details: "Bodyless LOCK refresh ignores Depth, omits Lock-Token, validates the single-token If header selector, resets lock timeout, and returns updated <DAV:lockdiscovery>, with WebDavClient.refresh_lock() parity. Verified by I-LOCK-002 (100% lock predicate kill rate), test_pbt_lock.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "9.11"
     covers: ["10.5"]
@@ -388,7 +388,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-002", "I-HTTP-002"]
-        details: "UNLOCK parses coded-URL Lock-Token headers after privilege checks, rejects unexpected non-empty bodies and non-identity Content-Encoding with 415 (§8.4), enforces lock ownership and 409 <DAV:lock-token-matches-request-uri>, and returns 204 No Content with Cache-Control: no-cache, with WebDavClient.unlock() parity. Verified by I-LOCK-002, I-HTTP-002 (100% lock and http predicate kill rates), test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
+        details: "UNLOCK parses coded-URL Lock-Token headers after privilege checks, rejects unexpected non-empty bodies and non-identity Content-Encoding with 415 (§8.4), enforces lock ownership and 409 <DAV:lock-token-matches-request-uri>, and returns 204 No Content with Cache-Control: no-cache, with WebDavClient.unlock() parity. Verified by I-LOCK-002, I-HTTP-002 (100% lock and http predicate kill rates), test_pbt_lock.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "10.4"
     covers: ["10.4.1", "10.4.3", "10.4.4"]
@@ -399,7 +399,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-003"]
-        details: "RFC 4918 §10.4 If header parser/evaluator (icaldav/webdav/engine/if_header.py) and server enforcement (icaldav/webdav/server/locks.py) handle No-tag-list and Tagged-list clauses, conjunction/disjunction, strong ETag comparison, unmapped URLs, submitted-token collection, and DAV:read ACL checks on foreign Resource-Tags across GET, HEAD, PUT, PROPPATCH, DELETE, COPY, MOVE, MKCOL, MKCALENDAR, LOCK create, PROPFIND, all REPORT variants, ACL, and UNLOCK (LOCK refresh stays scoped to §9.10.2 single-token If selectors and OPTIONS remains stateless capability discovery per RFC 4918 §10.1 / RFC 9110 §13.2.2). Verified by I-LOCK-003 (lock_enforcement.py 100% predicate kill rate), test_differential_oracle.py, test_lock_pbt.py, test_hypothesis_pbt.py, and litmus locks (40/40)."
+        details: "RFC 4918 §10.4 If header parser/evaluator (icaldav/webdav/engine/if_header.py) and server enforcement (icaldav/webdav/server/locks.py) handle No-tag-list and Tagged-list clauses, conjunction/disjunction, strong ETag comparison, unmapped URLs, submitted-token collection, and DAV:read ACL checks on foreign Resource-Tags across GET, HEAD, PUT, PROPPATCH, DELETE, COPY, MOVE, MKCOL, MKCALENDAR, LOCK create, PROPFIND, all REPORT variants, ACL, and UNLOCK (LOCK refresh stays scoped to §9.10.2 single-token If selectors and OPTIONS remains stateless capability discovery per RFC 4918 §10.1 / RFC 9110 §13.2.2). Verified by I-LOCK-003 (lock_enforcement.py 100% predicate kill rate), test_differential_oracle.py, test_pbt_lock.py, test_pbt_protocol.py, and litmus locks (40/40)."
 
   - id: "10.4.10"
     title: "If Header Lock Token Matching on Collection Locks (§10.4.10)"
@@ -409,7 +409,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-003", "I-LOCK-004"]
-        details: "If-header lock-token matching evaluates both direct resource locks and inherited Depth: infinity collection locks. Verified by I-LOCK-003, I-LOCK-004 (100% lock predicate kill rate), test_differential_oracle.py, test_lock_pbt.py, and litmus locks (40/40)."
+        details: "If-header lock-token matching evaluates both direct resource locks and inherited Depth: infinity collection locks. Verified by I-LOCK-003, I-LOCK-004 (100% lock predicate kill rate), test_differential_oracle.py, test_pbt_lock.py, and litmus locks (40/40)."
 
   - id: "15.2"
     covers: ["15.6", "15.9"]

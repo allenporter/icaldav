@@ -72,7 +72,7 @@ def vevent(uid: str, summary: str, *extra: str) -> tuple[str, ...]:
     )
 
 
-def _opt_temporal(val: date | datetime | None) -> str | None:
+def opt_temporal(val: date | datetime | None) -> str | None:
     if val is None:
         return None
     if isinstance(val, datetime):
@@ -96,7 +96,7 @@ def _check_rid_contract(actual_rid: object, exp: ExpectedInstance) -> None:
             actual_rid is None
         ), f"Non-recurring component leaked RECURRENCE-ID: {actual_rid!r}"
         return
-    exp_rid = _opt_temporal(exp.recurrence_id)
+    exp_rid = opt_temporal(exp.recurrence_id)
     assert exp_rid is not None
     if not exp.is_initial:
         assert (
@@ -132,10 +132,10 @@ def assert_expand_matches(actual_ics: str, expected: list[ExpectedInstance]) -> 
         expected,
         key=lambda item: (
             item.comp,
-            _opt_temporal(item.dtstart) or "",
+            opt_temporal(item.dtstart) or "",
             item.summary,
             item.recurrence_id is not None,
-            _opt_temporal(item.recurrence_id) or "",
+            opt_temporal(item.recurrence_id) or "",
         ),
     )
     for actual, exp in zip(actual_sorted, exp_sorted, strict=True):
@@ -155,13 +155,13 @@ def assert_expand_matches(actual_ics: str, expected: list[ExpectedInstance]) -> 
         ), f"VALUE=DATE presence mismatch: {actual!r}"
         assert (actual["comp"], actual["dtstart"], actual["summary"]) == (
             exp.comp,
-            _opt_temporal(exp.dtstart),
+            opt_temporal(exp.dtstart),
             exp.summary,
         )
         if exp.requires_dtend:
-            assert actual["dtend"] == _opt_temporal(
+            assert actual["dtend"] == opt_temporal(
                 exp.dtend
-            ), f"Expected DTEND {_opt_temporal(exp.dtend)!r}, got {actual['dtend']!r}"
+            ), f"Expected DTEND {opt_temporal(exp.dtend)!r}, got {actual['dtend']!r}"
         elif actual["dtend"] is not None:
-            assert actual["dtend"] == _opt_temporal(exp.dtend)
+            assert actual["dtend"] == opt_temporal(exp.dtend)
         _check_rid_contract(actual["recurrence_id"], exp)

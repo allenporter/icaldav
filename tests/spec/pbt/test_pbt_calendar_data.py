@@ -10,7 +10,7 @@ HTTP/XML `REPORT` round-trips (`calendar-query` and `calendar-multiget`).
 from __future__ import annotations
 
 from collections.abc import Generator
-from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -31,6 +31,16 @@ from ..caldav_bridge import (
     parse_http_status_code,
     parse_multistatus_verbatim,
 )
+from ..calendar_data_helpers import BERLIN_TZ as _BERLIN
+from ..calendar_data_helpers import CALDATA_TZ_MAP as _TZ_MAP
+from ..calendar_data_helpers import CUSTOM_TZ_ID as _CUSTOM_TZ_ID
+from ..calendar_data_helpers import NY_TZ as _NY
+from ..calendar_data_helpers import NY_VTIMEZONE as _NY_VTIMEZONE
+from ..calendar_data_helpers import PLUS_0530 as _PLUS_0530
+from ..calendar_data_helpers import assert_expand_matches as _assert_expand_matches
+from ..calendar_data_helpers import opt_temporal as _opt_temporal
+from ..calendar_data_helpers import vcal as _vcal
+from ..calendar_data_helpers import vevent as _vevent
 from ..calendar_data_oracle import (
     ExpectedInstance,
     IcsComp,
@@ -40,27 +50,15 @@ from ..calendar_data_oracle import (
     expand_calendar_oracle,
     extract_limit_recurrence_wire_summary,
     format_utc,
-    is_valid_utc_token,
     limit_freebusy_tree,
     limit_recurrence_set_oracle,
     missing_colon_novalue_lines,
     parse_ics_tree,
     project_calendar_tree,
-    summarize_expanded_wire_tree,
 )
 from ..wire_helpers import ICS_HEADERS, XML_HEADERS
 
 _CALDAV_DATA_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-data"
-_PLUS_0530 = timezone(timedelta(hours=5, minutes=30))
-_CUSTOM_TZ_ID = "Spec/Plus0530"
-_NY = ZoneInfo("America/New_York")
-_BERLIN = ZoneInfo("Europe/Berlin")
-_TZ_MAP: dict[str, tzinfo] = {
-    _CUSTOM_TZ_ID: _PLUS_0530,
-    "America/New_York": _NY,
-    "Europe/Berlin": _BERLIN,
-    "UTC": UTC,
-}
 _CUSTOM_VTIMEZONE = (
     "BEGIN:VTIMEZONE",
     f"TZID:{_CUSTOM_TZ_ID}",
@@ -69,25 +67,6 @@ _CUSTOM_VTIMEZONE = (
     "TZOFFSETFROM:+0530",
     "TZOFFSETTO:+0530",
     "TZNAME:P530",
-    "END:STANDARD",
-    "END:VTIMEZONE",
-)
-_NY_VTIMEZONE = (
-    "BEGIN:VTIMEZONE",
-    "TZID:America/New_York",
-    "BEGIN:DAYLIGHT",
-    "DTSTART:20070311T020000",
-    "RRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3",
-    "TZNAME:EDT",
-    "TZOFFSETFROM:-0500",
-    "TZOFFSETTO:-0400",
-    "END:DAYLIGHT",
-    "BEGIN:STANDARD",
-    "DTSTART:20071104T020000",
-    "RRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=11",
-    "TZNAME:EST",
-    "TZOFFSETFROM:-0400",
-    "TZOFFSETTO:-0500",
     "END:STANDARD",
     "END:VTIMEZONE",
 )
@@ -116,32 +95,6 @@ _VTIMEZONES_BY_MODE: dict[str, tuple[str, ...]] = {
     "berlin": _BERLIN_VTIMEZONE,
 }
 _FB_TYPES = ("BUSY", "FREE", "BUSY-UNAVAILABLE", "BUSY-TENTATIVE")
-
-
-def _vcal(*body_lines: str) -> str:
-    return (
-        "\r\n".join(
-            [
-                "BEGIN:VCALENDAR",
-                "VERSION:2.0",
-                "PRODID:-//Diff//Spec//EN",
-                *body_lines,
-                "END:VCALENDAR",
-            ]
-        )
-        + "\r\n"
-    )
-
-
-def _vevent(uid: str, summary: str, *extra: str) -> tuple[str, ...]:
-    return (
-        "BEGIN:VEVENT",
-        f"UID:{uid}",
-        "DTSTAMP:20260101T000000Z",
-        *extra,
-        f"SUMMARY:{summary}",
-        "END:VEVENT",
-    )
 
 
 def _to_engine_comp(rule: OracleCompRule) -> CalendarCompSpec:
@@ -431,100 +384,6 @@ def _projection_payload_strategy(
         return _vcal(f"X-CAL-TAG:{x_val}", *_vevent("proj-1", summary, *extra))
 
     return _build()
-
-
-def _opt_temporal(val: date | datetime | None) -> str | None:
-    if val is None:
-        return None
-    if isinstance(val, datetime):
-        return format_utc(val)
-    return val.strftime("%Y%m%d")
-
-
-def _is_valid_date_token(token: str) -> bool:
-    if len(token) != 8 or not token.isdigit():
-        return False
-    try:
-        date.fromisoformat(token)
-    except ValueError:
-        return False
-    return True
-
-
-def _check_rid_contract(actual_rid: object, exp: ExpectedInstance) -> None:
-    if not exp.is_recurring:
-        assert (
-            actual_rid is None
-        ), f"Non-recurring component leaked RECURRENCE-ID: {actual_rid!r}"
-        return
-    exp_rid = _opt_temporal(exp.recurrence_id)
-    assert exp_rid is not None
-    if not exp.is_initial:
-        assert (
-            actual_rid == exp_rid
-        ), f"Non-initial RECURRENCE-ID {actual_rid!r} != {exp_rid!r}"
-        return
-    assert actual_rid in (
-        None,
-        exp_rid,
-    ), f"Initial RECURRENCE-ID {actual_rid!r} != {exp_rid!r}"
-
-
-def _assert_expand_matches(actual_ics: str, expected: list[ExpectedInstance]) -> None:
-    tree = parse_ics_tree(actual_ics)
-    assert tree is not None
-    has_vtz, actual_items = summarize_expanded_wire_tree(tree)
-    assert has_vtz is False, f"Expanded payload retained VTIMEZONE:\n{actual_ics}"
-    assert (
-        len(actual_items) == len(expected)
-    ), f"Instance count mismatch: actual={actual_items!r}\nexpected={expected!r}\nics={actual_ics}"
-    actual_sorted = sorted(
-        actual_items,
-        key=lambda item: (
-            str(item["comp"]),
-            str(item["dtstart"] or ""),
-            str(item["summary"]),
-            item["recurrence_id"] is not None,
-            str(item["recurrence_id"] or ""),
-        ),
-    )
-    exp_sorted = sorted(
-        expected,
-        key=lambda item: (
-            item.comp,
-            _opt_temporal(item.dtstart) or "",
-            item.summary,
-            item.recurrence_id is not None,
-            _opt_temporal(item.recurrence_id) or "",
-        ),
-    )
-    for actual, exp in zip(actual_sorted, exp_sorted, strict=True):
-        assert actual["forbidden_props"] == [], f"Retained recurrence props: {actual!r}"
-        assert actual["has_tzid_param"] is False, f"Retained TZID param: {actual!r}"
-        assert actual["has_range_param"] is False, f"Retained RANGE param: {actual!r}"
-        assert (
-            actual["has_value_date_mismatch"] is False
-        ), f"VALUE=DATE param mismatch: {actual!r}"
-        tvals = actual["temporal_values"]
-        assert isinstance(tvals, list)
-        assert all(
-            is_valid_utc_token(str(tv)) or _is_valid_date_token(str(tv)) for tv in tvals
-        ), f"Invalid temporal token: {tvals!r}"
-        assert actual["has_value_date_param"] is any(
-            _is_valid_date_token(str(tv)) for tv in tvals
-        ), f"VALUE=DATE presence mismatch: {actual!r}"
-        assert (actual["comp"], actual["dtstart"], actual["summary"]) == (
-            exp.comp,
-            _opt_temporal(exp.dtstart),
-            exp.summary,
-        )
-        if exp.requires_dtend:
-            assert actual["dtend"] == _opt_temporal(
-                exp.dtend
-            ), f"Expected DTEND {_opt_temporal(exp.dtend)!r}, got {actual['dtend']!r}"
-        elif actual["dtend"] is not None:
-            assert actual["dtend"] == _opt_temporal(exp.dtend)
-        _check_rid_contract(actual["recurrence_id"], exp)
 
 
 def _format_local_or_utc(dt: datetime, mode: str) -> tuple[str, str]:
