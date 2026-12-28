@@ -6,6 +6,8 @@ Six design trade-offs guide `icaldav`'s public API, protocol behavior, architect
 
 Keep the common case concise, strongly typed, and hard to misuse while keeping protocol primitives accessible. High-level entry points handle discovery, sync fallbacks, conflict safety, and resource cleanup automatically; callers who need raw iCalendar control or custom DAV wiring can drop down to the lower-level client and server layers without fighting the abstraction. Prefer typed domain models and wire tokens over raw XML or unparsed strings.
 
+We resist mirroring every protocol knob in the high-level API. When a caller needs obscure headers, custom XML, or non-standard request sequencing, they should use the low-level layer rather than expanding high-level wrappers with rarely used flags.
+
 ## Strict Server, Tolerant Client
 
 Ground protocol behavior in verbatim RFC text rather than folklore. When standards and real-world deployments diverge, the server and client follow different rules:
@@ -13,7 +15,7 @@ Ground protocol behavior in verbatim RFC text rather than folklore. When standar
 | Side | Rule |
 | :--- | :--- |
 | Server | Emit and enforce verbatim RFC `MUST`/`SHALL` requirements by default. Never silently relax server correctness to mirror a broken client or server; if real-world interoperability requires tolerating non-conformant clients, expose it as an explicit opt-in compatibility mode (like `ical` does) rather than weakening the default. |
-| Client | Absorb documented third-party server quirks at the edges through explicit fallbacks without silently losing or corrupting data. |
+| Client | Absorb documented third-party server quirks at the edges through explicit fallbacks. Client tolerance stops at silent data loss and security downgrades: never silently drop an unreadable item or weaken TLS and credential-stripping rules to appease a broken server. |
 
 Model RFC-permitted choices (`SHOULD`/`MAY`) explicitly rather than baking in silent assumptions, treat `ical` as the single source of truth for iCalendar validity, and prove compliance against external test suites and live servers without masking wire bugs in tests.
 
@@ -21,13 +23,13 @@ Model RFC-permitted choices (`SHOULD`/`MAY`) explicitly rather than baking in si
 
 Real-world CalDAV servers disagree widely on server-side filtering and recurrence expansion. For synced clients, `icaldav` spends modest local storage to pull changes incrementally and evaluates timelines locally via `ical`. Single malformed items surface as per-item errors so one bad entry never aborts valid items or stalls sync progress.
 
-Stateless live requests remain available for callers that do not want local state, and the server implements spec-compliant query and free-busy evaluation.
+Pulling full calendars locally trades disk space, memory, and initial sync time, making local-first caching a poor fit for very large shared calendars or ephemeral stateless workers. Stateless live requests therefore remain first-class, and the server implements spec-compliant query and free-busy evaluation.
 
 ## Embeddable by Design, Minimal by Scope
 
 `icaldav` fits inside a host Python application's web framework, authentication, and storage layer. It mounts under any URL prefix, keeps storage contracts decoupled from HTTP, and exposes post-commit mutation hooks so the host app owns its domain state.
 
-Keep runtime dependencies lean, require a concrete caller before adding new storage backends or abstractions, and stay async-native.
+Because `icaldav` is a library rather than a turnkey server, we accept more upfront integration wiring: the host application owns TLS termination, user administration, backups, and process supervision. Keep runtime dependencies lean, require a concrete caller before adding new storage backends or abstractions, and stay async-native.
 
 | Explicit Non-Goal | Boundary |
 | :--- | :--- |
@@ -45,8 +47,10 @@ Refuse unsafe configurations at startup, surface concurrent edit conflicts loudl
 | Concurrency | Enforce strong conditional-write checks on client edits and fail loudly on conflict rather than silently overwriting edits from another client. |
 | Resource bounds | Cap resource sizes, XML payloads, batch query sizes, recurrence expansions, request timeouts, redirect hops, and tombstone retention, and stream arbitrary WebDAV bodies. |
 
+We accept intentional friction from these defaults: an unconfigured server refuses to start, concurrent edits fail instead of clobbering, and oversized payloads are rejected. Callers operating on trusted networks or unusually large calendars must widen limits or disable guards explicitly.
+
 ## Mechanically Enforced Boundaries and Narrow Public Contracts
 
 Enforce architectural boundaries in CI instead of relying on tribal knowledge. Keep package layers strictly acyclic and keep the generic WebDAV stack free of CalDAV or iCalendar dependencies so it stays independently reusable and testable.
 
-Only explicitly exported symbols are public API; internal modules may change freely. Pre-1.0, fix flawed abstractions directly rather than layering compatibility shims.
+Only explicitly exported symbols are public API; internal modules may change freely. We accept small upfront layering ceremony and pre-1.0 breaking cleanups when an abstraction is wrong rather than accumulating cross-layer shortcuts or compatibility shims.
