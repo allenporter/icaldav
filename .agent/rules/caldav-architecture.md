@@ -34,7 +34,7 @@ Apply these invariants whenever authoring or modifying modules under `icaldav/`.
 - **Bound and validate lock headers**: Clamp `Timeout` headers to `MAX_LOCK_TIMEOUT_SECONDS` and reject duplicate or syntactically invalid `If` and `Lock-Token` headers with `400`.
 
 ## 5. XML Safety, Clark Notation & Resource Bounds
-- **Route all XML parsing through `icaldav/xml/codec.py`**: Never call `xml.etree.ElementTree.fromstring` directly on untrusted input; `parse_xml` / `parse_root_tag` enforce expat DTD/entity/XXE rejection, forbid `}` in namespace URIs, and cap nesting at `MAX_XML_DEPTH`.
+- **Route all XML parsing through `icaldav/webdav/xml/codec.py`**: Never call `xml.etree.ElementTree.fromstring` directly on untrusted input; `parse_xml` / `parse_root_tag` enforce expat DTD/entity/XXE rejection, forbid `}` in namespace URIs, and cap nesting at `MAX_XML_DEPTH`.
 - **Match protocol tags in Clark notation**: Match XML elements by qualified `{namespace}local` tags rather than stripping namespaces on protocol- or security-sensitive elements.
 - **Bound untrusted input work**: Enforce streaming body-size limits, `calendar-multiget` href caps, and recurrence expansion bounds.
 
