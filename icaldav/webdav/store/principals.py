@@ -6,6 +6,46 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from icaldav.webdav.protocol import is_valid_path_segment
+
+
+def normalize_principal_path(path: str) -> str:
+    """Normalize a principal URL path to canonical leading- and trailing-slash form."""
+    stripped = path.strip().strip("/")
+    return f"/{stripped}/" if stripped else "/"
+
+
+def normalize_alternate_uris(uris: tuple[str, ...]) -> list[tuple[int, str]]:
+    """Strip, drop blanks, and deduplicate alternate URIs while preserving order."""
+    deduped = dict.fromkeys(cleaned for raw in uris if (cleaned := raw.strip()))
+    return list(enumerate(deduped))
+
+
+def normalize_group_members(member_paths: tuple[str, ...]) -> list[str]:
+    """Normalize, drop blanks, and deduplicate direct member principal paths."""
+    return sorted(
+        {
+            normalize_principal_path(cleaned)
+            for raw in member_paths
+            if (cleaned := raw.strip())
+        }
+    )
+
+
+def default_webdav_principal(user_id: str = "user") -> WebDavPrincipal:
+    """Build a default `WebDavPrincipal` for `user_id`."""
+    if not is_valid_path_segment(user_id) or user_id != user_id.strip():
+        raise ValueError(
+            "user_id must be a non-empty single path segment without leading/trailing whitespace"
+        )
+    email = user_id if "@" in user_id else f"{user_id}@localhost"
+    return WebDavPrincipal(
+        user_id=user_id,
+        principal_path=f"/principals/{user_id}/",
+        email=f"mailto:{email}",
+        display_name=user_id,
+    )
+
 
 @dataclass(frozen=True)
 class WebDavPrincipal:
