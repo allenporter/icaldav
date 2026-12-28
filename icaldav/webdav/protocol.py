@@ -555,7 +555,7 @@ def encode_wire_href(href: str) -> str:
     return href
 
 
-def _is_quoted_strong_etag(value: str) -> bool:
+def is_quoted_strong_etag(value: str) -> bool:
     """Return True if `value` is a double-quoted strong ETag with no inner quotes."""
     return (
         len(value) >= 2
@@ -574,9 +574,9 @@ def format_etag(etag: str) -> str:
     `W/` weak indicator.
     """
     value = etag.strip()
-    if _is_quoted_strong_etag(value):
+    if is_quoted_strong_etag(value):
         return value
-    if value.startswith("W/") and _is_quoted_strong_etag(value[2:]):
+    if value.startswith("W/") and is_quoted_strong_etag(value[2:]):
         return value
     if '"' in value or value.startswith("W/"):
         raise ValueError(f"Invalid ETag value: {etag!r}")
@@ -586,7 +586,7 @@ def format_etag(etag: str) -> str:
 def unquote_etag(etag: str) -> str:
     """Remove surrounding quotes from a strong ETag while preserving weak ETags (`W/"..."`)."""
     value = etag.strip()
-    if _is_quoted_strong_etag(value):
+    if is_quoted_strong_etag(value):
         return value[1:-1]
     return value
 

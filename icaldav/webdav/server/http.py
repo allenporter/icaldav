@@ -10,17 +10,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult
 
 from aiohttp import web
 from multidict import CIMultiDict, MultiMapping
 
-from icaldav.webdav.engine.acl import normalized_origin
+from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
 from icaldav.webdav.engine.models import PropfindRequest, WebDavMultiStatus
-from icaldav.webdav.engine.paths import (
-    resolve_local_wire_segments,
-    strip_base_path_segments,
-)
+from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import (
     Depth,
     HttpHeader,
@@ -28,6 +25,8 @@ from icaldav.webdav.protocol import (
     Overwrite,
     decode_wire_path_segments,
     format_etag,
+    is_quoted_strong_etag,
+    unquote_etag,
 )
 from icaldav.webdav.server.conditional_dates import (
     is_unmodified_since_violated,
@@ -273,44 +272,36 @@ def same_origin(request: web.Request, parsed: SplitResult) -> bool:
     )
 
 
-def _validate_absolute_origin(request: web.Request, parsed: SplitResult) -> None:
-    if not parsed.netloc or not parsed.hostname:
-        raise DavHttpError(400, "Bad Request: Invalid absolute URI")
-    try:
-        _ = parsed.port
-    except ValueError as err:
-        raise DavHttpError(400, "Bad Request: Invalid URI port") from err
-    if not same_origin(request, parsed):
-        raise DavHttpError(502, "Bad Gateway: Cross-origin URI rejected")
-
-
-def validate_same_origin_url(request: web.Request, raw_uri: str) -> SplitResult:
-    """Validate a path-absolute or same-origin absolute URI (RFC 4918 §10.3)."""
-    if (
-        "#" in raw_uri
-        or "?" in raw_uri
-        or any(ord(c) < 0x21 or ord(c) >= 0x7F for c in raw_uri)
-    ):
+def _validate_same_origin_segments(
+    request: web.Request,
+    raw_uri: str,
+    *,
+    cross_origin_status: int,
+    allow_empty: bool,
+) -> tuple[SplitResult, list[str]]:
+    parsed = parse_safe_href(raw_uri)
+    if parsed is None:
         raise DavHttpError(400, "Bad Request: Invalid URI")
-    try:
-        parsed = urlsplit(raw_uri)
-    except ValueError as err:
-        raise DavHttpError(400, "Bad Request: Invalid URI") from err
-    if (
-        parsed.query
-        or parsed.fragment
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        raise DavHttpError(400, "Bad Request: Invalid URI components")
     if parsed.scheme:
-        _validate_absolute_origin(request, parsed)
+        if not parsed.netloc or not parsed.hostname:
+            raise DavHttpError(400, "Bad Request: Invalid absolute URI")
+        if not same_origin(request, parsed):
+            raise DavHttpError(cross_origin_status, "Cross-origin URI rejected")
     elif parsed.netloc or not parsed.path.startswith("/"):
         raise DavHttpError(
             400, "Bad Request: URI must be absolute-URI or path-absolute"
         )
-    if decode_wire_path_segments(parsed.path, allow_empty=True) is None:
-        raise DavHttpError(400, "Bad Request: URI must not contain dot-segments")
+    segments = decode_wire_path_segments(parsed.path, allow_empty=allow_empty)
+    if segments is None:
+        raise DavHttpError(400, "Bad Request: Invalid URI path")
+    return parsed, segments
+
+
+def validate_same_origin_url(request: web.Request, raw_uri: str) -> SplitResult:
+    """Validate a path-absolute or same-origin absolute URI (RFC 4918 §10.3)."""
+    parsed, _ = _validate_same_origin_segments(
+        request, raw_uri, cross_origin_status=502, allow_empty=True
+    )
     return parsed
 
 
@@ -331,15 +322,10 @@ def resolve_canonical_uri_path(
     cross_origin_status: int = 502,
 ) -> tuple[str, bool]:
     """Validate a same-origin URI, strip `base_path`, and return `(canonical_path, trailing_slash)`."""
-    try:
-        split = validate_same_origin_url(request, raw_uri)
-    except DavHttpError as err:
-        if err.status == 502 and cross_origin_status != 502:
-            raise DavHttpError(
-                cross_origin_status, "Bad Request: Cross-origin URI rejected"
-            ) from err
-        raise
-    stripped = resolve_local_wire_segments(split.path, base_path, allow_empty=True)
+    split, segments = _validate_same_origin_segments(
+        request, raw_uri, cross_origin_status=cross_origin_status, allow_empty=True
+    )
+    stripped = strip_base_path_segments(segments, base_path)
     if stripped is None:
         raise DavHttpError(cross_origin_status, "Cross-prefix URI rejected")
     return (f"/{'/'.join(stripped)}" if stripped else "/"), split.path.endswith("/")
@@ -352,10 +338,9 @@ def parse_destination_segments(
     dest_headers = request.headers.getall(HttpHeader.DESTINATION, [])
     if len(dest_headers) != 1 or not (raw_dest := dest_headers[0].strip()):
         raise DavHttpError(400, "Bad Request: Missing or duplicate Destination header")
-    parsed = validate_same_origin_url(request, raw_dest)
-    segments = decode_wire_path_segments(parsed.path)
-    if segments is None:
-        raise DavHttpError(400, "Bad Request: Invalid Destination path")
+    _, segments = _validate_same_origin_segments(
+        request, raw_dest, cross_origin_status=502, allow_empty=False
+    )
     stripped = strip_base_path_segments(segments, base_path)
     if stripped is None:
         raise DavHttpError(502, "Bad Gateway: Cross-prefix Destination rejected")
@@ -412,14 +397,7 @@ def _parse_etag(tag: str, *, allow_weak: bool = True) -> str | None:
         if not allow_weak:
             return None
         cleaned = cleaned[2:]
-    if (
-        len(cleaned) >= 2
-        and cleaned[0] == '"'
-        and cleaned[-1] == '"'
-        and '"' not in cleaned[1:-1]
-    ):
-        return cleaned[1:-1]
-    return None
+    return cleaned[1:-1] if is_quoted_strong_etag(cleaned) else None
 
 
 def _check_if_match_etag(tags: Sequence[str], etag: str | None) -> None:
@@ -427,7 +405,7 @@ def _check_if_match_etag(tags: Sequence[str], etag: str | None) -> None:
         return
     if etag is None or etag.strip().startswith("W/"):
         raise DavHttpError(412, "Precondition Failed: Weak or missing ETag")
-    existing_clean = etag.strip().strip('"')
+    existing_clean = unquote_etag(etag)
     strong_tags = {
         s for t in tags if (s := _parse_etag(t, allow_weak=False)) is not None
     }
