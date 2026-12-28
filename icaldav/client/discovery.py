@@ -12,7 +12,7 @@ from yarl import URL
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import CALDAV, WELL_KNOWN_CALDAV, CalDavProp
 from icaldav.webdav.client.transport import WebDavTransport
-from icaldav.webdav.engine.acl import format_origin, normalized_origin
+from icaldav.webdav.engine.paths import format_origin, normalized_origin
 from icaldav.webdav.protocol import DAV, DavProp, HttpHeader, HttpMethod, MediaType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.propfind import build_propfind_xml

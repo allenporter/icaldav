@@ -7,9 +7,51 @@ from collections.abc import Sequence
 from typing import NamedTuple
 from urllib.parse import SplitResult, quote, unquote, urlsplit
 
-from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
 from icaldav.webdav.protocol import decode_wire_path_segments, is_valid_path_segment
 from icaldav.webdav.store.types import CollectionPath
+
+_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
+
+
+def normalized_origin(
+    scheme: str, host: str | None, port: int | None
+) -> tuple[str, str, int] | None:
+    """Return normalized `(scheme, host, port)` applying default HTTP/HTTPS ports."""
+    norm_scheme = scheme.lower()
+    norm_host = (host or "").lower()
+    eff_port = port if port is not None else _DEFAULT_PORTS.get(norm_scheme)
+    if not norm_scheme or not norm_host or eff_port is None:
+        return None
+    return norm_scheme, norm_host, eff_port
+
+
+def format_origin(scheme: str, host: str, port: int | None) -> str:
+    """Format `scheme://host[:port]`, bracketing IPv6 and omitting default HTTP/HTTPS ports."""
+    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    default_port = _DEFAULT_PORTS.get(scheme.lower())
+    if port is None or port == default_port:
+        return f"{scheme}://{formatted_host}"
+    return f"{scheme}://{formatted_host}:{port}"
+
+
+def parse_safe_href(raw: str) -> SplitResult | None:
+    """Parse `raw` via `urlsplit`, rejecting unsafe characters, query/fragment, userinfo, and bad ports."""
+    if (
+        not raw
+        or "?" in raw
+        or "#" in raw
+        or "\\" in raw
+        or any(ord(c) < 0x21 or ord(c) >= 0x7F for c in raw)
+    ):
+        return None
+    try:
+        parsed = urlsplit(raw)
+        _ = parsed.port
+    except ValueError:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    return parsed
 
 
 def collection_href(path: CollectionPath) -> str:

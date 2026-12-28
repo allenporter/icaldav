@@ -2,7 +2,7 @@
 
 Use `icaldav.server` to mount a CalDAV and WebDAV server inside any `aiohttp` application, backed by `SQLiteStore` or `MemoryStore`. For local development or simple self-hosting, the companion `icaldav serve` command wraps the same router.
 
-For architecture diagrams and storage protocol details, see [Architecture](../ARCHITECTURE.md). For client integration against your server, see [Client & Local-First Sync](client-sync.md).
+For standalone WebDAV without CalDAV, see [Embeddable WebDAV Server](webdav-server.md). For architecture diagrams and storage protocol details, see [Architecture](../ARCHITECTURE.md). For client integration against your server, see [Client & Local-First Sync](client-sync.md).
 
 ## Embedding `create_app` or `CalDavRouter`
 

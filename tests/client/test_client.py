@@ -44,7 +44,7 @@ from icaldav.webdav.client.auth import (
     OAuthAuth,
 )
 from icaldav.webdav.client.transport import RetryPolicy
-from icaldav.webdav.engine.acl import format_origin
+from icaldav.webdav.engine.paths import format_origin
 from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml

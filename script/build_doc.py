@@ -58,6 +58,12 @@ GUIDE_SPECS: list[GuideSpec] = [
         path=GUIDES_SRC_DIR / "server.md",
     ),
     GuideSpec(
+        slug="webdav-server",
+        title="Embeddable WebDAV Server",
+        section="Using icaldav",
+        path=GUIDES_SRC_DIR / "webdav-server.md",
+    ),
+    GuideSpec(
         slug="compatibility",
         title="Server Compatibility",
         section="Using icaldav",
