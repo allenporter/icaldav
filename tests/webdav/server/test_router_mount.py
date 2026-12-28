@@ -39,7 +39,6 @@ from icaldav.webdav.store import (
     MemoryLockStore,
     MemoryPropertyStore,
     MemorySyncStore,
-    MemoryWebDavStore,
     PropertyTag,
     ResourcePath,
     SQLiteAclStore,
@@ -49,6 +48,7 @@ from icaldav.webdav.store import (
     WebDavPrincipal,
     WebDavStorage,
 )
+from icaldav.webdav.store.memory import MemoryWebDavStore
 from icaldav.webdav.xml.codec import parse_xml
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
 from icaldav.webdav.xml.propfind import (

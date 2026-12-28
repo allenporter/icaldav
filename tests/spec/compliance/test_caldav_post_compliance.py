@@ -27,9 +27,9 @@ from icaldav.webdav.server.router import WebDavRouter
 from icaldav.webdav.store import (
     CollectionPath,
     MemoryAclStore,
-    MemoryWebDavStore,
     WebDavStorage,
 )
+from icaldav.webdav.store.memory import MemoryWebDavStore
 
 from ..caldav_bridge import (
     CalDavWireBridge,

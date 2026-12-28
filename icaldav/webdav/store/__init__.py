@@ -1,7 +1,6 @@
-"""WebDAV storage contracts, value objects, in-memory stores, and SQLite sidecars."""
+"""WebDAV storage contracts, value objects, stores, and standalone sidecars."""
 
 from icaldav.webdav.store.directory import DirectoryStore
-from icaldav.webdav.store.memory import MemoryWebDavStore
 from icaldav.webdav.store.memory_sidecars import (
     MemoryAclStore,
     MemoryLockStore,
@@ -15,20 +14,15 @@ from icaldav.webdav.store.principals import (
 )
 from icaldav.webdav.store.protocols import (
     AclStore,
-    CollectionCopyMoveStore,
     LockStore,
-    OverwriteDeleteStore,
     PropertyStore,
-    ResourceCopyMoveStore,
     SyncStore,
-    TransactionalStore,
     WebDavStorage,
-    WebDavStorageProvider,
     WebDavStore,
 )
 from icaldav.webdav.store.sqlite import MemoryStore, SQLiteStore
 from icaldav.webdav.store.sqlite_principals import (
-    InMemoryPrincipalStore,
+    MemoryPrincipalStore,
     SQLitePrincipalStore,
 )
 from icaldav.webdav.store.sqlite_sidecars import (
@@ -54,26 +48,22 @@ from icaldav.webdav.store.types import (
 
 __all__ = [
     "AclStore",
-    "CollectionCopyMoveStore",
     "CollectionMeta",
     "CollectionPath",
     "DirectoryStore",
-    "InMemoryPrincipalStore",
     "InvalidSyncTokenError",
     "LockConflictError",
     "LockRecord",
     "LockStore",
     "MemoryAclStore",
     "MemoryLockStore",
+    "MemoryPrincipalStore",
     "MemoryPropertyStore",
     "MemoryStore",
     "MemorySyncStore",
-    "MemoryWebDavStore",
     "NewLock",
-    "OverwriteDeleteStore",
     "PropertyStore",
     "PropertyTag",
-    "ResourceCopyMoveStore",
     "ResourceMeta",
     "ResourcePath",
     "SQLiteAclStore",
@@ -86,11 +76,9 @@ __all__ = [
     "SyncLimitError",
     "SyncStore",
     "SyncToken",
-    "TransactionalStore",
     "WebDavPrincipal",
     "WebDavPrincipalStore",
     "WebDavStorage",
-    "WebDavStorageProvider",
     "WebDavStore",
     "default_webdav_principal",
 ]

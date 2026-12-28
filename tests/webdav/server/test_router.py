@@ -37,13 +37,13 @@ from icaldav.webdav.store import (
     MemoryLockStore,
     MemoryPropertyStore,
     MemorySyncStore,
-    MemoryWebDavStore,
     PropertyTag,
     ResourcePath,
     SQLitePropertyStore,
     WebDavPrincipal,
     WebDavStorage,
 )
+from icaldav.webdav.store.memory import MemoryWebDavStore
 from icaldav.webdav.xml.codec import parse_xml
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
 from icaldav.webdav.xml.propfind import (
@@ -1528,17 +1528,19 @@ async def test_router_closes_all_distinct_closable_sidecars_on_cleanup() -> None
 
 
 def test_webdav_store_public_facade_exports() -> None:
-    """`icaldav.webdav.store` exposes its public contracts, types, and sidecars via `__all__`."""
+    """`icaldav.webdav.store` exposes user-facing stores, contracts, and sidecars via `__all__`."""
     for name in (
+        "DirectoryStore",
+        "MemoryStore",
+        "SQLiteStore",
+        "MemoryPrincipalStore",
+        "SQLitePrincipalStore",
         "WebDavStorage",
-        "WebDavStorageProvider",
         "WebDavStore",
         "PropertyStore",
         "LockStore",
         "AclStore",
         "SyncStore",
-        "TransactionalStore",
-        "MemoryWebDavStore",
         "MemoryPropertyStore",
         "MemoryLockStore",
         "MemoryAclStore",
@@ -1550,3 +1552,13 @@ def test_webdav_store_public_facade_exports() -> None:
     ):
         assert name in webdav_store.__all__
         assert hasattr(webdav_store, name)
+
+    for internal in (
+        "MemoryWebDavStore",
+        "OverwriteDeleteStore",
+        "ResourceCopyMoveStore",
+        "CollectionCopyMoveStore",
+        "TransactionalStore",
+        "WebDavStorageProvider",
+    ):
+        assert internal not in webdav_store.__all__

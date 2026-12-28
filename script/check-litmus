@@ -39,9 +39,9 @@ from icaldav.webdav.store import (
     MemoryLockStore,
     MemoryPropertyStore,
     MemorySyncStore,
-    MemoryWebDavStore,
     WebDavStorage,
 )
+from icaldav.webdav.store.memory import MemoryWebDavStore
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SUITES: tuple[str, ...] = ("basic", "copymove", "props", "locks", "http")

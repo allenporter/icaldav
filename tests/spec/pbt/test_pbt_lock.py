@@ -46,9 +46,9 @@ from icaldav.webdav.store import (
     MemoryAclStore,
     MemoryLockStore,
     MemoryPropertyStore,
-    MemoryWebDavStore,
     WebDavStorage,
 )
+from icaldav.webdav.store.memory import MemoryWebDavStore
 
 from ..caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from ..conftest import ANON_AUTH
