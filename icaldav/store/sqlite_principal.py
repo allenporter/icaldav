@@ -17,7 +17,13 @@ import aiosqlite
 
 from icaldav.store.sqlite_base import migrate_server_schema
 from icaldav.store.types import PrincipalInfo
+from icaldav.webdav.store.principals import (
+    normalize_alternate_uris,
+    normalize_group_members,
+    normalize_principal_path,
+)
 from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE, SQLiteBase
+from icaldav.webdav.store.sqlite_principals import escape_like
 
 _UPSERT_PRINCIPAL_SQL = """
 INSERT INTO principals (user_id, principal_path, calendar_home_path, email, display_name)
@@ -47,34 +53,11 @@ SELECT principal_path FROM groups ORDER BY principal_path ASC
 """
 
 
-def _normalize_principal_path(path: str) -> str:
-    """Normalize a principal URL path to canonical leading- and trailing-slash form."""
-    stripped = path.strip().strip("/")
-    return f"/{stripped}/" if stripped else "/"
-
-
-def _normalize_alternate_uris(uris: tuple[str, ...]) -> list[tuple[int, str]]:
-    """Strip, drop blanks, and deduplicate alternate URIs while preserving order."""
-    deduped = dict.fromkeys(cleaned for raw in uris if (cleaned := raw.strip()))
-    return list(enumerate(deduped))
-
-
-def _normalize_group_members(member_paths: tuple[str, ...]) -> list[str]:
-    """Normalize, drop blanks, and deduplicate direct member principal paths."""
-    return sorted(
-        {
-            _normalize_principal_path(cleaned)
-            for raw in member_paths
-            if (cleaned := raw.strip())
-        }
-    )
-
-
 async def _upsert_principal(
     conn: aiosqlite.Connection, principal: PrincipalInfo
 ) -> PrincipalInfo:
     """Upsert a principal row and replace its alternate URIs and direct group members atomically."""
-    new_path = _normalize_principal_path(principal.principal_path)
+    new_path = normalize_principal_path(principal.principal_path)
     async with conn.execute(
         "SELECT principal_path FROM principals WHERE user_id = ?",
         (principal.user_id,),
@@ -102,7 +85,7 @@ async def _upsert_principal(
         "DELETE FROM principal_alternate_uris WHERE user_id = ?",
         (principal.user_id,),
     )
-    alt_rows = _normalize_alternate_uris(principal.alternate_uris)
+    alt_rows = normalize_alternate_uris(principal.alternate_uris)
     if alt_rows:
         await conn.executemany(
             "INSERT INTO principal_alternate_uris (user_id, uri, position) VALUES (?, ?, ?)",
@@ -114,7 +97,7 @@ async def _upsert_principal(
     )
     # Member paths have no FK to principals(principal_path) so forward references can be seeded in any order;
     # reads join principals so unregistered URLs are excluded from DAV:group-member-set and ACL expansion.
-    member_paths = _normalize_group_members(principal.group_members)
+    member_paths = normalize_group_members(principal.group_members)
     if member_paths:
         await conn.executemany(
             "INSERT INTO principal_group_members (group_user_id, member_principal_path) VALUES (?, ?)",
@@ -142,11 +125,6 @@ async def _select_principal(
     ) as cursor:
         row = await cursor.fetchone()
     return (await _hydrate_principals(conn, [row]))[0] if row is not None else None
-
-
-def _escape_like(value: str) -> str:
-    """Escape SQL LIKE wildcard characters so substring matching is literal."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 async def _hydrate_principals(
@@ -239,7 +217,7 @@ class SQLitePrincipalStore(SQLiteBase):
 
     async def search_principals(self, match_str: str) -> list[PrincipalInfo]:
         """Search registered principals matching substring in user_id, email, or display_name."""
-        pattern = f"%{_escape_like(match_str)}%"
+        pattern = f"%{escape_like(match_str)}%"
         async with self._acquire(write=False) as conn:
             async with conn.execute(
                 """
@@ -257,7 +235,7 @@ class SQLitePrincipalStore(SQLiteBase):
 
     async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
         """Look up a registered principal by its canonical principal_path URL."""
-        target = _normalize_principal_path(principal_path)
+        target = normalize_principal_path(principal_path)
         async with self._acquire(write=False) as conn:
             async with conn.execute(
                 """
@@ -287,7 +265,7 @@ class SQLitePrincipalStore(SQLiteBase):
 
     async def get_group_members(self, principal_path: str) -> list[str]:
         """Return sorted canonical principal URLs of direct registered members (RFC 3744 §4.3)."""
-        target = _normalize_principal_path(principal_path)
+        target = normalize_principal_path(principal_path)
         async with self._acquire(write=False) as conn:
             async with conn.execute(
                 """
@@ -305,7 +283,7 @@ class SQLitePrincipalStore(SQLiteBase):
 
     async def get_group_membership(self, principal_path: str) -> list[str]:
         """Return sorted canonical principal URLs of direct groups containing this principal (RFC 3744 §4.4)."""
-        target = _normalize_principal_path(principal_path)
+        target = normalize_principal_path(principal_path)
         async with self._acquire(write=False) as conn:
             async with conn.execute(
                 """
@@ -325,7 +303,7 @@ class SQLitePrincipalStore(SQLiteBase):
         self, principal_path: str
     ) -> frozenset[str]:
         """Return canonical principal URLs of all direct and indirect groups containing this principal."""
-        target = _normalize_principal_path(principal_path)
+        target = normalize_principal_path(principal_path)
         async with self._acquire(write=False) as conn:
             async with conn.execute(
                 _RECURSIVE_GROUP_MEMBERSHIP_SQL, (target,)

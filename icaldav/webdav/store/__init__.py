@@ -7,7 +7,11 @@ from icaldav.webdav.store.memory_sidecars import (
     MemoryPropertyStore,
     MemorySyncStore,
 )
-from icaldav.webdav.store.principals import WebDavPrincipal, WebDavPrincipalStore
+from icaldav.webdav.store.principals import (
+    WebDavPrincipal,
+    WebDavPrincipalStore,
+    default_webdav_principal,
+)
 from icaldav.webdav.store.protocols import (
     AclStore,
     CollectionCopyMoveStore,
@@ -20,6 +24,10 @@ from icaldav.webdav.store.protocols import (
     WebDavStorage,
     WebDavStorageProvider,
     WebDavStore,
+)
+from icaldav.webdav.store.sqlite_principals import (
+    InMemoryPrincipalStore,
+    SQLitePrincipalStore,
 )
 from icaldav.webdav.store.sqlite_sidecars import (
     SQLiteAclStore,
@@ -47,6 +55,7 @@ __all__ = [
     "CollectionCopyMoveStore",
     "CollectionMeta",
     "CollectionPath",
+    "InMemoryPrincipalStore",
     "InvalidSyncTokenError",
     "LockConflictError",
     "LockRecord",
@@ -65,6 +74,7 @@ __all__ = [
     "ResourcePath",
     "SQLiteAclStore",
     "SQLiteLockStore",
+    "SQLitePrincipalStore",
     "SQLitePropertyStore",
     "SQLiteSyncStore",
     "SyncDelta",
@@ -77,4 +87,5 @@ __all__ = [
     "WebDavStorage",
     "WebDavStorageProvider",
     "WebDavStore",
+    "default_webdav_principal",
 ]
