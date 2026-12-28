@@ -1,6 +1,6 @@
 # Embeddable Server & CLI
 
-Use `icaldav.server` to mount a CalDAV and WebDAV server inside any `aiohttp` application, backed by `SQLiteStore` or `MemoryStore`. For local development or simple self-hosting, the companion `icaldav serve` command wraps the same router.
+Use `icaldav.server` to mount a CalDAV and WebDAV server inside any `aiohttp` or ASGI 3.0 application, backed by `SQLiteStore`, `FilesystemStore`, or `MemoryStore`. For local development or simple self-hosting, the companion `icaldav serve` command wraps the same router.
 
 For standalone WebDAV without CalDAV, see [Embeddable WebDAV Server](webdav-server.md). For architecture diagrams and storage protocol details, see [Architecture](../ARCHITECTURE.md). For client integration against your server, see [Client & Local-First Sync](client-sync.md).
 
@@ -75,6 +75,40 @@ parent.add_subapp("/dav", caldav_app)
 
 `base_path` prefixes outbound `<DAV:href>` values and the `/.well-known/caldav` redirect target while keeping store and ACL keys canonical. `normalize_base_path` strips trailing slashes automatically. `aiohttp`'s `add_subapp` does not match prefixes containing spaces, so use a plain path-absolute prefix without spaces.
 
+### Mounting in ASGI 3.0 (FastAPI / Starlette)
+
+To embed `CalDavRouter` inside an ASGI 3.0 application without running a separate `aiohttp` server, call `CalDavRouter.create_asgi_app()` (which returns `icaldav.server.asgi.AsgiApp` configured with the router's `base_path` and `client_max_size`):
+
+```python
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from icaldav.server import CalDavRouter
+from icaldav.store import SQLiteStore
+
+caldav_asgi = CalDavRouter(
+    SQLiteStore("calendar.db"),
+    default_user="user",
+    base_path="/dav",
+).create_asgi_app()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await caldav_asgi.startup()
+    try:
+        yield
+    finally:
+        await caldav_asgi.cleanup()
+
+
+app = FastAPI(lifespan=lifespan)
+app.mount("/dav", caldav_asgi)
+```
+
+Starlette and FastAPI `Mount` do not always forward ASGI lifespan events to mounted sub-apps. `AsgiApp` runs startup lazily on the first HTTP request if needed, so host apps that do not forward lifespan must still call `await caldav_asgi.cleanup()` during shutdown to close backing stores cleanly.
+
 ## Authentication (`HttpAuthConfig`)
 
 `HttpAuthConfig` from `icaldav.server` accepts `basic_verifier`, `bearer_verifier`, `digest_provider`, or any combination (raising `ValueError` if none is provided). `icaldav.server.auth` ships constant-time mapping helpers `dict_basic_verifier`, `dict_bearer_verifier`, and `dict_digest_verifier` (with `DigestAuthProvider`), or you can pass custom async callables:
@@ -106,7 +140,7 @@ Authentication middleware establishes a `user_id` string on the request. `Princi
 - `alternate_uris`: tuple of alternate URI strings (RFC 3744 §4.1).
 - `group_members`: tuple of direct member principal paths (RFC 3744 §4.3); group membership resolves recursively via SQL CTE in `SQLitePrincipalStore` (which `InMemoryPrincipalStore` also inherits on `:memory:`).
 
-Both `MemoryStore` and `SQLiteStore` implement `AclStore`, so RFC 3744 ACL enforcement is always active on `CalDavRouter`:
+`MemoryStore`, `SQLiteStore`, and `FilesystemStore` all implement `AclStore`, so RFC 3744 ACL enforcement is always active on `CalDavRouter`:
 
 1. Startup fails fast: passing an `AclStore` without `auth` or `default_user` raises `ValueError` instead of serving `403` to every request.
 2. Unknown authenticated users fail closed: if your verifier accepts a `user_id` that does not exist in `principal_store`, privilege checks deny access with `403 <D:need-privileges>` rather than treating the caller as `DAV:unauthenticated`.
@@ -117,7 +151,8 @@ Both `MemoryStore` and `SQLiteStore` implement `AclStore`, so RFC 3744 ACL enfor
 
 | Backend | Persistence | When to use |
 | :--- | :--- | :--- |
-| `SQLiteStore(db_path)` | Disk SQLite file (or `":memory:"`) | Persistent CalDAV/WebDAV servers (share `db_path` safely with `SQLitePrincipalStore(db_path)`) |
+| `SQLiteStore(db_path)` | Single SQLite file (or `":memory:"`) | Persistent CalDAV/WebDAV servers (share `db_path` safely with `SQLitePrincipalStore(db_path)`) |
+| `FilesystemStore(root_dir)` | Plain `.ics` / raw files in directories + `.icaldav/index.sqlite3` metadata index | Persistent servers where calendar collections and `.ics` files should stay directly inspectable on disk |
 | `MemoryStore()` | SQLite `:memory:` | Unit tests, demos, and ephemeral servers |
 
 `SQLiteStore` retains RFC 6578 deletion tombstones for 90 days and up to 10,000 entries per collection by default (`tombstone_max_age`, `tombstone_max_per_collection`; pass `None` to disable either limit). Call `await store.prune_tombstones()` periodically on long-running servers if you want to trigger cleanup outside write operations.
@@ -135,6 +170,32 @@ curl -u alice:secret -X MKCALENDAR http://127.0.0.1:8080/work/
 ```
 
 For multi-user sharing, grant or restrict access on a collection via the WebDAV `ACL` HTTP method (RFC 3744) or `await store.set_acl(path, acl_json)` using serialized ACEs from `icaldav.webdav.engine.acl`.
+
+### In-Process Testing with `MemoryStore`
+
+`MemoryStore` and `InMemoryPrincipalStore` run the same SQLite schema, unique `(collection_path, uid)` constraints, tombstones, and recursive group CTEs on `":memory:"` as disk stores. Use `aiohttp.test_utils.TestServer` to test CalDAV client integrations without Docker or external accounts:
+
+```python
+from aiohttp.test_utils import TestServer
+
+from icaldav.client import CalDavCalendar, CalDavClient
+from icaldav.server import create_app
+from icaldav.store import MemoryStore, MemorySyncCache
+
+
+async def test_calendar_sync() -> None:
+    app = create_app(MemoryStore(), default_user="user")
+    async with (
+        TestServer(app) as server,
+        MemorySyncCache() as cache,
+        CalDavClient() as client,
+    ):
+        cal_url = str(server.make_url("/work/"))
+        await client.mkcalendar(cal_url, displayname="Work")
+        cal = CalDavCalendar(client, cal_url, store=cache)
+        result = await cal.sync()
+        assert result.errors == ()
+```
 
 ## Reacting to Mutations (`MutationObserver`)
 
@@ -169,12 +230,14 @@ app = create_app(MemoryStore(), default_user="user", observers=[ChangeLogger()])
 
 Registration and lifecycle semantics:
 
-- **Fixed at construction**: routers snapshot `observers` into a tuple during `__init__`, so mutating the list afterward has no effect.
-- **Covered operations**: hooks fire for `PUT` (including overwrites with identical bytes), `DELETE`, `MKCOL`, `MKCALENDAR`, `COPY`, `MOVE` (including cross-kind overwrites), and unmapped `LOCK` creation (`WebDavRouter` or custom policies that allow unmapped locks). `PROPPATCH`, `ACL`, mapped `LOCK`, and `UNLOCK` do not fire hooks.
-- **Post-commit and lock-free delivery**: event payloads are snapshotted while holding the write lock and transaction, then awaited inline **per event, in observer registration order** (`obs1(e1), obs2(e1), obs1(e2), obs2(e2)`) **after** the transaction exits and the write lock is released, before the HTTP response is sent. On `MOVE`, source deletion is emitted before destination creation (after any overwritten target deletion). Listeners can read the store or issue follow-up requests without deadlocking; offload slow external I/O to a queue or background task (keeping a strong task reference).
-- **Transaction & sidecar limits**: on unified transactional stores, rolled-back transactions never fire hooks. When external sidecars or non-transactional stores are wired, there is no cross-store two-phase commit, so delivery is guaranteed on HTTP-success paths rather than partial cross-store failures.
-- **Error isolation**: `Exception` subclasses raised by a listener are logged and swallowed so they never corrupt WebDAV HTTP responses or skip other observers or subsequent events in the same batch. `BaseException` (such as `asyncio.CancelledError`) propagates.
-- **Subtree behavior & paths**: `on_collection_deleted(path)` fires once for the removed root rather than once per descendant, so listeners caching by path should evict everything under `path`. `COPY` with `Depth: infinity` and collection `MOVE` emit descendant `on_collection_created` and `on_resource_put` events in parent-before-child order. All paths are canonical (`base_path`-stripped).
+| Aspect | Behavior |
+| :--- | :--- |
+| Registration | Routers snapshot `observers` into a tuple during `__init__`; mutating the passed list afterward has no effect. |
+| Covered operations | Fires for `PUT` (including overwrites with identical bytes), `DELETE`, `MKCOL`, `MKCALENDAR`, `COPY`, `MOVE` (including cross-kind overwrites), and unmapped `LOCK` creation (`WebDavRouter` or custom policies that allow unmapped locks). Does not fire for `PROPPATCH`, `ACL`, mapped `LOCK`, or `UNLOCK`. |
+| Delivery order | Payloads are snapshotted while holding the write lock and transaction, then awaited inline per event in observer registration order (`obs1(e1), obs2(e1), obs1(e2), obs2(e2)`) after the transaction exits and the write lock is released, before the HTTP response is sent. On `MOVE`, source deletion fires before destination creation (after any overwritten target deletion). Offload slow external I/O to a queue or background task with a strong task reference. |
+| Transactions | On unified transactional stores, rolled-back transactions never fire hooks. With external sidecars or non-transactional stores, delivery is guaranteed on HTTP-success paths rather than across partial cross-store failures. |
+| Error isolation | `Exception` subclasses raised by a listener are logged and swallowed so they never corrupt HTTP responses or skip other observers or subsequent events. `BaseException` (such as `asyncio.CancelledError`) propagates. |
+| Subtrees & paths | `on_collection_deleted(path)` fires once for the removed root rather than once per descendant; cache listeners should evict everything under `path`. `COPY` with `Depth: infinity` and collection `MOVE` emit descendant `on_collection_created` and `on_resource_put` events parent-before-child. All paths are canonical (`base_path`-stripped). |
 
 ## Running with `icaldav serve`
 
