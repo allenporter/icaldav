@@ -130,9 +130,21 @@ def test_cli_parser_subcommands() -> None:
     assert args.allow_insecure_http is True
 
     # auth login
-    args = parser.parse_args(["auth", "login", "-u", "user", "-p", "pass"])
+    args = parser.parse_args(
+        [
+            "auth",
+            "login",
+            "--url",
+            "https://caldav.example.com",
+            "-u",
+            "user",
+            "-p",
+            "pass",
+        ]
+    )
     assert args.command == "auth"
     assert args.auth_action == "login"
+    assert args.url == "https://caldav.example.com"
 
 
 def test_cli_parser_rejects_removed_store_subcommand() -> None:
@@ -349,11 +361,88 @@ async def test_cli_auth_validation_errors(
 ) -> None:
     """Test auth login error handling for missing or conflicting credentials."""
     with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}, clear=False):
+        os.environ.pop("ICALDAV_USERNAME", None)
         os.environ.pop("ICALDAV_PASSWORD", None)
         os.environ.pop("ICALDAV_TOKEN", None)
-        assert await main_async(["auth", "login", *bad_args]) == 1
+        assert (
+            await main_async(
+                ["auth", "login", "--url", "https://caldav.example.com", *bad_args]
+            )
+            == 1
+        )
     err = capsys.readouterr().err
     assert "Specify either --username and --password OR --token" in err
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "default",
+        "caldav.example.com",
+        "ftp://caldav.example.com",
+        "https://alice:secret@caldav.example.com",
+    ],
+)
+async def test_cli_auth_login_rejects_invalid_urls(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bad_url: str
+) -> None:
+    """auth login rejects missing scheme, non-http(s) URLs, and embedded credentials."""
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}, clear=False):
+        code = await main_async(
+            ["auth", "login", "--url", bad_url, "-u", "alice", "-p", "secret"]
+        )
+        assert AuthStore().load_profiles() == {}
+    assert code == 1
+    assert "--url" in capsys.readouterr().err
+
+
+async def test_cli_auth_login_reads_username_and_password_env_vars(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """auth login accepts ICALDAV_USERNAME + ICALDAV_PASSWORD without argv secrets."""
+    with patch.dict(
+        os.environ,
+        {
+            "XDG_CONFIG_HOME": str(tmp_path),
+            "ICALDAV_USERNAME": "alice",
+            "ICALDAV_PASSWORD": "env-password",
+        },
+        clear=False,
+    ):
+        os.environ.pop("ICALDAV_TOKEN", None)
+        code = await main_async(["auth", "login", "--url", "https://env.example.com"])
+    assert code == 0
+    assert capsys.readouterr().err == ""
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}, clear=False):
+        profile = AuthStore().get_profile("https://env.example.com/calendars/")
+    assert profile is not None
+    assert profile.username == "alice"
+    assert profile.password == "env-password"
+
+
+async def test_cli_client_username_flag_with_password_env_var(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """icaldav client -u <user> falls back to ICALDAV_PASSWORD without argv warnings."""
+    app = create_app(
+        MemoryStore(),
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "env-secret"}),
+            require_tls_for_basic=False,
+        ),
+        principal_store=InMemoryPrincipalStore([default_principal("alice")]),
+        owner_href="/principals/alice/",
+    )
+    async with TestServer(app) as server:
+        work_url = str(server.make_url("/work/"))
+        with patch.dict(os.environ, {"ICALDAV_PASSWORD": "env-secret"}, clear=False):
+            os.environ.pop("ICALDAV_USERNAME", None)
+            os.environ.pop("ICALDAV_TOKEN", None)
+            code = await main_async(["client", "mkcalendar", work_url, "-u", "alice"])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "Successfully created calendar collection" in captured.out
 
 
 async def test_cli_auth_probe(capsys: pytest.CaptureFixture[str]) -> None:

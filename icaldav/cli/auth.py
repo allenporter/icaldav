@@ -27,6 +27,7 @@ _GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
 _GOOGLE_TOKEN_HOSTS = frozenset(
     {"oauth2.googleapis.com", "www.googleapis.com", "accounts.google.com"}
 )
+_USERNAME_ENV_VAR = "ICALDAV_USERNAME"
 _PASSWORD_ENV_VAR = "ICALDAV_PASSWORD"
 _TOKEN_ENV_VAR = "ICALDAV_TOKEN"
 _CLIENT_SECRET_ENV_VAR = "ICALDAV_CLIENT_SECRET"
@@ -65,7 +66,9 @@ def configure_auth_parser(auth_parser: argparse.ArgumentParser) -> None:
         "login", help="Save server credentials to the local auth store"
     )
     login_parser.add_argument(
-        "--url", default="default", help="Server base URL or host"
+        "--url",
+        required=True,
+        help="Server base URL (e.g. https://caldav.example.com)",
     )
     add_auth_flags(login_parser)
 
@@ -109,7 +112,7 @@ def warn_argv_secret(flag: str, env_var: str) -> None:
     )
 
 
-def _prompt_secret(prompt: str) -> str | None:
+def prompt_secret(prompt: str) -> str | None:
     """Prompt for a secret on an interactive TTY, returning None on non-TTY or EOF."""
     if not sys.stdin.isatty():
         return None
@@ -117,6 +120,23 @@ def _prompt_secret(prompt: str) -> str | None:
         return getpass.getpass(prompt) or None
     except EOFError:
         return None
+
+
+def _validate_login_url(url: str) -> str | None:
+    """Return an error message if `url` is not a valid http(s) server URL without credentials."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return (
+            f"Error: --url must be a full http:// or https:// URL (got {url!r}). "
+            "Example: --url https://caldav.example.com"
+        )
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
+        return "Error: --url must not include embedded credentials."
+    return None
 
 
 def _resolve_login_credentials(
@@ -132,8 +152,10 @@ def _resolve_login_credentials(
         warn_argv_secret("--token", _TOKEN_ENV_VAR)
     if username is None and password is None and token is None:
         token = os.environ.get(_TOKEN_ENV_VAR) or None
+    if username is None and token is None:
+        username = os.environ.get(_USERNAME_ENV_VAR) or None
     if username and password is None and token is None:
-        password = os.environ.get(_PASSWORD_ENV_VAR) or _prompt_secret("Password: ")
+        password = os.environ.get(_PASSWORD_ENV_VAR) or prompt_secret("Password: ")
     return username, password, token
 
 
@@ -152,6 +174,10 @@ def _has_valid_login_credentials(
 
 async def _auth_login(args: argparse.Namespace) -> int:
     """Save Basic or Bearer credentials to the local auth store."""
+    url_error = _validate_login_url(args.url)
+    if url_error is not None:
+        print(url_error, file=sys.stderr)
+        return 1
     username, password, token = _resolve_login_credentials(args)
     if not _has_valid_login_credentials(username, password, token):
         print(
@@ -299,7 +325,7 @@ def _resolve_oauth_client_secret(args: argparse.Namespace) -> str | None:
     if secret is not None:
         warn_argv_secret("--client-secret", _CLIENT_SECRET_ENV_VAR)
         return secret or None
-    return os.environ.get(_CLIENT_SECRET_ENV_VAR) or _prompt_secret(
+    return os.environ.get(_CLIENT_SECRET_ENV_VAR) or prompt_secret(
         "OAuth client secret: "
     )
 
