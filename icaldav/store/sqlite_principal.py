@@ -9,6 +9,7 @@ RFC References:
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import replace
 from itertools import batched
 from pathlib import Path
@@ -22,7 +23,11 @@ from icaldav.webdav.store.principals import (
     normalize_group_members,
     normalize_principal_path,
 )
-from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE, SQLiteBase
+from icaldav.webdav.store.sqlite_base import (
+    SQLITE_IN_CHUNK_SIZE,
+    SQLiteBase,
+    transaction_scope,
+)
 from icaldav.webdav.store.sqlite_principals import escape_like
 
 _UPSERT_PRINCIPAL_SQL = """
@@ -187,12 +192,35 @@ class SQLitePrincipalStore(SQLiteBase):
         - Case-insensitive search across user_id, email, and display_name.
     """
 
-    def __init__(self, db_path: str | Path = ":memory:") -> None:
-        """Initialize SQLitePrincipalStore with database file path."""
+    def __init__(
+        self,
+        db_path: str | Path = ":memory:",
+        *,
+        principals: Sequence[PrincipalInfo] = (),
+    ) -> None:
+        """Initialize SQLitePrincipalStore with a database path and optional seed principals.
+
+        Seed `principals` are inserted idempotently on first connection (matching
+        `ensure_principal`) so existing persisted records are never overwritten.
+        """
         super().__init__(db_path)
+        self._seed_principals = tuple(principals)
 
     async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
         await migrate_server_schema(conn)
+
+    async def _on_connect(self, conn: aiosqlite.Connection) -> None:
+        if not self._seed_principals:
+            return
+        async with transaction_scope(conn, immediate=True):
+            for p in self._seed_principals:
+                async with conn.execute(
+                    "SELECT 1 FROM principals WHERE user_id = ?",
+                    (p.user_id,),
+                ) as cursor:
+                    exists = await cursor.fetchone() is not None
+                if not exists:
+                    await _upsert_principal(conn, p)
 
     async def add_principal(self, principal: PrincipalInfo) -> None:
         """Register or update a PrincipalInfo entry in persistent SQLite storage."""

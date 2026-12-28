@@ -13,7 +13,7 @@ from multidict import CIMultiDict
 from icaldav.protocol import CALDAV
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
@@ -668,7 +668,7 @@ async def test_mkcalendar_three_segment_registered_principal_returns_403(
     make_client: ClientFactory,
 ) -> None:
     """MKCALENDAR targeting a registered multi-segment principal returns 403 resource-must-be-null."""
-    principal_store = InMemoryPrincipalStore(
+    principal_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -841,7 +841,7 @@ async def test_mkcalendar_nested_if_header_authorizes_parent_without_read(
     make_client: ClientFactory,
 ) -> None:
     """Tagged-list If header referencing root or parent does not require DAV:read when caller has DAV:bind."""
-    principal_store = InMemoryPrincipalStore(
+    principal_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -1018,7 +1018,7 @@ async def test_collection_copymove_acl_existence_oracles_closed(
     make_client: ClientFactory,
 ) -> None:
     """Unauthorized callers cannot enumerate private collections via nested dest or MOVE source."""
-    principal_store = InMemoryPrincipalStore(
+    principal_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -1148,12 +1148,12 @@ async def test_collection_move_nested_shared_locks_and_non_creator_root_lock(
         ),
     )
     alice = await make_client(
-        principal_store=InMemoryPrincipalStore(principals=principals),
+        principal_store=MemoryPrincipalStore(principals=principals),
         default_user="alice",
         owner_href="/principals/alice/",
     )
     bob = await make_client(
-        principal_store=InMemoryPrincipalStore(principals=principals),
+        principal_store=MemoryPrincipalStore(principals=principals),
         default_user="bob",
         owner_href="/principals/alice/",
     )
@@ -1247,7 +1247,7 @@ async def test_collection_copymove_acl_enforcement(
     make_client: ClientFactory,
 ) -> None:
     """MOVE requires both DAV:unbind and DAV:bind on '/'; COPY overwrite hides existence without bind/write."""
-    principal_store = InMemoryPrincipalStore(
+    principal_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -1404,7 +1404,7 @@ async def test_delegated_bind_and_unbind_on_nested_calendar_homes(
     make_client: ClientFactory,
 ) -> None:
     """Bob with BIND/UNBIND only on /calendars/bob/ manages his home without leaking /calendars/alice/."""
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -1513,12 +1513,12 @@ async def test_nested_mkcol_under_resource_does_not_leak_resource_existence(
         ),
     )
     alice = await make_client(
-        principal_store=InMemoryPrincipalStore(principals=principals),
+        principal_store=MemoryPrincipalStore(principals=principals),
         default_user="alice",
         owner_href="/principals/alice/",
     )
     bob = await make_client(
-        principal_store=InMemoryPrincipalStore(principals=principals),
+        principal_store=MemoryPrincipalStore(principals=principals),
         default_user="bob",
         owner_href="/principals/alice/",
     )

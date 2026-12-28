@@ -12,7 +12,7 @@ import pytest
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.engine.acl import (
@@ -390,7 +390,7 @@ async def test_i_acl_003_no_abstract_privilege_rejected(
 ) -> None:
     """I-ACL-003: Abstract privilege in custom supported-privilege tree fails with 403 <D:no-abstract/>."""
     store = MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
-    principals = InMemoryPrincipalStore()
+    principals = MemoryPrincipalStore()
     abstract_tree = (
         SupportedPrivilege(
             tag=PropertyTag(DAV, DavPrivilege.ALL),
@@ -474,7 +474,7 @@ async def test_i_acl_023_protected_ace_ordering_and_conflict_rejection(
 ) -> None:
     """I-ACL-023: Protected ACEs stay ahead of mutable ACEs and reject conflicting ACL updates."""
     store = MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
-    principals = InMemoryPrincipalStore(
+    principals = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",

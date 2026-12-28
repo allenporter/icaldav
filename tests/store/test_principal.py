@@ -1,4 +1,4 @@
-"""Unit and contract tests for PrincipalInfo models, InMemoryPrincipalStore, and SQLitePrincipalStore."""
+"""Unit and contract tests for PrincipalInfo models, MemoryPrincipalStore, and SQLitePrincipalStore."""
 
 import contextlib
 import sqlite3
@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from icaldav.store import (
-    InMemoryPrincipalStore,
+    MemoryPrincipalStore,
     PrincipalInfo,
     PrincipalStore,
     SQLitePrincipalStore,
@@ -17,8 +17,8 @@ from icaldav.store import (
 
 
 async def test_in_memory_principal_store_default_and_empty() -> None:
-    """InMemoryPrincipalStore seeds the default dev principal when None is passed, and stays empty for []."""
-    store = InMemoryPrincipalStore()
+    """MemoryPrincipalStore seeds the default dev principal when None is passed, and stays empty for []."""
+    store = MemoryPrincipalStore()
     try:
         principal = await store.get_principal("user")
         assert isinstance(principal, PrincipalInfo)
@@ -30,7 +30,7 @@ async def test_in_memory_principal_store_default_and_empty() -> None:
     finally:
         await store.close()
 
-    empty_store = InMemoryPrincipalStore([])
+    empty_store = MemoryPrincipalStore([])
     try:
         with pytest.raises(KeyError, match="Principal for user 'user' not found"):
             await empty_store.get_principal("user")
@@ -90,9 +90,46 @@ async def test_sqlite_principal_store_ensure_principal_idempotent() -> None:
         await store.close()
 
 
+async def test_sqlite_principal_store_seed_principals_idempotent(
+    tmp_path: Path,
+) -> None:
+    """Constructor seed principals insert on first connect without overwriting persisted rows."""
+    db_path = tmp_path / "principals.db"
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    store = SQLitePrincipalStore(db_path, principals=[alice])
+    try:
+        loaded = await store.get_principal("alice")
+        assert loaded.calendar_home_path == "/calendars/alice/"
+        await store.add_principal(
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/custom/",
+                email="mailto:alice@example.com",
+                display_name="Alice Updated",
+            )
+        )
+    finally:
+        await store.close()
+
+    reopened = SQLitePrincipalStore(db_path, principals=[alice])
+    try:
+        persisted = await reopened.get_principal("alice")
+        assert persisted.calendar_home_path == "/calendars/custom/"
+        assert persisted.display_name == "Alice Updated"
+    finally:
+        await reopened.close()
+
+
 async def test_in_memory_principal_store_add_and_lookup() -> None:
     """Test adding multiple principals and looking up by user_id."""
-    store = InMemoryPrincipalStore()
+    store = MemoryPrincipalStore()
     try:
         p2 = PrincipalInfo(
             user_id="bernard",
@@ -232,7 +269,7 @@ async def principal_store(request: Any, tmp_path: Path) -> Any:
         ),
     ]
     if request.param == "memory":
-        store: SQLitePrincipalStore = InMemoryPrincipalStore(principals=principals)
+        store: SQLitePrincipalStore = MemoryPrincipalStore(principals=principals)
     else:
         store = SQLitePrincipalStore(db_path=tmp_path / "principals.db")
         for p in principals:
@@ -305,7 +342,7 @@ async def test_principal_store_search_escapes_like_wildcards() -> None:
         email="mailto:special@example.com",
         display_name="Ops 50%_\\team",
     )
-    store = InMemoryPrincipalStore(principals=[p_plain, p_special])
+    store = MemoryPrincipalStore(principals=[p_plain, p_special])
     try:
         assert [p.user_id for p in await store.search_principals("%")] == [
             "user_100%\\ops"

@@ -12,7 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CalendarStore, PrincipalInfo, PrincipalStore
 
 type ComplianceTestClient = TestClient[web.Request, web.Application]
@@ -74,7 +74,7 @@ async def harness() -> AsyncGenerator[ComplianceHarness]:
     ]
 
     store: CalendarStore = MemoryStore()
-    principal_store: PrincipalStore = InMemoryPrincipalStore(principals=principals)
+    principal_store: PrincipalStore = MemoryPrincipalStore(principals=principals)
 
     app = create_app(store=store, principal_store=principal_store, default_user="alice")
     server = TestServer(app)

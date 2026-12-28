@@ -42,7 +42,7 @@ from icaldav.protocol import CALDAV, CalDavProp, ICalComponent
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
@@ -819,7 +819,7 @@ class _HomeOwnerAclObserver(MutationObserver):
 async def create_seeded_app() -> web.Application:
     """Create a `CalDavRouter` app seeded with per-user nested homes and owner ACLs."""
     store = MemoryStore()
-    principal_store = InMemoryPrincipalStore(_PRINCIPALS)
+    principal_store = MemoryPrincipalStore(_PRINCIPALS)
     try:
         await store.create_collection(
             CollectionPath.parse("/calendars"), kind=CollectionKind.COLLECTION

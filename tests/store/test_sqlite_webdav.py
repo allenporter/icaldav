@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import (
@@ -268,7 +268,7 @@ async def test_caldav_router_unified_store_single_sync_bump_and_move_sidecars(
 async def test_propfind_depth1_constant_query_count_and_filtering() -> None:
     """PROPFIND Depth: 1 executes O(1) SQL queries for child resources while preserving props, ACL filtering, and locks."""
     mem = MemoryStore()
-    principals = InMemoryPrincipalStore()
+    principals = MemoryPrincipalStore()
     await principals.add_principal(
         PrincipalInfo(
             user_id="alice",
@@ -380,7 +380,7 @@ async def test_propfind_depth1_constant_query_count_and_filtering() -> None:
 async def test_propfind_root_depth1_batches_virtual_principals_entry() -> None:
     """PROPFIND / Depth: 1 keeps /principals/ sorted and includes its dead properties from the batch."""
     mem = MemoryStore()
-    principals = InMemoryPrincipalStore()
+    principals = MemoryPrincipalStore()
     await principals.add_principal(
         PrincipalInfo(
             user_id="alice",

@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator
 import pytest
 
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 
 
 @pytest.fixture
@@ -19,9 +19,9 @@ async def store() -> AsyncGenerator[MemoryStore]:
 
 
 @pytest.fixture
-async def p_store() -> AsyncGenerator[InMemoryPrincipalStore]:
+async def p_store() -> AsyncGenerator[MemoryPrincipalStore]:
     """Yield a fresh default in-memory principal store closed on teardown."""
-    principals = InMemoryPrincipalStore()
+    principals = MemoryPrincipalStore()
     try:
         yield principals
     finally:

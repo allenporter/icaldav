@@ -6,7 +6,7 @@ import pytest
 
 from icaldav.protocol import CALDAV, CalDavProp, CalDavReport
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CalendarResource, CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
@@ -266,9 +266,9 @@ async def _seed_bob_work_store(
     bob_grants: tuple[PropertyTag, ...],
     *,
     with_description: bool = False,
-) -> InMemoryPrincipalStore:
+) -> MemoryPrincipalStore:
     """Seed `store` with Alice as owner and Bob granted `bob_grants` on `/work/`."""
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -652,7 +652,7 @@ async def test_root_propfind_depth1_anonymous_and_denied_root(
     store: MemoryStore, make_client: ClientFactory
 ) -> None:
     """Anonymous callers see only unauthenticated-readable children; denied root returns 403."""
-    p_store = InMemoryPrincipalStore()
+    p_store = MemoryPrincipalStore()
     await store.create_collection("/public", kind=CollectionKind.CALENDAR)
     await store.create_collection("/private", kind=CollectionKind.CALENDAR)
     unauth_read = serialize_acl(
@@ -731,7 +731,7 @@ async def test_propfind_deleted_collection_and_acl_precedence(
     ).status == 404
 
     unauth_client = await make_client(
-        principal_store=InMemoryPrincipalStore(),
+        principal_store=MemoryPrincipalStore(),
         auth=ANON_AUTH,
         default_user=None,
         owner_href="/principals/user/",
@@ -750,7 +750,7 @@ async def test_propfind_nested_ordinary_home_lists_direct_authorized_children(
     store: MemoryStore, make_client: ClientFactory
 ) -> None:
     """PROPFIND Depth:1 on /calendars/alice/ lists authorized direct children with leaf displayname."""
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -867,7 +867,7 @@ async def test_caldav_propfind_depth_infinity_rejected_after_acl_check(
     """CalDavRouter rejects PROPFIND Depth: infinity with 403 propfind-finite-depth after ACL checks."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     unauth_client = await make_client(
-        principal_store=InMemoryPrincipalStore(),
+        principal_store=MemoryPrincipalStore(),
         auth=ANON_AUTH,
         default_user=None,
         owner_href="/principals/user/",

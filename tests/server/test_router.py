@@ -20,7 +20,7 @@ from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import (
@@ -70,7 +70,7 @@ async def test_router_create_app() -> None:
 
 async def test_router_with_custom_principal_store(make_client: ClientFactory) -> None:
     """Test CalDavRouter with custom PrincipalStore integration."""
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="custom",
@@ -114,14 +114,14 @@ async def test_router_owner_href_normalization_and_fail_closed() -> None:
     hdrs = {"Authorization": "Bearer tok"}
 
     app_unowned = CalDavRouter(
-        MemoryStore(), principal_store=InMemoryPrincipalStore([alice]), auth=auth
+        MemoryStore(), principal_store=MemoryPrincipalStore([alice]), auth=auth
     ).create_app()
     async with TestClient(TestServer(app_unowned)) as client:
         assert (await client.request("PROPFIND", "/", headers=hdrs)).status == 403
 
     router_owned = CalDavRouter(
         MemoryStore(),
-        principal_store=InMemoryPrincipalStore([alice]),
+        principal_store=MemoryPrincipalStore([alice]),
         auth=auth,
         owner_href="principals/alice",
     )
@@ -135,7 +135,7 @@ async def test_router_unregistered_default_user_fails_closed(
 ) -> None:
     """An unregistered default_user returns 403 rather than crashing with KeyError."""
     client = await make_client(
-        principal_store=InMemoryPrincipalStore([]),
+        principal_store=MemoryPrincipalStore([]),
         default_user="ghost",
     )
     assert (await client.request("PROPFIND", "/")).status == 403
@@ -393,7 +393,7 @@ async def test_router_nested_calendar_home_full_lifecycle(
     make_client: ClientFactory,
 ) -> None:
     """Multi-segment calendar homes support discovery, CRUD, REPORT, ACL, LOCK, and cross-depth COPY/MOVE."""
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -726,7 +726,7 @@ async def test_router_single_decode_preserves_special_chars_and_blocks_escape(
         ),
     ]
     client = await make_client(
-        principal_store=InMemoryPrincipalStore(principals=principals),
+        principal_store=MemoryPrincipalStore(principals=principals),
         default_user="alice",
         owner_href="/principals/alice/",
     )
@@ -826,7 +826,7 @@ async def test_router_single_decode_preserves_special_chars_and_blocks_escape(
         ),
     )
     bob = await make_client(
-        principal_store=InMemoryPrincipalStore(principals=principals),
+        principal_store=MemoryPrincipalStore(principals=principals),
         default_user="bob",
         owner_href="/principals/alice/",
     )
@@ -843,6 +843,18 @@ def test_create_app_rejects_acl_store_without_auth_or_default_user() -> None:
         ValueError, match=r"auth=HttpAuthConfig\(\.\.\.\).*default_user="
     ):
         create_app(SQLiteStore(":memory:"))
+
+
+def test_create_app_rejects_auth_without_principal_store() -> None:
+    """create_app with auth fails fast when principal_store is omitted."""
+    with pytest.raises(ValueError, match="principal_store"):
+        create_app(
+            MemoryStore(),
+            auth=HttpAuthConfig(
+                basic_verifier=dict_basic_verifier({"alice": "secret"}),
+                require_tls_for_basic=False,
+            ),
+        )
 
 
 @pytest.mark.parametrize(
@@ -868,7 +880,7 @@ async def test_create_app_closes_sqlite_and_principal_stores_on_cleanup(
 ) -> None:
     """App shutdown closes both SQLiteStore and PrincipalStore, and manual close remains idempotent."""
     store = SQLiteStore(":memory:")
-    principal_store = InMemoryPrincipalStore(
+    principal_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="user",
@@ -912,7 +924,7 @@ async def test_caldav_router_base_path_subapp_lifecycle() -> None:
         email="mailto:alice@example.com",
     )
     store = MemoryStore()
-    p_store = InMemoryPrincipalStore([alice])
+    p_store = MemoryPrincipalStore([alice])
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         allow_anonymous=True,
@@ -1370,7 +1382,7 @@ async def _raw_options_star(
         email="mailto:alice@example.com",
     )
     client = await make_client(
-        principal_store=InMemoryPrincipalStore([alice]),
+        principal_store=MemoryPrincipalStore([alice]),
         auth=HttpAuthConfig(
             bearer_verifier=dict_bearer_verifier({"tok-alice": "alice"}),
             allow_anonymous=True,
@@ -1607,7 +1619,7 @@ async def test_concurrent_propfind_and_expand_property_no_deadlock() -> None:
         b"</D:expand-property>"
     )
     store = SQLiteStore(":memory:")
-    p_store = InMemoryPrincipalStore(principals=[alice, team])
+    p_store = MemoryPrincipalStore(principals=[alice, team])
     app = create_app(
         store,
         principal_store=p_store,
@@ -1646,7 +1658,7 @@ async def test_concurrent_propfind_and_expand_property_no_deadlock() -> None:
 async def test_slashless_collection_content_location_header(backend: str) -> None:
     """RFC 4918 §5.2 SHOULD: emit canonical trailing-slash Content-Location on slashless collections."""
     store = MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",

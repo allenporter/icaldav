@@ -16,7 +16,7 @@ Baseline results for Apple/Cyrus [`CalDAVTester`](https://github.com/cyrusimap/C
   - Common transforms across `src/` and `verifiers/`: integer status division (`// 100`), `response.msg.get_all(..., [])`, removing Python 2 `.encode("utf-8")` calls that produced `bytes`, and replacing removed `Element.getchildren()` / `Element.getiterator()`.
 - **Server fixture**: Each suite runs against a fresh in-process `CalDavRouter` bound to an ephemeral `127.0.0.1` port with:
   - `MemoryStore` pre-seeded with `/calendars`, `/calendars/users` (no explicit ACL, so they fall back to `owner_href="/principals/users/user01/"`), and per-user home collections `/calendars/users/<id>/` containing `calendar` and `tasks` child collections, each with a protected owner ACE granting `DAV:all` to that user, plus a `MutationObserver` initializing the same protected owner ACE on newly created collections and resources under `/calendars/users/<id>/` (preserving transferred ACLs on `MOVE` when an ACL already exists).
-  - `InMemoryPrincipalStore` seeded with `user01`, `user02`, `user03`, and `testadmin` under `/principals/users/<id>/`.
+  - `MemoryPrincipalStore` seeded with `user01`, `user02`, `user03`, and `testadmin` under `/principals/users/<id>/`.
   - `HttpAuthConfig` using HTTP Basic Auth with `allow_anonymous=False` and `owner_href="/principals/users/user01/"`.
 - **`serverinfo.xml` adaptation**: Rendered dynamically from upstream `scripts/server/serverinfo-template.xml`:
   - Enabled features: `COPY Method`, `MOVE Method`, `ACL Method`, `principal-property-search REPORT`, `ctag`, `current-user-principal`, `sync-report`, `sync-report-limit`, `well-known`, `caldav`.

@@ -18,7 +18,7 @@ from icaldav.server.handlers.collection import ALLOW_WELL_KNOWN, CollectionHandl
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.policy import CalDavPolicy
-from icaldav.store.principal import InMemoryPrincipalStore, default_principal
+from icaldav.store.principal import MemoryPrincipalStore, default_principal
 from icaldav.store.types import CalendarStore, PrincipalStore
 from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
@@ -248,10 +248,15 @@ class CalDavRouter:
                 raise ValueError(
                     f"timezone_service_urls entries must be valid http(s) URLs, got {url!r}"
                 )
+        if auth is not None and principal_store is None:
+            raise ValueError(
+                "CalDavRouter with auth configured requires an explicit principal_store "
+                "(e.g. MemoryPrincipalStore([default_principal('alice')]) or SQLitePrincipalStore)."
+            )
         resolved_principal_store = (
             principal_store
             if principal_store is not None
-            else InMemoryPrincipalStore(
+            else MemoryPrincipalStore(
                 [default_principal(default_user)] if default_user is not None else None
             )
         )

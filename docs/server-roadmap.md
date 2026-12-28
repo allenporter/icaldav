@@ -23,7 +23,7 @@ Run `./script/check-rfc-coverage --details` for live counts of `production_grade
 - `OPTIONS` always advertises `DAV: 1`, adds `2` when the store implements `LockStore` and `access-control` when it implements `AclStore`, and `CalDavRouter` adds `calendar-access` via `WebDavExtensions.dav_capabilities`.
 - `/.well-known/caldav` returns HTTP 301 to `<base_path>/` (`/` by default; RFC 6764 §5), and `CalDavClient` follows redirects across discovery requests while stripping `Authorization` cross-origin.
 - Optional HTTP Basic, Bearer, and Digest (RFC 7616 `qop="auth"`) authentication middleware lives in `icaldav.server.auth` / `icaldav.webdav.server.auth` (`HttpAuthConfig`), enforcing 401 on unauthenticated `PROPFIND` requests for `DAV:current-user-principal` (RFC 6764 §7).
-- `PrincipalStore` (`InMemoryPrincipalStore` and `SQLitePrincipalStore`) backs `/principals/` routes, `DAV:current-user-principal` (RFC 5397 §3), `DAV:principal-URL` (RFC 3744 §4.2), `CALDAV:calendar-home-set` (RFC 4791 §6.2.1), `CALDAV:calendar-user-address-set`, `DAV:alternate-URI-set` (§4.1), `DAV:group-member-set` (§4.3), and cycle-safe recursive `DAV:group-membership` (§4.4).
+- `PrincipalStore` (`MemoryPrincipalStore` and `SQLitePrincipalStore`) backs `/principals/` routes, `DAV:current-user-principal` (RFC 5397 §3), `DAV:principal-URL` (RFC 3744 §4.2), `CALDAV:calendar-home-set` (RFC 4791 §6.2.1), `CALDAV:calendar-user-address-set`, `DAV:alternate-URI-set` (§4.1), `DAV:group-member-set` (§4.3), and cycle-safe recursive `DAV:group-membership` (§4.4).
 - Optional DNS SRV/TXT client discovery is implemented in `icaldav.client.srv` (server DNS provisioning is deployment-level).
 
 ### Calendar and WebDAV Methods

@@ -8,7 +8,7 @@ Baseline results for [`python-caldav/caldav-server-tester`](https://github.com/p
 - **Output format**: Runs with `--format hints --verbose` rather than `--format json` because `--format json` collapses sibling sub-features (`compact=True`), whereas `--format hints` emits the complete lossless feature map. The runner parses the output safely with `ast.literal_eval` and strips volatile metadata (such as timestamped `behaviour` notes) before comparing or saving JSON.
 - **Server fixture**: Each run boots a fresh in-process `CalDavRouter` bound to `127.0.0.1` on an ephemeral port with:
   - `MemoryStore` pre-seeded with `/calendar`.
-  - `InMemoryPrincipalStore` seeded with `user01` at `/principals/users/user01/` and `calendar_home_path="/"`.
+  - `MemoryPrincipalStore` seeded with `user01` at `/principals/users/user01/` and `calendar_home_path="/"`.
   - `HttpAuthConfig` using HTTP Basic Auth with `allow_anonymous=False` and `owner_href="/principals/users/user01/"`.
 - **Single-user scope**: Multi-user scheduling checks require additional `--config-section` accounts from `~/.config/caldav/calendar.conf`; RFC 6638 scheduling is out of scope for `CalDavRouter`, so only a single account is configured.
 

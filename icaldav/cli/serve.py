@@ -15,7 +15,7 @@ from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.router import create_app
 from icaldav.store import (
-    InMemoryPrincipalStore,
+    MemoryPrincipalStore,
     MemoryStore,
     SQLitePrincipalStore,
     SQLiteStore,
@@ -141,7 +141,7 @@ def _resolve_serve_config(args: argparse.Namespace) -> _ServeConfig:
 def _build_app(
     config: _ServeConfig,
     store: MemoryStore | SQLiteStore,
-    principal_store: InMemoryPrincipalStore | SQLitePrincipalStore,
+    principal_store: MemoryPrincipalStore | SQLitePrincipalStore,
     owner_href: str,
 ) -> web.Application:
     """Create the `CalDavRouter` app (router `on_cleanup` closes both stores)."""
@@ -164,7 +164,7 @@ def _create_memory_app(config: _ServeConfig) -> web.Application:
     principal_user = config.username if config.username is not None else _DEFAULT_USER
     principal = default_principal(principal_user)
     store = MemoryStore()
-    principal_store = InMemoryPrincipalStore([principal])
+    principal_store = MemoryPrincipalStore([principal])
     return _build_app(config, store, principal_store, principal.principal_path)
 
 

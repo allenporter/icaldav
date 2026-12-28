@@ -27,7 +27,7 @@ from icaldav.engine.time_range import TimeRange
 from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.protocol import CALDAV
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
@@ -48,7 +48,7 @@ END:VCALENDAR"""
 
 
 async def test_evaluate_sync_collection(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Test sync-collection evaluation honors requested props and tombstones."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -111,7 +111,7 @@ async def test_evaluate_sync_collection(
 
 
 async def test_evaluate_calendar_query(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Test calendar-query filtering."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -157,7 +157,7 @@ async def test_evaluate_calendar_query(
 
 
 async def test_evaluate_calendar_query_projects_live_dead_and_missing_props(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """calendar-query returns live/dead props, 404 propstats, deduped tags, and prefers live calendar-data."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -238,7 +238,7 @@ async def test_evaluate_calendar_query_projects_live_dead_and_missing_props(
 
 
 async def test_evaluate_calendar_query_rejects_unregistered_principal(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Direct engine callers passing an unknown user_id fail loudly instead of downgrading to anonymous."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -374,7 +374,7 @@ async def test_evaluate_free_busy_query_and_prefetched_resources(
 
 
 async def test_evaluate_reports_offload_work_via_to_thread(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """evaluate_calendar_query and evaluate_free_busy_query offload CPU work via asyncio.to_thread."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -422,7 +422,7 @@ async def test_evaluate_reports_offload_work_via_to_thread(
 
 
 async def test_evaluate_reports_reject_oversized_time_range_before_store_read(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Oversized time-range raises ExpansionLimitError before store.get_resources (including depth=0)."""
     get_resources = AsyncMock(return_value=[])
@@ -518,7 +518,7 @@ async def test_evaluate_free_busy_collections_per_tz_and_oversized_range(
 
 
 async def test_evaluate_calendar_query_timezone_override_and_validation(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Request timezone overrides collection timezone (skipping get_properties) and rejects invalid payloads at Depth: 0."""
     await store.create_collection("/tz", kind=CollectionKind.CALENDAR)
