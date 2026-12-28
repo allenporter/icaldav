@@ -83,6 +83,193 @@ async def ensure_sync_schema(conn: aiosqlite.Connection) -> None:
     )
 
 
+async def _prune_tombstones_in_tx(
+    conn: aiosqlite.Connection,
+    coll_str: str,
+    *,
+    max_age: timedelta | None,
+    max_per_collection: int | None,
+) -> None:
+    cutoffs: list[int] = []
+    if max_age is not None:
+        cutoff_ts = (datetime.now(UTC) - max_age).strftime("%Y-%m-%d %H:%M:%S")
+        async with conn.execute(
+            "SELECT MAX(token_id) FROM webdav_sync_entries "
+            "WHERE collection_path = ? AND deleted = 1 AND changed_at < ?",
+            (coll_str, cutoff_ts),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is not None and row[0] is not None:
+            cutoffs.append(int(row[0]))
+    if max_per_collection is not None:
+        async with conn.execute(
+            "SELECT token_id FROM webdav_sync_entries "
+            "WHERE collection_path = ? AND deleted = 1 "
+            "ORDER BY token_id DESC LIMIT 1 OFFSET ?",
+            (coll_str, max_per_collection),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is not None:
+            cutoffs.append(int(row["token_id"]))
+    if not cutoffs:
+        return
+    prune_up_to = max(cutoffs)
+    await conn.execute(
+        "DELETE FROM webdav_sync_entries "
+        "WHERE collection_path = ? AND deleted = 1 AND token_id <= ?",
+        (coll_str, prune_up_to),
+    )
+    await conn.execute(
+        "UPDATE webdav_sync_collections "
+        "SET min_sync_token = MAX(min_sync_token, ?) WHERE collection_path = ?",
+        (prune_up_to, coll_str),
+    )
+
+
+async def _fetch_sync_delta_in_tx(
+    conn: aiosqlite.Connection,
+    query: str,
+    params: tuple[str | int, ...],
+    coll_str: str,
+    curr_token_str: str,
+    limit: int | None,
+    min_sync_token: int,
+) -> SyncDelta:
+    rows, page_token, has_more = await fetch_sync_page(
+        conn, query, params, coll_str, curr_token_str, limit, min_sync_token
+    )
+    changed = [ResourcePath(path=r["path"]) for r in rows if not r["deleted"]]
+    deleted = [ResourcePath(path=r["path"]) for r in rows if r["deleted"]]
+    return SyncDelta(
+        sync_token=page_token,
+        changed_paths=changed,
+        deleted_paths=deleted,
+        has_more=has_more,
+    )
+
+
+async def init_collection_sync_in_tx(
+    conn: aiosqlite.Connection, collection: CollectionPath
+) -> str:
+    """Idempotently initialize sync state for `collection` inside an active transaction."""
+    coll_str = collection.canonical
+    await conn.execute(
+        "INSERT INTO webdav_sync_collections (collection_path, sync_token_counter) "
+        "VALUES (?, 0) ON CONFLICT(collection_path) DO NOTHING",
+        (coll_str,),
+    )
+    async with conn.execute(
+        "SELECT sync_token_counter FROM webdav_sync_collections WHERE collection_path = ?",
+        (coll_str,),
+    ) as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    return SyncToken.for_collection(coll_str, int(row["sync_token_counter"])).uri
+
+
+async def get_sync_token_in_tx(
+    conn: aiosqlite.Connection, collection: CollectionPath
+) -> str | None:
+    """Return the latest sync token URI for `collection`, or `None` if uninitialized."""
+    coll_str = collection.canonical
+    async with conn.execute(
+        "SELECT sync_token_counter FROM webdav_sync_collections WHERE collection_path = ?",
+        (coll_str,),
+    ) as cursor:
+        row = await cursor.fetchone()
+    if row is None:
+        return None
+    return SyncToken.for_collection(coll_str, int(row["sync_token_counter"])).uri
+
+
+async def get_sync_changes_in_tx(
+    conn: aiosqlite.Connection,
+    collection: CollectionPath,
+    sync_token: str | None = None,
+    limit: int | None = None,
+) -> SyncDelta:
+    """Return changed and deleted paths since `sync_token` inside an active transaction."""
+    coll_str = collection.canonical
+    async with conn.execute(
+        "SELECT sync_token_counter, min_sync_token "
+        "FROM webdav_sync_collections WHERE collection_path = ?",
+        (coll_str,),
+    ) as cursor:
+        coll_row = await cursor.fetchone()
+    curr_counter = int(coll_row["sync_token_counter"]) if coll_row else 0
+    min_token = int(coll_row["min_sync_token"]) if coll_row else 0
+    curr_token_str = SyncToken.for_collection(coll_str, curr_counter).uri
+    if sync_token is None or not sync_token.strip():
+        query = (
+            "SELECT path, token_id, deleted FROM webdav_sync_entries "
+            "WHERE collection_path = ? AND deleted = 0 "
+            "ORDER BY token_id ASC, path ASC"
+        )
+        return await _fetch_sync_delta_in_tx(
+            conn, query, (coll_str,), coll_str, curr_token_str, limit, min_token
+        )
+    if coll_row is None:
+        raise InvalidSyncTokenError(
+            f"Invalid sync token {sync_token!r} for non-existent collection {coll_str!r}"
+        )
+    seq = resolve_sync_sequence(coll_str, sync_token, curr_counter, min_token)
+    query = (
+        "SELECT path, token_id, deleted FROM webdav_sync_entries "
+        "WHERE collection_path = ? AND token_id > ? "
+        "ORDER BY token_id ASC, path ASC"
+    )
+    return await _fetch_sync_delta_in_tx(
+        conn, query, (coll_str, seq), coll_str, curr_token_str, limit, 0
+    )
+
+
+async def record_sync_change_in_tx(
+    conn: aiosqlite.Connection,
+    collection: CollectionPath,
+    path: ResourcePath,
+    *,
+    deleted: bool,
+    max_age: timedelta | None,
+    max_per_collection: int | None,
+) -> str:
+    """Record an upsert (`deleted=False`) or tombstone (`deleted=True`) in an active transaction."""
+    coll_str = collection.canonical
+    async with conn.execute(
+        "INSERT INTO webdav_sync_collections (collection_path, sync_token_counter) "
+        "VALUES (?, 1) ON CONFLICT(collection_path) DO UPDATE SET "
+        "sync_token_counter = sync_token_counter + 1 "
+        "RETURNING sync_token_counter",
+        (coll_str,),
+    ) as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    new_counter = int(row["sync_token_counter"])
+    await conn.execute(
+        "INSERT INTO webdav_sync_entries (collection_path, path, token_id, deleted, changed_at) "
+        "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP) "
+        "ON CONFLICT(collection_path, path) DO UPDATE SET "
+        "token_id = excluded.token_id, deleted = excluded.deleted, changed_at = CURRENT_TIMESTAMP",
+        (coll_str, path.canonical, new_counter, 1 if deleted else 0),
+    )
+    if deleted:
+        await _prune_tombstones_in_tx(
+            conn, coll_str, max_age=max_age, max_per_collection=max_per_collection
+        )
+    return SyncToken.for_collection(coll_str, new_counter).uri
+
+
+async def delete_collection_sync_in_tx(
+    conn: aiosqlite.Connection, collection: CollectionPath
+) -> None:
+    """Remove sync state and tombstones for `collection` and all descendants."""
+    coll_str = collection.canonical
+    await conn.execute(
+        "DELETE FROM webdav_sync_collections "
+        f"WHERE {DESCENDANT_OR_SELF_SQL.format(col='collection_path')}",
+        (coll_str, coll_str, coll_str, coll_str, coll_str),
+    )
+
+
 class SQLiteSyncStore(SQLiteSidecar):
     """SQLite-backed metadata-free RFC 6578 `SyncStore` sidecar."""
 
@@ -99,101 +286,15 @@ class SQLiteSyncStore(SQLiteSidecar):
         self._max_age = tombstone_max_age
         self._max_per_collection = tombstone_max_per_collection
 
-    async def _prune_tombstones(
-        self, conn: aiosqlite.Connection, coll_str: str
-    ) -> None:
-        cutoffs: list[int] = []
-        if self._max_age is not None:
-            cutoff_ts = (datetime.now(UTC) - self._max_age).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-            async with conn.execute(
-                "SELECT MAX(token_id) FROM webdav_sync_entries "
-                "WHERE collection_path = ? AND deleted = 1 AND changed_at < ?",
-                (coll_str, cutoff_ts),
-            ) as cursor:
-                row = await cursor.fetchone()
-            if row is not None and row[0] is not None:
-                cutoffs.append(int(row[0]))
-        if self._max_per_collection is not None:
-            async with conn.execute(
-                "SELECT token_id FROM webdav_sync_entries "
-                "WHERE collection_path = ? AND deleted = 1 "
-                "ORDER BY token_id DESC LIMIT 1 OFFSET ?",
-                (coll_str, self._max_per_collection),
-            ) as cursor:
-                row = await cursor.fetchone()
-            if row is not None:
-                cutoffs.append(int(row["token_id"]))
-        if not cutoffs:
-            return
-        prune_up_to = max(cutoffs)
-        await conn.execute(
-            "DELETE FROM webdav_sync_entries "
-            "WHERE collection_path = ? AND deleted = 1 AND token_id <= ?",
-            (coll_str, prune_up_to),
-        )
-        await conn.execute(
-            "UPDATE webdav_sync_collections "
-            "SET min_sync_token = MAX(min_sync_token, ?) WHERE collection_path = ?",
-            (prune_up_to, coll_str),
-        )
-
-    async def _fetch_page(
-        self,
-        conn: aiosqlite.Connection,
-        query: str,
-        params: tuple[str | int, ...],
-        coll_str: str,
-        curr_token_str: str,
-        limit: int | None,
-        min_sync_token: int,
-    ) -> SyncDelta:
-        rows, page_token, has_more = await fetch_sync_page(
-            conn, query, params, coll_str, curr_token_str, limit, min_sync_token
-        )
-        changed = [ResourcePath(path=r["path"]) for r in rows if not r["deleted"]]
-        deleted = [ResourcePath(path=r["path"]) for r in rows if r["deleted"]]
-        return SyncDelta(
-            sync_token=page_token,
-            changed_paths=changed,
-            deleted_paths=deleted,
-            has_more=has_more,
-        )
-
     async def init_collection(self, collection: CollectionPath) -> str:
         """Idempotently initialize sync state for `collection` and return its token URI."""
-        coll_str = collection.canonical
         async with self.acquire_connection(write=True) as conn:
-            await conn.execute(
-                "INSERT INTO webdav_sync_collections (collection_path, sync_token_counter) "
-                "VALUES (?, 0) ON CONFLICT(collection_path) DO NOTHING",
-                (coll_str,),
-            )
-            async with conn.execute(
-                "SELECT sync_token_counter FROM webdav_sync_collections WHERE collection_path = ?",
-                (coll_str,),
-            ) as cursor:
-                row = await cursor.fetchone()
-            assert row is not None
-            return SyncToken.for_collection(
-                coll_str, int(row["sync_token_counter"])
-            ).uri
+            return await init_collection_sync_in_tx(conn, collection)
 
     async def get_sync_token(self, collection: CollectionPath) -> str | None:
         """Return the latest sync token URI for `collection`, or `None` if uninitialized."""
-        coll_str = collection.canonical
         async with self.acquire_connection(write=False) as conn:
-            async with conn.execute(
-                "SELECT sync_token_counter FROM webdav_sync_collections WHERE collection_path = ?",
-                (coll_str,),
-            ) as cursor:
-                row = await cursor.fetchone()
-            if row is None:
-                return None
-            return SyncToken.for_collection(
-                coll_str, int(row["sync_token_counter"])
-            ).uri
+            return await get_sync_token_in_tx(conn, collection)
 
     async def get_sync_changes(
         self,
@@ -202,39 +303,8 @@ class SQLiteSyncStore(SQLiteSidecar):
         limit: int | None = None,
     ) -> SyncDelta:
         """Return changed and deleted paths since `sync_token` (`None` for initial sync)."""
-        coll_str = collection.canonical
         async with self.acquire_connection(write=False) as conn:
-            async with conn.execute(
-                "SELECT sync_token_counter, min_sync_token "
-                "FROM webdav_sync_collections WHERE collection_path = ?",
-                (coll_str,),
-            ) as cursor:
-                coll_row = await cursor.fetchone()
-            curr_counter = int(coll_row["sync_token_counter"]) if coll_row else 0
-            min_token = int(coll_row["min_sync_token"]) if coll_row else 0
-            curr_token_str = SyncToken.for_collection(coll_str, curr_counter).uri
-            if sync_token is None or not sync_token.strip():
-                query = (
-                    "SELECT path, token_id, deleted FROM webdav_sync_entries "
-                    "WHERE collection_path = ? AND deleted = 0 "
-                    "ORDER BY token_id ASC, path ASC"
-                )
-                return await self._fetch_page(
-                    conn, query, (coll_str,), coll_str, curr_token_str, limit, min_token
-                )
-            if coll_row is None:
-                raise InvalidSyncTokenError(
-                    f"Invalid sync token {sync_token!r} for non-existent collection {coll_str!r}"
-                )
-            seq = resolve_sync_sequence(coll_str, sync_token, curr_counter, min_token)
-            query = (
-                "SELECT path, token_id, deleted FROM webdav_sync_entries "
-                "WHERE collection_path = ? AND token_id > ? "
-                "ORDER BY token_id ASC, path ASC"
-            )
-            return await self._fetch_page(
-                conn, query, (coll_str, seq), coll_str, curr_token_str, limit, 0
-            )
+            return await get_sync_changes_in_tx(conn, collection, sync_token, limit)
 
     async def record_change(
         self,
@@ -244,35 +314,17 @@ class SQLiteSyncStore(SQLiteSidecar):
         deleted: bool,
     ) -> str:
         """Record an upsert (`deleted=False`) or tombstone (`deleted=True`)."""
-        coll_str = collection.canonical
         async with self.acquire_connection(write=True) as conn:
-            async with conn.execute(
-                "INSERT INTO webdav_sync_collections (collection_path, sync_token_counter) "
-                "VALUES (?, 1) ON CONFLICT(collection_path) DO UPDATE SET "
-                "sync_token_counter = sync_token_counter + 1 "
-                "RETURNING sync_token_counter",
-                (coll_str,),
-            ) as cursor:
-                row = await cursor.fetchone()
-            assert row is not None
-            new_counter = int(row["sync_token_counter"])
-            await conn.execute(
-                "INSERT INTO webdav_sync_entries (collection_path, path, token_id, deleted, changed_at) "
-                "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP) "
-                "ON CONFLICT(collection_path, path) DO UPDATE SET "
-                "token_id = excluded.token_id, deleted = excluded.deleted, changed_at = CURRENT_TIMESTAMP",
-                (coll_str, path.canonical, new_counter, 1 if deleted else 0),
+            return await record_sync_change_in_tx(
+                conn,
+                collection,
+                path,
+                deleted=deleted,
+                max_age=self._max_age,
+                max_per_collection=self._max_per_collection,
             )
-            if deleted:
-                await self._prune_tombstones(conn, coll_str)
-            return SyncToken.for_collection(coll_str, new_counter).uri
 
     async def delete_collection_sync(self, collection: CollectionPath) -> None:
         """Remove sync state and tombstones for `collection` and all descendants."""
-        coll_str = collection.canonical
         async with self.acquire_connection(write=True) as conn:
-            await conn.execute(
-                "DELETE FROM webdav_sync_collections "
-                f"WHERE {DESCENDANT_OR_SELF_SQL.format(col='collection_path')}",
-                (coll_str, coll_str, coll_str, coll_str, coll_str),
-            )
+            await delete_collection_sync_in_tx(conn, collection)
