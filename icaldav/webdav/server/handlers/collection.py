@@ -168,8 +168,7 @@ class CollectionHandler:
         async with self.ctx.locked_mutation() as mutations:
             await self._check_mkcol_state(request, coll, parent)
             created_meta = await self.ctx.store.create_collection(coll)
-            if self.ctx.external_sync_store is not None:
-                await self.ctx.external_sync_store.init_collection(coll)
+            await self.ctx.sync_init_collection(coll)
             mutations.collection_created(coll, created_meta)
         return web.Response(status=201)
 

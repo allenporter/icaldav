@@ -283,10 +283,7 @@ class ResourceHandler:
             if upload_stream is not staged_iter:
                 await maybe_aclose(upload_stream)
             await staged_iter.aclose()
-        if self.ctx.external_sync_store is not None:
-            await self.ctx.external_sync_store.record_change(
-                path.collection_path, path, deleted=False
-            )
+        await self.ctx.sync_record_change(path, deleted=False)
         return meta
 
     async def _commit_staged_put(

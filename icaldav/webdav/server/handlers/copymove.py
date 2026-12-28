@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from aiohttp import web
@@ -123,6 +122,19 @@ def _copymove_lock_scopes(
     return (src_href, dst_href, dst_p_h), (dst_canonical, dst_parent.canonical)
 
 
+async def _check_dst_bind(
+    ctx: WebDavContext,
+    request: web.Request,
+    dst_parent: CollectionPath,
+    *,
+    is_collection: bool,
+) -> None:
+    if is_collection:
+        await check_bind_on_parent(request, ctx, dst_parent)
+        return
+    await check_privileges(request, ctx, [(collection_href(dst_parent), _BIND_PRIV)])
+
+
 async def _check_dest_privileges(
     ctx: WebDavContext,
     request: web.Request,
@@ -131,19 +143,18 @@ async def _check_dest_privileges(
     *,
     dst_exists: bool,
     is_move: bool,
-    check_bind: Callable[[], Awaitable[None]],
-    check_move_bind: bool,
+    is_collection: bool,
 ) -> None:
     if is_move:
-        if check_move_bind:
-            await check_bind()
+        if is_collection:
+            await _check_dst_bind(ctx, request, dst_parent, is_collection=True)
         if dst_exists:
             await check_privileges(
                 request, ctx, [(collection_href(dst_parent), _UNBIND_PRIV)]
             )
         return
     if not dst_exists:
-        await check_bind()
+        await _check_dst_bind(ctx, request, dst_parent, is_collection=is_collection)
         return
     try:
         await check_privileges(
@@ -152,7 +163,7 @@ async def _check_dest_privileges(
             [(dst_href, _WRITE_CONTENT_PRIV), (dst_href, _WRITE_PROPS_PRIV)],
         )
     except DavHttpError:
-        await check_bind()
+        await _check_dst_bind(ctx, request, dst_parent, is_collection=is_collection)
         raise
 
 
@@ -169,15 +180,13 @@ def _multistatus_error_response(
 async def _finalize_guards(
     op: _CopyMoveOp,
     *,
+    src_meta: ResourceMeta | CollectionMeta,
     src_href: str,
     src_parent: CollectionPath,
     dst_href: str,
     dst_parent: CollectionPath,
     dst_exists: bool,
     cross_kind_overwrite: bool,
-    check_bind: Callable[[], Awaitable[None]],
-    check_move_bind: bool,
-    check_preconditions: Callable[[], Awaitable[None]],
 ) -> frozenset[str]:
     await _check_dest_privileges(
         op.ctx,
@@ -186,8 +195,7 @@ async def _finalize_guards(
         dst_href,
         dst_exists=dst_exists,
         is_move=op.is_move,
-        check_bind=check_bind,
-        check_move_bind=check_move_bind,
+        is_collection=op.is_collection,
     )
     auth_paths, scope_paths = _copymove_lock_scopes(
         src_href,
@@ -207,7 +215,16 @@ async def _finalize_guards(
         raise DavHttpError(
             412, "Precondition Failed: Destination exists and Overwrite is F"
         )
-    await check_preconditions()
+    if isinstance(src_meta, CollectionMeta):
+        await evaluate_collection_preconditions(
+            op.request,
+            op.ctx.store,
+            src_meta.path,
+            meta=src_meta,
+            check_member_etags=(op.is_move or op.depth == Depth.INFINITY),
+        )
+    else:
+        evaluate_preconditions(op.request, src_meta)
     await enforce_locks_for_paths(op.request, op.ctx, scope_paths, parsed_if)
     return parsed_if.submitted_tokens if parsed_if is not None else frozenset()
 
@@ -258,23 +275,15 @@ async def _validate_resource_copymove(
         else dst_path.canonical
     )
 
-    async def _bind_parent() -> None:
-        await check_privileges(op.request, op.ctx, [(dst_coll, _BIND_PRIV)])
-
-    async def _check_preconds() -> None:
-        evaluate_preconditions(op.request, src_res)
-
     submitted = await _finalize_guards(
         op,
+        src_meta=src_res,
         src_href=src_path.canonical,
         src_parent=src_path.collection_path,
         dst_href=dst_href,
         dst_parent=dst_path.collection_path,
         dst_exists=(dst_meta is not None),
         cross_kind_overwrite=(dst_coll_meta is not None),
-        check_bind=_bind_parent,
-        check_move_bind=False,
-        check_preconditions=_check_preconds,
     )
     return src_res, dst_meta, submitted
 
@@ -362,9 +371,6 @@ async def _reject_reserved_collection_copymove(
             or (dest_segments[0] in ctx.reserved_prefixes and len(dest_segments) >= 2)
         )
 
-    async def _bind_root() -> None:
-        await check_bind_on_parent(request, ctx, CollectionPath(path="/"))
-
     await _check_dest_privileges(
         ctx,
         request,
@@ -372,8 +378,7 @@ async def _reject_reserved_collection_copymove(
         collection_href(dst_coll),
         dst_exists=mapped,
         is_move=is_move,
-        check_bind=_bind_root,
-        check_move_bind=True,
+        is_collection=True,
     )
     src_meta = await ctx.store.get_collection_meta(src_coll)
     if src_meta is not None:
@@ -453,29 +458,15 @@ async def _validate_collection_copymove(
         dst_coll.canonical if dst_res_meta is not None else collection_href(dst_coll)
     )
 
-    async def _bind_dst_parent() -> None:
-        await check_bind_on_parent(op.request, op.ctx, dst_parent)
-
-    async def _check_preconds() -> None:
-        await evaluate_collection_preconditions(
-            op.request,
-            op.ctx.store,
-            src_coll,
-            meta=src_meta,
-            check_member_etags=(op.is_move or op.depth == Depth.INFINITY),
-        )
-
     submitted = await _finalize_guards(
         op,
+        src_meta=src_meta,
         src_href=collection_href(src_coll),
         src_parent=src_parent,
         dst_href=dst_href,
         dst_parent=dst_parent,
         dst_exists=(dst_meta is not None),
         cross_kind_overwrite=(dst_res_meta is not None),
-        check_bind=_bind_dst_parent,
-        check_move_bind=True,
-        check_preconditions=_check_preconds,
     )
     return src_meta, dst_meta, submitted
 

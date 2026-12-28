@@ -110,15 +110,6 @@ async def _migrate_acl(
         await ctx.external_acl_store.set_acl(dst, mutable)
 
 
-async def _sync_resource(
-    ctx: WebDavContext, path: ResourcePath, *, deleted: bool
-) -> None:
-    if ctx.external_sync_store is not None:
-        await ctx.external_sync_store.record_change(
-            path.collection_path, path, deleted=deleted
-        )
-
-
 def _rel_target(
     dst_root: CollectionPath, rel: tuple[str, ...], is_coll: bool
 ) -> CollectionPath | ResourcePath:
@@ -209,8 +200,7 @@ async def cleanup_collection_sidecars(
         await ctx.external_property_store.delete_properties(coll, recursive=True)
     if ctx.external_acl_store is not None:
         await ctx.external_acl_store.delete_acl(coll, recursive=True)
-    if ctx.external_sync_store is not None:
-        await ctx.external_sync_store.delete_collection_sync(coll)
+    await ctx.sync_delete_collection(coll)
     if ctx.external_lock_store is not None:
         if delete_locks:
             await ctx.external_lock_store.delete_locks_in_subtree(coll)
@@ -232,7 +222,7 @@ async def cleanup_resource_sidecars(
         await ctx.external_acl_store.delete_acl(path, recursive=False)
     if delete_locks and ctx.external_lock_store is not None:
         await ctx.external_lock_store.delete_locks_in_subtree(path)
-    await _sync_resource(ctx, path, deleted=True)
+    await ctx.sync_record_change(path, deleted=True)
 
 
 async def _delete_for_overwrite(
@@ -320,7 +310,7 @@ async def _transfer_resource_with_sidecars(
     elif ctx.external_acl_store is not None:
         # RFC 3744 §7.4: COPY destination gets fresh default ACL.
         await ctx.external_acl_store.delete_acl(dst, recursive=False)
-    await _sync_resource(ctx, dst, deleted=False)
+    await ctx.sync_record_change(dst, deleted=False)
     return overwritten
 
 
@@ -337,7 +327,7 @@ async def _copy_subtree_resource(
     await _copy_properties(ctx, src_res, dst_res)
     if migrate_acls:
         await _migrate_acl(ctx, src_res, dst_res)
-    await _sync_resource(ctx, dst_res, deleted=False)
+    await ctx.sync_record_change(dst_res, deleted=False)
 
 
 async def _copy_subtree(
@@ -351,8 +341,7 @@ async def _copy_subtree(
 ) -> None:
     if copy_bodies:
         await ctx.store.create_collection(dst)
-    if ctx.external_sync_store is not None:
-        await ctx.external_sync_store.init_collection(dst)
+    await ctx.sync_init_collection(dst)
     await _copy_properties(ctx, src, dst)
     if migrate_acls:
         await _migrate_acl(ctx, src, dst)
@@ -382,12 +371,12 @@ async def _copy_subtree(
 async def _record_subtree_sync(ctx: WebDavContext, root: CollectionPath) -> None:
     if ctx.external_sync_store is None:
         return
-    await ctx.external_sync_store.init_collection(root)
+    await ctx.sync_init_collection(root)
     for child in await ctx.store.list_children(root):
         if isinstance(child, CollectionMeta):
             await _record_subtree_sync(ctx, child.path)
         else:
-            await _sync_resource(ctx, child.path, deleted=False)
+            await ctx.sync_record_change(child.path, deleted=False)
 
 
 async def _transfer_collection_with_sidecars(
