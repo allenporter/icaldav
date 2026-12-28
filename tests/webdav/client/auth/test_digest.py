@@ -17,7 +17,7 @@ from icaldav.client.exceptions import CalDavAuthError
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.client import RetryPolicy, WebDavClient
@@ -190,7 +190,7 @@ async def test_digest_loopback_caldav_and_stale_rotation() -> None:
     )
     app = create_app(
         MemoryStore(),
-        principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
+        principal_store=MemoryPrincipalStore(principals=[_ALICE]),
         auth=HttpAuthConfig(digest_provider=provider),
         owner_href=_ALICE.principal_path,
     )
@@ -353,7 +353,7 @@ async def test_digest_streaming_body_cold_vs_warm_cache() -> None:
     )
     app = create_app(
         MemoryStore(),
-        principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
+        principal_store=MemoryPrincipalStore(principals=[_ALICE]),
         auth=HttpAuthConfig(digest_provider=provider, realm="WebDAV"),
         owner_href=_ALICE.principal_path,
     )
@@ -394,7 +394,7 @@ async def test_digest_non_latin1_utf8_username_loopback(username: str) -> None:
     )
     app = create_app(
         MemoryStore(),
-        principal_store=InMemoryPrincipalStore(principals=[principal]),
+        principal_store=MemoryPrincipalStore(principals=[principal]),
         auth=HttpAuthConfig(digest_provider=provider),
         owner_href=principal.principal_path,
     )

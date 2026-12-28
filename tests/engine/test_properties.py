@@ -17,7 +17,7 @@ from icaldav.engine.property_specs import (
 )
 from icaldav.protocol import CALDAV, CALSERVER, CalDavProp, CalDavReport, CalDavTag
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import (
     CalendarResource,
     CalendarStore,
@@ -288,7 +288,7 @@ END:VCALENDAR"""
 
 
 async def test_evaluate_propfind_root(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Test PROPFIND on the root path."""
 
@@ -309,7 +309,7 @@ async def test_evaluate_propfind_root(
 
 async def test_evaluate_propfind_principal(store: MemoryStore) -> None:
     """Test PROPFIND on a principal path with display_name set."""
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="user",
@@ -408,7 +408,7 @@ async def test_evaluate_propfind_principal_without_displayname(
     store: MemoryStore,
 ) -> None:
     """PROPFIND on a principal with display_name=None falls back to user_id (RFC 3744 §4)."""
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="user",
@@ -446,7 +446,7 @@ async def test_evaluate_propfind_principal_without_displayname(
 
 
 async def test_evaluate_propfind_calendar_collection(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Test PROPFIND on a calendar collection."""
 
@@ -497,7 +497,7 @@ async def test_evaluate_propfind_calendar_collection(
 
 
 async def test_evaluate_propfind_resource(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Test PROPFIND on a single resource."""
 
@@ -524,7 +524,7 @@ async def test_evaluate_propfind_resource(
 
 
 async def test_evaluate_propfind_missing_resource(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Test PROPFIND on a non-existent path raises FileNotFoundError."""
 
@@ -540,7 +540,7 @@ async def test_evaluate_propfind_missing_resource(
 
 @pytest.mark.parametrize("depth", [0, 1])
 async def test_evaluate_propfind_missing_collection_raises(
-    store: MemoryStore, p_store: InMemoryPrincipalStore, depth: int
+    store: MemoryStore, p_store: MemoryPrincipalStore, depth: int
 ) -> None:
     """PROPFIND on a nonexistent top-level collection raises FileNotFoundError."""
 
@@ -555,7 +555,7 @@ async def test_evaluate_propfind_missing_collection_raises(
 
 
 async def test_evaluate_principal_search(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Test principal-property-search."""
 
@@ -598,7 +598,7 @@ async def test_evaluate_principal_search(
 
 
 async def test_engine_supported_calendar_component_set_includes_vjournal(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Calendar collections advertise VEVENT, VTODO, and VJOURNAL."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -622,7 +622,7 @@ async def test_engine_supported_calendar_component_set_includes_vjournal(
 
 
 async def test_engine_supported_calendar_component_set_uses_stored_value(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Persisted supported-calendar-component-set overrides the default advertisement."""
     await store.create_collection("/tasks", kind=CollectionKind.CALENDAR)
@@ -646,7 +646,7 @@ async def test_engine_supported_calendar_component_set_uses_stored_value(
 
 
 async def test_evaluate_propfind_max_resource_size_and_prefetched_resources(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Explicit max_resource_size is exposed and pre-fetched resources=[] skips extra store reads."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -741,7 +741,7 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources(
 )
 async def test_evaluate_propfind_supported_report_set_by_kind(
     store: MemoryStore,
-    p_store: InMemoryPrincipalStore,
+    p_store: MemoryPrincipalStore,
     href: str,
     expected_status: int,
     expected_value: list[PropertyTag] | str,
@@ -788,7 +788,7 @@ async def test_evaluate_propfind_supported_report_set_by_kind(
 )
 async def test_evaluate_propfind_supported_collation_set_by_kind(
     store: MemoryStore,
-    p_store: InMemoryPrincipalStore,
+    p_store: MemoryPrincipalStore,
     href: str,
     expected_status: int,
     expected_value: list[str] | None,
@@ -834,7 +834,7 @@ async def test_evaluate_propfind_supported_collation_set_by_kind(
 )
 async def test_evaluate_propfind_allprop_omits_404_propstat(
     store: MemoryStore,
-    p_store: InMemoryPrincipalStore,
+    p_store: MemoryPrincipalStore,
     href: str,
     absent_tag: PropertyTag,
 ) -> None:
@@ -882,7 +882,7 @@ async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation
         email="mailto:bob@example.com",
         display_name="Bob",
     )
-    p_store = InMemoryPrincipalStore(principals=[alice, bob])
+    p_store = MemoryPrincipalStore(principals=[alice, bob])
     await store.create_collection(
         CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
     )
@@ -953,7 +953,7 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
         email="mailto:alice@example.com",
         display_name="Alice",
     )
-    p_store = InMemoryPrincipalStore(principals=[alice])
+    p_store = MemoryPrincipalStore(principals=[alice])
     await store.create_collection(
         CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
     )
@@ -1087,7 +1087,7 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
 
 
 async def test_evaluate_expand_property_enforces_expansion_budget(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Repeated hrefs chaining past MAX_EXPAND_PROPERTY_EXPANSIONS raise ExpandLimitError."""
     await store.create_collection(
@@ -1147,7 +1147,7 @@ async def test_evaluate_expand_property_enforces_expansion_budget(
 
 
 async def test_evaluate_expand_property_counts_duplicate_href_multiplicity(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Chained duplicate <DAV:href> entries in dead XML properties hit ExpandLimitError."""
     await store.create_collection(
@@ -1217,7 +1217,7 @@ async def test_evaluate_expand_property_counts_duplicate_href_multiplicity(
 
 
 async def test_propfind_principals_collection_and_unknown_principal(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """PROPFIND /principals/ reports collection only; unknown principals raise FileNotFoundError."""
 
@@ -1273,7 +1273,7 @@ async def test_evaluate_principal_search_preserves_caller_and_owner(
         email="mailto:bob@example.com",
         display_name="Bob",
     )
-    p_store = InMemoryPrincipalStore(principals=[alice, bob])
+    p_store = MemoryPrincipalStore(principals=[alice, bob])
     ms = await evaluate_principal_search(
         store,
         p_store,
@@ -1301,7 +1301,7 @@ async def test_evaluate_principal_search_preserves_caller_and_owner(
 
 
 async def test_evaluate_propfind_owner_requires_explicit_owner_href(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """evaluate_propfind uses explicit owner_href and does not infer owner from caller user_id."""
     owner_tag = PropertyTag(DAV, "owner")
@@ -1325,7 +1325,7 @@ async def test_evaluate_propfind_owner_requires_explicit_owner_href(
 
 
 async def test_evaluate_propfind_sentinels_and_empty_acl(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Sentinels distinguish empty hrefs, unauthenticated, and 404 None; empty ACL fails closed."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -1436,7 +1436,7 @@ async def _make_work_calendar_with_principals(
     *,
     work_acl: list[AccessControlEntry] | None = None,
     work_props: dict[PropertyTag, str] | None = None,
-) -> tuple[MemoryStore, InMemoryPrincipalStore]:
+) -> tuple[MemoryStore, MemoryPrincipalStore]:
     """Create a MemoryStore with `/work/` and Alice/Bob principals."""
     alice = PrincipalInfo(
         user_id="alice",
@@ -1451,7 +1451,7 @@ async def _make_work_calendar_with_principals(
         email="mailto:bob@example.com",
     )
     store = MemoryStore()
-    p_store = InMemoryPrincipalStore(principals=[alice, bob])
+    p_store = MemoryPrincipalStore(principals=[alice, bob])
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     if work_props is not None:
         await store.set_properties(CollectionPath.parse("/work/"), work_props)
@@ -1760,7 +1760,7 @@ async def test_evaluate_principal_search_and_prop_scoping(
             display_name=None,
         ),
     ]
-    p_store = InMemoryPrincipalStore(principals=principals)
+    p_store = MemoryPrincipalStore(principals=principals)
     ms = await evaluate_principal_search(
         store,
         p_store,
@@ -1785,7 +1785,7 @@ async def test_evaluate_principal_search_unknown_user_returns_empty(
         email="mailto:alice@example.com",
         display_name="Alice",
     )
-    p_store = InMemoryPrincipalStore(principals=[alice])
+    p_store = MemoryPrincipalStore(principals=[alice])
     try:
         ms = await evaluate_principal_search(
             store,
@@ -1808,7 +1808,7 @@ async def test_evaluate_principal_search_unknown_user_returns_empty(
 
 
 async def test_evaluate_propfind_root_depth1_enumerates_and_filters_reserved(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """evaluate_propfind on '/' Depth: 1 lists direct collections plus /principals/ without duplicates."""
     await store.create_collection(
@@ -1874,7 +1874,7 @@ async def test_evaluate_acl_principal_prop_set_non_principal_and_dedup(
         email="mailto:alice@example.com",
         display_name="Alice",
     )
-    p_store = InMemoryPrincipalStore([alice])
+    p_store = MemoryPrincipalStore([alice])
     await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     await store.set_acl(
         "/cal",
@@ -1928,7 +1928,7 @@ async def test_evaluate_acl_principal_prop_set_uniform_href_formats(
         email="mailto:alice@example.com",
         display_name="Alice",
     )
-    p_store = InMemoryPrincipalStore([alice])
+    p_store = MemoryPrincipalStore([alice])
     await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     await store.set_acl(
         "/cal",
@@ -2080,7 +2080,7 @@ async def test_evaluate_principal_match_skips_caller_fallback_and_acl_props(
         email="mailto:bob@example.com",
         display_name="Bob",
     )
-    p_store = InMemoryPrincipalStore([alice, bob])
+    p_store = MemoryPrincipalStore([alice, bob])
     await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
@@ -2170,7 +2170,7 @@ async def test_evaluate_principal_match_skips_caller_fallback_and_acl_props(
 
 
 async def test_evaluate_propfind_root_depth1_explicit_collections_and_encoded_path(
-    store: MemoryStore, p_store: InMemoryPrincipalStore
+    store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
     """Passing collections= skips list_collections(), preserves raw CollectionPath keys, and skips deleted rows."""
     special = CollectionPath(path="/my%20cal?x")

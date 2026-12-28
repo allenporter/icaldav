@@ -10,7 +10,7 @@ from aiohttp import web
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.webdav.protocol import DAV, DavPrivilege
@@ -653,7 +653,7 @@ async def test_i_uri_001_acl_encoded_principal_and_need_privileges_href(
 ) -> None:
     """I-URI-001: encoded principal ACL grant matches and 403 need-privileges encodes href."""
     store = MemoryStore()
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="owner",
@@ -897,7 +897,7 @@ async def test_i_uri_001_acl_encoded_principal_and_need_privileges_href(
 async def test_i_uri_001_acl_isolation_principal_reports_and_expand_property() -> None:
     """Decoded principal hrefs with spaces/?/%20 do not bypass ACLs and expand without double-encoding."""
     store = MemoryStore()
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         [
             PrincipalInfo(
                 user_id="owner",
@@ -1099,7 +1099,7 @@ async def test_i_uri_001_acl_principal_prop_set_cross_origin_uniform_hrefs(
 ) -> None:
     """I-URI-001: seeded cross-origin ACE in acl-principal-prop-set emits uniform absolute Multi-Status hrefs."""
     store = MemoryStore()
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         [
             PrincipalInfo(
                 user_id="alice",

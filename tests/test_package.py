@@ -65,7 +65,7 @@ def test_import() -> None:
                 "icaldav.store.filesystem": ("FilesystemStore",),
                 "icaldav.store.memory": ("MemoryStore",),
                 "icaldav.store.principal": (
-                    "InMemoryPrincipalStore",
+                    "MemoryPrincipalStore",
                     "default_principal",
                 ),
                 "icaldav.store.sqlite": ("SQLiteStore",),

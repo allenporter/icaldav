@@ -15,7 +15,7 @@ from aiohttp.typedefs import Handler
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
@@ -127,7 +127,7 @@ async def open_multi_user_bridge(
     store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
-    principal_store = InMemoryPrincipalStore(principals=list(principals))
+    principal_store = MemoryPrincipalStore(principals=list(principals))
     app = create_app(
         store,
         principal_store=principal_store,

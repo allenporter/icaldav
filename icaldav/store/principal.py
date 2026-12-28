@@ -40,7 +40,7 @@ def default_principal(user_id: str = "user") -> PrincipalInfo:
 _DEFAULT_PRINCIPAL = default_principal()
 
 
-class InMemoryPrincipalStore(SQLitePrincipalStore):
+class MemoryPrincipalStore(SQLitePrincipalStore):
     """In-memory principal store backed by an inline SQLite `:memory:` database."""
 
     def __init__(self, principals: Sequence[PrincipalInfo] | None = None) -> None:
@@ -58,4 +58,4 @@ class InMemoryPrincipalStore(SQLitePrincipalStore):
                 await _upsert_principal(conn, p)
 
 
-__all__ = ["InMemoryPrincipalStore", "default_principal"]
+__all__ = ["MemoryPrincipalStore", "default_principal"]

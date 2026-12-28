@@ -23,7 +23,7 @@ from icaldav.server.asgi import AsgiMessage
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, CollectionKind, PrincipalInfo
 from icaldav.webdav.client.auth import BasicAuth, BearerAuth
@@ -303,7 +303,7 @@ async def test_i_discovery_002_unauthenticated_current_user_principal(
 ) -> None:
     """I-DISCOVERY-002: anonymous PROPFIND on a non-ACL router without HTTP auth returns <DAV:unauthenticated/>."""
     app = WebDavRouter(
-        MemoryWebDavStore(), principal_store=InMemoryPrincipalStore()
+        MemoryWebDavStore(), principal_store=MemoryPrincipalStore()
     ).create_app()
     async with CalDavWireBridge(app=app) as bridge:
         resp = await bridge.request(
@@ -658,7 +658,7 @@ async def _auth_discovery_bridge(
         email="mailto:bob@example.com",
         display_name="Bob",
     )
-    principal_store = InMemoryPrincipalStore(principals=[alice, bob])
+    principal_store = MemoryPrincipalStore(principals=[alice, bob])
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret", "bob": "secret"}),
         bearer_verifier=dict_bearer_verifier({"tok-alice": "alice"}),
@@ -1594,7 +1594,7 @@ async def test_i_discovery_006_no_fallback_after_redirect_and_live_server_intero
     )
     store = MemoryStore()
     await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
-    principal_store = InMemoryPrincipalStore(principals=[alice])
+    principal_store = MemoryPrincipalStore(principals=[alice])
     server_app = create_app(
         store,
         principal_store=principal_store,
@@ -1722,7 +1722,7 @@ async def test_i_discovery_007_options_calendar_access_subapp_base_path(
         email="mailto:alice@example.com",
         display_name="Alice",
     )
-    principal_store = InMemoryPrincipalStore(principals=[alice])
+    principal_store = MemoryPrincipalStore(principals=[alice])
     subapp = CalDavRouter(
         store,
         principal_store=principal_store,
@@ -1776,7 +1776,7 @@ def _alice_router(*, auth: HttpAuthConfig | None = None) -> CalDavRouter:
     )
     return CalDavRouter(
         MemoryStore(),
-        principal_store=InMemoryPrincipalStore(principals=[alice]),
+        principal_store=MemoryPrincipalStore(principals=[alice]),
         auth=auth,
         default_user=None if auth is not None else "alice",
         owner_href=alice.principal_path,

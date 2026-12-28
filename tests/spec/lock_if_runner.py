@@ -14,7 +14,7 @@ from aiohttp.typedefs import Handler
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 
@@ -88,7 +88,7 @@ _STALE_ETAG = '"stale-etag-never-matches"'
 
 def make_multi_user_app(
     principals: Sequence[PrincipalInfo], *, owner_href: str
-) -> tuple[web.Application, MemoryStore, InMemoryPrincipalStore]:
+) -> tuple[web.Application, MemoryStore, MemoryPrincipalStore]:
     """Create an in-memory `CalDavRouter` app with `X-Test-User` auth middleware."""
 
     @web.middleware
@@ -99,7 +99,7 @@ def make_multi_user_app(
         return await handler(request)
 
     store = MemoryStore()
-    pstore = InMemoryPrincipalStore(principals=list(principals))
+    pstore = MemoryPrincipalStore(principals=list(principals))
     app = create_app(
         store,
         principal_store=pstore,

@@ -2,7 +2,7 @@
 
 Runs clean-room principal group property and recursive group ACL evaluation
 invariants against `CalDavRouter` over real HTTP using `MemoryStore` and the
-SQLite-backed `InMemoryPrincipalStore`.
+SQLite-backed `MemoryPrincipalStore`.
 """
 
 from __future__ import annotations

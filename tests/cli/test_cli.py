@@ -19,7 +19,7 @@ from icaldav.cli import build_parser, main, main_async
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
-from icaldav.store import InMemoryPrincipalStore, default_principal
+from icaldav.store import MemoryPrincipalStore, default_principal
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.client.auth import (
@@ -430,7 +430,7 @@ async def test_cli_client_username_flag_with_password_env_var(
             basic_verifier=dict_basic_verifier({"alice": "env-secret"}),
             require_tls_for_basic=False,
         ),
-        principal_store=InMemoryPrincipalStore([default_principal("alice")]),
+        principal_store=MemoryPrincipalStore([default_principal("alice")]),
         owner_href="/principals/alice/",
     )
     async with TestServer(app) as server:
@@ -1588,7 +1588,7 @@ async def test_cli_client_basic_auth_allows_loopback_http(
     principal = default_principal("alice")
     app = create_app(
         store,
-        principal_store=InMemoryPrincipalStore([principal]),
+        principal_store=MemoryPrincipalStore([principal]),
         owner_href=principal.principal_path,
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": "secret123"}),

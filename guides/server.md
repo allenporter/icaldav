@@ -82,52 +82,34 @@ Starlette and FastAPI `Mount` do not always forward ASGI lifespan events to moun
 - `BasicVerifier`: `async def verify(username: str, password: str) -> str | None`
 - `BearerVerifier`: `async def verify(token: str) -> str | None`
 
-A production deployment behind a TLS-terminating reverse proxy (Caddy, nginx, Traefik) pairs `SQLitePrincipalStore` with `HttpAuthConfig(trust_forwarded_proto=True)` and gives each user their own `calendar_home_path`:
+A production deployment behind a TLS-terminating reverse proxy (Caddy, nginx, Traefik) pairs `HttpAuthConfig(trust_forwarded_proto=True)` with a `PrincipalStore` giving each user their own `calendar_home_path`. For static or config-driven users, pair `SQLiteStore("calendar.db")` with `MemoryPrincipalStore([alice])` (for dynamic persisted users added at runtime, use `SQLitePrincipalStore("calendar.db")` with `await principal_store.add_principal(...)` or implement `PrincipalStore` against your host app's user directory):
 
 ```python
 from aiohttp import web
 
 from icaldav.server import HttpAuthConfig, create_app
 from icaldav.server.auth import dict_basic_verifier
-from icaldav.store import PrincipalInfo, SQLitePrincipalStore, SQLiteStore
+from icaldav.store import MemoryPrincipalStore, PrincipalInfo, SQLiteStore
 
+alice = PrincipalInfo(
+    user_id="alice",
+    principal_path="/principals/alice/",
+    calendar_home_path="/calendars/alice/",
+    email="mailto:alice@example.com",
+)
+app = create_app(
+    SQLiteStore("calendar.db"),
+    principal_store=MemoryPrincipalStore([alice]),
+    auth=HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "change-me"}),
+        # Behind a trusted TLS proxy that sets X-Forwarded-Proto: https.
+        # For local plaintext HTTP dev, pass require_tls_for_basic=False instead.
+        trust_forwarded_proto=True,
+    ),
+    owner_href=alice.principal_path,
+)
 
-async def build_app() -> web.Application:
-    db_path = "calendar.db"
-    principal_store = SQLitePrincipalStore(db_path)
-    store: SQLiteStore | None = None
-    try:
-        alice = await principal_store.ensure_principal(
-            PrincipalInfo(
-                user_id="alice",
-                principal_path="/principals/alice/",
-                calendar_home_path="/calendars/alice/",
-                email="mailto:alice@example.com",
-            )
-        )
-
-        store = SQLiteStore(db_path)
-        auth = HttpAuthConfig(
-            basic_verifier=dict_basic_verifier({"alice": "change-me"}),
-            # Behind a trusted TLS proxy that sets X-Forwarded-Proto: https.
-            # For local plaintext HTTP dev, pass require_tls_for_basic=False instead.
-            trust_forwarded_proto=True,
-        )
-        return create_app(
-            store,
-            principal_store=principal_store,
-            auth=auth,
-            owner_href=alice.principal_path,
-        )
-    except BaseException:
-        # aiohttp only runs on_cleanup after startup completes.
-        if store is not None:
-            await store.close()
-        await principal_store.close()
-        raise
-
-
-web.run_app(build_app(), host="127.0.0.1", port=8080)
+web.run_app(app, host="127.0.0.1", port=8080)
 ```
 
 Defaults on `icaldav.server.HttpAuthConfig`:
@@ -144,7 +126,7 @@ Any request carrying a malformed, duplicate, or invalid `Authorization` header a
 
 ### Principals and Fail-Closed RFC 3744 ACLs
 
-Authentication middleware establishes a `user_id` string on the request. `PrincipalStore` (`SQLitePrincipalStore` or `InMemoryPrincipalStore` from `icaldav.store`) maps that `user_id` to a `PrincipalInfo`:
+Authentication middleware establishes a `user_id` string on the request. `PrincipalStore` (`SQLitePrincipalStore` or `MemoryPrincipalStore` from `icaldav.store`) maps that `user_id` to a `PrincipalInfo`:
 
 - `user_id`: identifier returned by your verifier or `default_user`.
 - `principal_path`: canonical URL path (normalized to leading and trailing slashes, such as `"/principals/alice/"`).
@@ -152,14 +134,14 @@ Authentication middleware establishes a `user_id` string on the request. `Princi
 - `email`: address string (defaults to `""`, stored `NOT NULL` in SQLite; do not pass `None`).
 - `display_name`: optional display name.
 - `alternate_uris`: tuple of alternate URI strings (RFC 3744 §4.1).
-- `group_members`: tuple of direct member principal paths (RFC 3744 §4.3); group membership resolves recursively via SQL CTE in `SQLitePrincipalStore` (which `InMemoryPrincipalStore` also inherits on `:memory:`).
+- `group_members`: tuple of direct member principal paths (RFC 3744 §4.3); group membership resolves recursively via SQL CTE in `SQLitePrincipalStore` (which `MemoryPrincipalStore` also inherits on `:memory:`).
 
 `MemoryStore`, `SQLiteStore`, and `FilesystemStore` all implement `AclStore`, so RFC 3744 ACL enforcement is always active on `CalDavRouter`:
 
-1. Startup fails fast: passing an `AclStore` without `auth` or `default_user` raises `ValueError` instead of serving `403` to every request.
+1. Startup fails fast: passing an `AclStore` without `auth` or `default_user` raises `ValueError` instead of serving `403` to every request, and passing `auth` without an explicit `principal_store` also raises `ValueError`.
 2. Unknown authenticated users fail closed: if your verifier accepts a `user_id` that does not exist in `principal_store`, privilege checks deny access with `403 <D:need-privileges>` rather than treating the caller as `DAV:unauthenticated`.
 3. Default owner ACL: when no explicit ACL row is stored for a collection or resource, access falls back to `owner_href` (or `default_user`'s principal path when `owner_href` is unset). Pass `owner_href` explicitly when using `auth=HttpAuthConfig(...)`.
-4. Single-user default principal: if you omit `principal_store`, `CalDavRouter` creates an `InMemoryPrincipalStore` seeded with `default_user` (or `user_id="user"` when `default_user` is unset). When using custom usernames with `auth`, always seed matching records in `principal_store`.
+4. Single-user default principal: when `default_user` is set and `principal_store` is omitted, `CalDavRouter` creates a `MemoryPrincipalStore` seeded with `default_user`. When using `auth`, always pass an explicit `principal_store` seeded with matching user records.
 
 ## Storage Backends and Lifecycle
 
@@ -173,7 +155,7 @@ Authentication middleware establishes a `user_id` string on the request. `Princi
 
 `CalDavRouter.create_app()` and `create_app()` register an `on_cleanup` hook that closes `store` (and `principal_store` when distinct and closable) when the `aiohttp` application shuts down. Do not reuse or query a `:memory:` store after shutting down its app.
 
-Request and response limits default to `max_resource_size = 10 MiB`, `client_max_size = 10 MiB`, `max_multiget_hrefs = 1000`, and `max_free_busy_instances = 50_000` in `CalDavRouter`.
+Request and response limits default to `max_resource_size = 10 MiB`, `client_max_size = 1 MiB`, `max_multiget_hrefs = 1000`, and `max_free_busy_instances = 50_000` in `CalDavRouter`.
 
 ### Creating Your First Calendar Collection
 
@@ -187,7 +169,7 @@ For multi-user sharing, configure per-collection access via the WebDAV `ACL` HTT
 
 ### In-Process Testing with `MemoryStore`
 
-`MemoryStore` and `InMemoryPrincipalStore` run the same SQLite schema, unique `(collection_path, uid)` constraints, tombstones, and recursive group CTEs on `":memory:"` as disk stores. Use `aiohttp.test_utils.TestServer` to test CalDAV client integrations without Docker or external accounts:
+`MemoryStore` and `MemoryPrincipalStore` run the same SQLite schema, unique `(collection_path, uid)` constraints, tombstones, and recursive group CTEs on `":memory:"` as disk stores. Use `aiohttp.test_utils.TestServer` to test CalDAV client integrations without Docker or external accounts:
 
 ```python
 from aiohttp.test_utils import TestServer

@@ -8,7 +8,7 @@ from aiohttp import web
 from aiohttp.typedefs import Handler
 
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.webdav.protocol import DAV, DavPrivilege, qname
@@ -76,7 +76,7 @@ async def _user_mw(request: web.Request, handler: Handler) -> web.StreamResponse
 async def acl_client(make_client: ClientFactory) -> ServerTestClient:
     """Return a multi-user `TestClient` with Alice (owner) and Bob via `X-User`."""
     return await make_client(
-        principal_store=InMemoryPrincipalStore(principals=[_ALICE, _BOB]),
+        principal_store=MemoryPrincipalStore(principals=[_ALICE, _BOB]),
         auth=ANON_AUTH,
         default_user=None,
         owner_href=_ALICE.principal_path,
@@ -171,7 +171,7 @@ async def test_lock_routes_root_principal_and_missing_collection(
     make_client: ClientFactory,
 ) -> None:
     client = await make_client(
-        principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
+        principal_store=MemoryPrincipalStore(principals=[_ALICE]),
         default_user="alice",
     )
     missing = await client.request("LOCK", "/missing/", data=_EXCLUSIVE_LOCK)
@@ -937,7 +937,7 @@ async def test_if_header_on_nested_collection_and_resource(
     store: MemoryStore, make_client: ClientFactory
 ) -> None:
     """If headers validate lock tokens, sync tokens, ETags, and ACL hrefs on nested paths."""
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",

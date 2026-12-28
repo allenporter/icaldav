@@ -15,7 +15,7 @@ from icaldav.engine.property_specs import PROPERTY_SPECS
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.engine.models import (
     PropfindMode,
@@ -115,7 +115,7 @@ _TestClient = TestClient[web.Request, web.Application]
 @asynccontextmanager
 async def _multi_user_client() -> AsyncGenerator[_TestClient]:
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    ps = MemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
         store,
         principal_store=ps,
@@ -662,7 +662,7 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
     make_client: ClientFactory,
 ) -> None:
     """Bearer-authenticated unregistered user gets 403; blank/whitespace request['user'] normalizes to None."""
-    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    ps = MemoryPrincipalStore(principals=[_ALICE])
     ctx = WebDavContext(
         store=store,
         acl_store=store,

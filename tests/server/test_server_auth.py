@@ -15,7 +15,7 @@ from icaldav.client.exceptions import CalDavAuthError
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.client.auth import BasicAuth, BearerAuth
 from icaldav.webdav.server.access import USER_REQUEST_KEY
@@ -43,7 +43,7 @@ def make_alice_client(make_client: ClientFactory) -> ClientFactory:
 
     async def _factory(*, auth: HttpAuthConfig) -> ServerTestClient:
         return await make_client(
-            principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
+            principal_store=MemoryPrincipalStore(principals=[_ALICE]),
             auth=auth,
             default_user=None,
             owner_href=_ALICE.principal_path,
@@ -441,7 +441,7 @@ async def test_allow_anonymous_forces_401_on_current_user_principal_propfind(
 
 async def test_default_user_middleware_preserves_upstream_legacy_user() -> None:
     """default_user middleware does not overwrite an upstream USER_REQUEST_KEY."""
-    ps = InMemoryPrincipalStore(
+    ps = MemoryPrincipalStore(
         principals=[
             _ALICE,
             PrincipalInfo(

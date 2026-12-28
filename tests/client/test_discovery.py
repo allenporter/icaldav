@@ -25,7 +25,7 @@ from icaldav.client.exceptions import (
 from icaldav.server import CalendarLimits, create_app
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.client.auth import AuthProvider, BasicAuth
 from icaldav.webdav.protocol import DAV
@@ -909,7 +909,7 @@ async def test_discover_loopback_against_icaldav_server() -> None:
     )
     app = create_app(
         store,
-        principal_store=InMemoryPrincipalStore([alice]),
+        principal_store=MemoryPrincipalStore([alice]),
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": "secret"}),
             require_tls_for_basic=False,
@@ -996,7 +996,7 @@ async def test_list_calendars_parses_optional_calendar_limits() -> None:
     )
     app = create_app(
         store,
-        principal_store=InMemoryPrincipalStore([alice]),
+        principal_store=MemoryPrincipalStore([alice]),
         default_user="alice",
         owner_href=alice.principal_path,
         limits=CalendarLimits(

@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.auth import parse_www_authenticate
@@ -109,7 +109,7 @@ async def test_digest_challenge_and_authenticated_matrix(
     clock_box = [100.0]
     app = create_app(
         _make_store(backend),
-        principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
+        principal_store=MemoryPrincipalStore(principals=[_ALICE]),
         auth=HttpAuthConfig(digest_provider=_build_digest_provider(clock_box)),
         owner_href=_ALICE.principal_path,
     )
@@ -171,7 +171,7 @@ async def test_digest_rejected_cases_and_stale(
     clock_box = [100.0]
     app = create_app(
         _make_store(backend),
-        principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
+        principal_store=MemoryPrincipalStore(principals=[_ALICE]),
         auth=HttpAuthConfig(digest_provider=_build_digest_provider(clock_box)),
         owner_href=_ALICE.principal_path,
     )
@@ -317,7 +317,7 @@ async def test_basic_only_over_insecure_http_blocked(backend: str) -> None:
     """Basic-only server defaults to require_tls_for_basic=True and blocks plaintext HTTP with 403 and no Basic challenge."""
     app = create_app(
         _make_store(backend),
-        principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
+        principal_store=MemoryPrincipalStore(principals=[_ALICE]),
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": _PASSWORD}),
         ),
@@ -353,7 +353,7 @@ async def test_basic_plus_digest_over_insecure_http_omits_basic_and_allows_diges
     clock_box = [100.0]
     app = create_app(
         _make_store(backend),
-        principal_store=InMemoryPrincipalStore(principals=[_ALICE]),
+        principal_store=MemoryPrincipalStore(principals=[_ALICE]),
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": _PASSWORD}),
             digest_provider=_build_digest_provider(clock_box),

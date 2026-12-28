@@ -16,6 +16,7 @@ from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalStore
 from icaldav.webdav.server.auth import dict_basic_verifier
 
@@ -53,9 +54,14 @@ async def make_client(store: MemoryStore) -> AsyncGenerator[ClientFactory]:
             middlewares: Sequence[Middleware] = (),
             **kwargs: Any,
         ) -> ServerTestClient:
+            resolved_principals = (
+                principal_store
+                if principal_store is not None
+                else (MemoryPrincipalStore() if auth is not None else None)
+            )
             app = create_app(
                 store,
-                principal_store=principal_store,
+                principal_store=resolved_principals,
                 auth=auth,
                 default_user=default_user,
                 max_resource_size=max_resource_size,

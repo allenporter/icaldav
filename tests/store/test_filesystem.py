@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.server.router import CalDavRouter
 from icaldav.store import FilesystemStore
 from icaldav.store.filesystem_state import INDEX_DB_NAME, META_DIR_NAME
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import (
     CalDavCollectionMeta,
     CalendarResource,
@@ -774,7 +774,7 @@ async def test_caldav_router_end_to_end_smoke(tmp_path: Path) -> None:
     """CalDavRouter mounts FilesystemStore end-to-end for MKCALENDAR, PUT, GET, PROPFIND, and REPORT."""
     root = tmp_path / "caldav"
     store = FilesystemStore(root)
-    principals = InMemoryPrincipalStore(
+    principals = MemoryPrincipalStore(
         [
             PrincipalInfo(
                 user_id="alice",
@@ -841,7 +841,7 @@ async def test_filesystem_store_binary_ordinary_collection_and_principal_match(
 ) -> None:
     """FilesystemStore persists raw binary bytes in ordinary collections and supports principal-match without decoding."""
     store = FilesystemStore(tmp_path / "fs-bin")
-    principals = InMemoryPrincipalStore(
+    principals = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",

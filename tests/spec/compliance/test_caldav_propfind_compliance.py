@@ -11,7 +11,7 @@ import pytest
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
@@ -957,8 +957,8 @@ async def _seed_principal_acls(store: CalendarStore) -> None:
 
 def _make_acl_principals_app(
     store: CalendarStore,
-) -> tuple[Any, InMemoryPrincipalStore]:
-    p_store = InMemoryPrincipalStore(
+) -> tuple[Any, MemoryPrincipalStore]:
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -995,7 +995,7 @@ async def test_i_propfind_005_principals_depth1_members_and_props(
 ) -> None:
     """I-PROPFIND-005: PROPFIND /principals/ Depth: 1 enumerates direct encoded members with live/dead/group props."""
     store = _make_backend_store(backend)
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -1336,7 +1336,7 @@ async def test_i_propfind_005_principals_unauthenticated_401(
 ) -> None:
     """I-PROPFIND-005: unauthenticated PROPFIND /principals/ Depth: 1 returns 401 with challenge."""
     store = _make_backend_store(backend)
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="secret",
@@ -1389,7 +1389,7 @@ async def test_i_propfind_005_virtual_intermediate_principal_collections(
 ) -> None:
     """I-PROPFIND-005: virtual intermediate principal collections synthesize cleanly and honor prefix boundaries."""
     store = _make_backend_store(backend)
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="user01",
@@ -1650,7 +1650,7 @@ async def test_i_propfind_005_virtual_principal_collections_acl_filtering(
     """I-PROPFIND-005: virtual intermediate collections enforce ACL-before-existence and member filtering."""
     store = _make_backend_store(backend)
     read_priv = PropertyTag(DAV, DavPrivilege.READ)
-    p_store = InMemoryPrincipalStore(
+    p_store = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -1790,7 +1790,7 @@ async def test_i_propfind_005_virtual_principal_collections_acl_filtering(
     store_auth = _make_backend_store(backend)
     app_auth = create_app(
         store_auth,
-        principal_store=InMemoryPrincipalStore(
+        principal_store=MemoryPrincipalStore(
             principals=[
                 PrincipalInfo(
                     user_id="secret",

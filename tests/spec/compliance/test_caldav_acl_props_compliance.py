@@ -17,7 +17,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, PrincipalInfo
 from icaldav.xml.propfind import PropfindItem
@@ -607,7 +607,7 @@ async def test_i_acl_008_client_principal_search_live_backends(
     store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
-    principals = InMemoryPrincipalStore(
+    principals = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id="alice",
@@ -832,7 +832,7 @@ async def test_i_acl_020_principal_core_props_and_search_parity(
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     principal_path = f"/principals/{user_id}/"
-    principals = InMemoryPrincipalStore(
+    principals = MemoryPrincipalStore(
         principals=[
             PrincipalInfo(
                 user_id=user_id,

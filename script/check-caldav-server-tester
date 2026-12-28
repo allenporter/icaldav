@@ -3,7 +3,7 @@
 
 Invokes the pinned `caldav-server-tester` CLI strictly as an external subprocess
 via `uvx` (it is AGPL-3.0-or-later and never imported or vendored), targeting a
-fresh in-process `CalDavRouter` backed by `MemoryStore` and `InMemoryPrincipalStore`.
+fresh in-process `CalDavRouter` backed by `MemoryStore` and `MemoryPrincipalStore`.
 
 Examples:
     # Run the compliance probes and print a summary:
@@ -38,7 +38,7 @@ from aiohttp import web
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CollectionKind, CollectionPath, PrincipalInfo
 from icaldav.webdav.server.auth import dict_basic_verifier
 
@@ -309,7 +309,7 @@ async def _run_subprocess(cmd: list[str]) -> tuple[int, str, str]:
 async def _run_tester_async(uvx_bin: str, *, verbose: bool) -> str:
     """Boot a fresh in-process CalDavRouter and run `caldav-server-tester` against it."""
     store = MemoryStore()
-    principal_store = InMemoryPrincipalStore(_PRINCIPALS)
+    principal_store = MemoryPrincipalStore(_PRINCIPALS)
     runner: web.AppRunner | None = None
     try:
         await store.create_collection(

@@ -17,7 +17,7 @@ from icaldav.server import asgi as asgi_mod
 from icaldav.server.asgi import AsgiApp, AsgiMessage, AsgiScope
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.protocol import DAV, HttpMethod, qname
 from icaldav.webdav.server.auth import dict_basic_verifier, dict_bearer_verifier
@@ -149,7 +149,7 @@ async def _open_asgi(
     )
     router = CalDavRouter(
         store,
-        principal_store=InMemoryPrincipalStore([_ALICE]),
+        principal_store=MemoryPrincipalStore([_ALICE]),
         auth=auth,
         owner_href="/principals/alice/",
         base_path=base_path,
@@ -180,7 +180,7 @@ async def test_asgi_lifespan_starts_and_closes_stores() -> None:
     store = MemoryStore()
     router = CalDavRouter(
         store,
-        principal_store=InMemoryPrincipalStore([_ALICE]),
+        principal_store=MemoryPrincipalStore([_ALICE]),
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": "secret"}),
             require_tls_for_basic=False,

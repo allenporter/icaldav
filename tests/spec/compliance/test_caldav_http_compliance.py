@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.server.auth import dict_basic_verifier
 
@@ -530,7 +530,7 @@ async def test_i_http_001_unauthenticated_returns_401_across_methods(
 ) -> None:
     """I-HTTP-001: unauthenticated requests return 401 with WWW-Authenticate and no-store."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    ps = MemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
         store,
         principal_store=ps,
@@ -572,7 +572,7 @@ async def test_i_http_001_unauthorized_acl_precedence_and_authorized_controls(
 ) -> None:
     """I-HTTP-001: unauthorized callers get 403 <DAV:need-privileges/> before non-auth errors."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    ps = MemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
         store,
         principal_store=ps,
@@ -638,7 +638,7 @@ async def test_i_http_001_partial_privilege_read_without_read_acl(
 ) -> None:
     """I-HTTP-001: DAV:read without DAV:read-acl still returns 403 <DAV:need-privileges/>."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    ps = MemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
         store,
         principal_store=ps,
@@ -685,7 +685,7 @@ async def test_i_http_001_anonymous_propfind_oversized_defers_413_without_bypass
 ) -> None:
     """Anonymous oversized PROPFIND returns 403 without DAV:read and 413 (not 207) with DAV:read."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    ps = MemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
         store,
         principal_store=ps,
@@ -758,7 +758,7 @@ async def test_free_busy_query_preserves_404_opacity_for_unauthorized_and_malfor
 ):
     """RFC 4791 §7.10: unauthorized callers get 404 (not 403/400) on free-busy-query."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    ps = MemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
         store,
         principal_store=ps,
@@ -798,7 +798,7 @@ async def test_i_http_002_unexpected_body_415_and_empty_body_controls(
 ) -> None:
     """I-HTTP-002: DELETE, COPY, MOVE, UNLOCK reject unexpected bodies with 415 preserving state."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    ps = MemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
         store,
         principal_store=ps,
@@ -960,7 +960,7 @@ async def test_delete_415_raw_http_keep_alive_connection_stays_usable(
 ) -> None:
     """HTTP/1.1 keep-alive connection stays open across a 415 rejection and serves the next GET."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    ps = MemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
         store,
         principal_store=ps,
@@ -998,7 +998,7 @@ async def test_i_http_003_non_cacheable_headers_across_methods_and_statuses(
 ) -> None:
     """I-HTTP-003: COPY, MOVE, PROPPATCH, MKCOL, LOCK, UNLOCK, MKCALENDAR emit Cache-Control."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    ps = MemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
         store,
         principal_store=ps,

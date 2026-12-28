@@ -13,7 +13,7 @@ from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.handlers.multiget import handle_calendar_multiget
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.protocol import DAV, qname
 from icaldav.webdav.server.access import USER_REQUEST_KEY
@@ -111,7 +111,7 @@ async def test_report_principal_property_search(make_client: ClientFactory) -> N
         email="mailto:bob@example.com",
         display_name="Bob",
     )
-    p_store = InMemoryPrincipalStore(principals=[p_alice, p_bob])
+    p_store = MemoryPrincipalStore(principals=[p_alice, p_bob])
     test_client = await make_client(principal_store=p_store, default_user="alice")
 
     async with CalDavClient(session=test_client.session) as caldav_client:
@@ -612,7 +612,7 @@ def make_alice_bob_client(make_client: ClientFactory) -> ClientFactory:
     async def _factory(
         *, max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES
     ) -> ServerTestClient:
-        p_store = InMemoryPrincipalStore(
+        p_store = MemoryPrincipalStore(
             principals=[
                 PrincipalInfo(
                     user_id="alice",
@@ -701,7 +701,7 @@ async def test_report_expand_property_targets_and_depth(
         display_name="Alice Example",
     )
     client = await make_client(
-        principal_store=InMemoryPrincipalStore(principals=[p_alice]),
+        principal_store=MemoryPrincipalStore(principals=[p_alice]),
         default_user="alice",
     )
     ics = (
@@ -1889,7 +1889,7 @@ async def test_nested_home_free_busy_rollup_and_expand_property_depth1(
         display_name="Alice",
     )
     client = await make_client(
-        principal_store=InMemoryPrincipalStore([p_alice]),
+        principal_store=MemoryPrincipalStore([p_alice]),
         default_user="alice",
         owner_href="/principals/alice/",
     )

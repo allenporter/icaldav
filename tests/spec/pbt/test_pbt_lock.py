@@ -37,7 +37,7 @@ from hypothesis.stateful import (
     run_state_machine_as_test,
 )
 
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.server.access import USER_REQUEST_KEY
@@ -745,7 +745,7 @@ def _make_webdav_app(
             request[USER_REQUEST_KEY] = user
         return await handler(request)
 
-    pstore = InMemoryPrincipalStore(principals=[_ALICE, _BOB, _CAROL, _EDITORS])
+    pstore = MemoryPrincipalStore(principals=[_ALICE, _BOB, _CAROL, _EDITORS])
     sq_store: SQLiteStore | None = None
     if backend == "memory":
         router = WebDavRouter(

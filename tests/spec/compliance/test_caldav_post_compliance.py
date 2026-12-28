@@ -13,7 +13,7 @@ from icaldav.protocol import CALSERVER, CalServerProp
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, PrincipalInfo
 from icaldav.webdav.protocol import (
@@ -500,7 +500,7 @@ async def test_i_post_001_acl_matrix_non_leak_and_non_creator_lock(
 ) -> None:
     """I-POST-001: full ACL matrix (401/403, bind-only 201, read+write-no-bind 403, slashless non-leak, non-creator lock 403)."""
     store = MemoryStore()
-    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    ps = MemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
         store,
         principal_store=ps,
@@ -664,7 +664,7 @@ async def test_i_post_001_acl_matrix_non_leak_and_non_creator_lock(
 @pytest.mark.spec_invariant("I-POST-001")
 async def test_i_post_001_webdav_router_top_level_slashless_non_leak() -> None:
     """I-POST-001: WebDavRouter(allow_root_resources=True) hides top-level slashless collection existence."""
-    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    ps = MemoryPrincipalStore(principals=[_ALICE, _BOB])
     store = MemoryWebDavStore()
     await store.create_collection(CollectionPath(path="/private"))
     app = WebDavRouter(
@@ -775,7 +775,7 @@ async def test_i_post_001_base_path_and_percent_encoded_collection(
 ) -> None:
     """I-POST-001: base_path-mounted percent-encoded collection emits matching DAV:add-member and Location."""
     sub_store = _open_store(backend, tmp_path)
-    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    ps = MemoryPrincipalStore(principals=[_ALICE])
     sub_app = create_app(
         sub_store,
         principal_store=ps,

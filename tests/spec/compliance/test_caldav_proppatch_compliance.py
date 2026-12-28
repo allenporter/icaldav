@@ -15,7 +15,7 @@ import pytest
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.server.auth import dict_basic_verifier
 
@@ -666,7 +666,7 @@ async def test_i_proppatch_001_cache_control_401_and_413(target: str) -> None:
     alice_hdrs = {"Authorization": f"Basic {token}"}
     app = create_app(
         MemoryStore(),
-        principal_store=InMemoryPrincipalStore(principals=[alice]),
+        principal_store=MemoryPrincipalStore(principals=[alice]),
         auth=auth,
         owner_href=alice.principal_path,
         client_max_size=64,

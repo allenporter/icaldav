@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.acl import serialize_acl
@@ -558,7 +558,7 @@ async def test_put_error_precedence_and_zero_read_on_acl_denial(
     unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
     router = CalDavRouter(
         store,
-        principal_store=InMemoryPrincipalStore(),
+        principal_store=MemoryPrincipalStore(),
         auth=ANON_AUTH,
         max_resource_size=None,
     )
@@ -1169,7 +1169,7 @@ async def test_put_nonexistent_collection_reads_zero_bytes(
     unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
     router = CalDavRouter(
         store,
-        principal_store=InMemoryPrincipalStore(),
+        principal_store=MemoryPrincipalStore(),
         default_user="user",
         max_resource_size=None,
     )
@@ -1373,7 +1373,7 @@ async def test_put_unsupported_content_type_reads_zero_bytes_and_preserves_prece
     unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
     router = CalDavRouter(
         store,
-        principal_store=InMemoryPrincipalStore(),
+        principal_store=MemoryPrincipalStore(),
         default_user="user",
         max_resource_size=None,
     )
