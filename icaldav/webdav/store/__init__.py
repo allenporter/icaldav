@@ -1,5 +1,6 @@
 """WebDAV storage contracts, value objects, in-memory stores, and SQLite sidecars."""
 
+from icaldav.webdav.store.directory import DirectoryStore
 from icaldav.webdav.store.memory import MemoryWebDavStore
 from icaldav.webdav.store.memory_sidecars import (
     MemoryAclStore,
@@ -56,6 +57,7 @@ __all__ = [
     "CollectionCopyMoveStore",
     "CollectionMeta",
     "CollectionPath",
+    "DirectoryStore",
     "InMemoryPrincipalStore",
     "InvalidSyncTokenError",
     "LockConflictError",

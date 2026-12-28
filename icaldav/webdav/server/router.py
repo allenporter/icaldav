@@ -134,6 +134,7 @@ _WEBDAV_ERROR_MAPPERS: dict[type[Exception], DomainErrorMapper] = {
         DAV, DavError.SUPPORTED_REPORT
     ),
     PrincipalCollectionPrivilegeError: _map_principal_priv_error,
+    PermissionError: lambda _err, _bp: web.Response(status=403, text="Forbidden"),
 }
 
 
