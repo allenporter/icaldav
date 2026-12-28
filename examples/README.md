@@ -14,19 +14,24 @@ This directory contains sample `.ics` iCalendar files and example workflows for 
 
 ## Quick Start CLI Workflow
 
-### 1. Launch Server
+### Launch Server
 In Terminal 1:
 ```bash
 icaldav serve --port 8080
 ```
 
-### 2. Query Collection Listing (`PROPFIND`)
-In Terminal 2:
+### Create a Calendar Collection (`MKCALENDAR`)
+A newly started store contains only the root collection `/`. In Terminal 2, create `/work/` before uploading events:
 ```bash
-icaldav client propfind http://127.0.0.1:8080/work
+icaldav client mkcalendar http://127.0.0.1:8080/work/
 ```
 
-### 3. Upload Sample Events (`PUT` vs `calendar add-event`)
+### Query Collection Listing (`PROPFIND`)
+```bash
+icaldav client propfind http://127.0.0.1:8080/work/
+```
+
+### Upload Sample Events (`PUT` vs `calendar add-event`)
 
 > **Note:** `icaldav client put` sends the raw file bytes as-is without validating or synthesizing RFC 5545 fields (such as `DTSTAMP`, `CREATED`, or `SEQUENCE`), so the uploaded payload may not be strictly valid iCalendar. To normalize and populate those fields on the fly via `CalDavCalendar`, use `icaldav calendar add-event --file` / `add-todo --file` instead:
 > ```bash
@@ -46,17 +51,17 @@ icaldav client put http://127.0.0.1:8080/work/recurring.ics examples/recurring_s
 icaldav client put http://127.0.0.1:8080/work/task.ics examples/todo_task.ics
 ```
 
-### 4. Fetch Calendar Resource (`GET`)
+### Fetch Calendar Resource (`GET`)
 ```bash
 icaldav client get http://127.0.0.1:8080/work/meeting.ics
 ```
 
-### 5. Re-Query Collection Listing (`PROPFIND`)
+### Re-Query Collection Listing (`PROPFIND`)
 ```bash
-icaldav client propfind http://127.0.0.1:8080/work --depth 1
+icaldav client propfind http://127.0.0.1:8080/work/ --depth 1
 ```
 
-### 6. Delete Resource (`DELETE`)
+### Delete Resource (`DELETE`)
 ```bash
 icaldav client delete http://127.0.0.1:8080/work/meeting.ics
 ```
