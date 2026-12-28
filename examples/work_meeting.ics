@@ -3,6 +3,7 @@ VERSION:2.0
 PRODID:-//icaldav//Example Calendar//EN
 BEGIN:VEVENT
 UID:work-meeting-2026-01@icaldav
+DTSTAMP:20260701T000000Z
 SUMMARY:Architecture & Design Sync
 DESCRIPTION:Weekly engineering sync to review design doc and roadmap.
 LOCATION:Conference Room A / Remote
