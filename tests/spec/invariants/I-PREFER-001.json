@@ -254,6 +254,25 @@
       }
     },
     {
+      "name": "minimal-multistatus-both-empty-propstat-and-status",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": true,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": true,
+        "has_response_level_200_status": true,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
       "name": "minimal-multistatus-dropped-403-propstat",
       "operation": {
         "kind": "minimal_multistatus",

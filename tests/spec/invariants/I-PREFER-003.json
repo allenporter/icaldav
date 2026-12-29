@@ -59,6 +59,25 @@
       }
     },
     {
+      "name": "put-ignored-201-status-text-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "return_representation_success",
+        "expected_status": 201,
+        "expected_body": "hello world",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 201,
+        "body": "Created",
+        "content_location": null,
+        "etag": "\"abc123\"",
+        "preference_applied": null
+      }
+    },
+    {
       "name": "conditional-412-existing-returns-entity",
       "operation": {
         "kind": "return_representation_412_existing",

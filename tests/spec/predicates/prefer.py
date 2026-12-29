@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..invariant_schema import InvariantExample
@@ -14,18 +15,27 @@ from ..oracle_policy import (
 )
 from .common import InvariantPredicate, is_strong_etag
 
+_COMMA_ITEM_RE = re.compile(r'(?:"(?:\\.|[^"\\])*"|[^,])+')
+_SEMI_ITEM_RE = re.compile(r'(?:"(?:\\.|[^"\\])*"|[^;])+')
+
 
 def _parse_applied_tokens(header: object) -> set[str]:
     if not isinstance(header, str) or not header.strip():
         return set()
     tokens: set[str] = set()
-    for part in header.split(","):
-        core = part.split(";", 1)[0].strip().lower()
+    for part in _COMMA_ITEM_RE.findall(header):
+        semi_parts = _SEMI_ITEM_RE.findall(part)
+        if not semi_parts:
+            continue
+        core = semi_parts[0].strip()
         if "=" in core:
-            name, val = core.split("=", 1)
-            tokens.add(f"{name.strip()}={val.strip().strip('\"')}")
+            raw_name, raw_val = core.split("=", 1)
+            val = raw_val.strip()
+            if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                val = val[1:-1]
+            tokens.add(f"{raw_name.strip().lower()}={val}")
         elif core:
-            tokens.add(core)
+            tokens.add(core.lower())
     return tokens
 
 
@@ -59,6 +69,10 @@ def _check_zero_propstat_substitution(
 ) -> list[str]:
     has_empty_200 = resp.get("has_empty_200_propstat") is True
     has_status_200 = resp.get("has_response_level_200_status") is True
+    if has_empty_200 and has_status_200:
+        return [
+            "RFC 8144 §2.1 / RFC 4918 §14.24: DAV:response must not contain both DAV:propstat and response-level DAV:status"
+        ]
     mode = policy.prefer_return_minimal_empty_response_mode
     if mode == PreferReturnMinimalEmptyResponseMode.EMPTY_PROPSTAT_200:
         if not has_empty_200:
@@ -275,7 +289,10 @@ def _check_return_representation_success(
 ) -> list[str]:
     status = resp.get("status")
     expected_status = op.get("expected_status")
-    honored = bool(resp.get("body"))
+    applied = _parse_applied_tokens(resp.get("preference_applied"))
+    honored = (
+        status != 204 and resp.get("body") == op.get("expected_body")
+    ) or "return=representation" in applied
     if not honored and policy.prefer_honor_mode == PreferHonorMode.MAY_IGNORE:
         if status not in (200, 201, 204):
             return [

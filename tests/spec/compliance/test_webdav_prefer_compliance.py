@@ -11,7 +11,6 @@ from ..caldav_bridge import (
     StoreBackend,
     VerbatimMultiStatusEntry,
     WireResponse,
-    parse_http_status_code,
     parse_multistatus_verbatim,
 )
 from ..invariant_registry import evaluate_raw
@@ -143,6 +142,9 @@ def _extract_multistatus_obs(resp: WireResponse) -> dict[str, Any]:
             if r404 is not None:
                 resource_404_hrefs.append(r404)
             continue
+        if entry.statuses:
+            _, is_200, _ = _classify_no_propstat_entry(entry)
+            has_response_level_200_status = has_response_level_200_status or is_200
         for ps in entry.propstats:
             code = require_http_status_code(ps.status)
             if code == 404:
@@ -170,7 +172,7 @@ def _extract_depth_noroot_obs(resp: WireResponse) -> dict[str, Any]:
     ms = parse_multistatus_verbatim(resp.body)
     hrefs = [entry.href for entry in ms.entries if entry.href is not None]
     has_404_propstat = any(
-        parse_http_status_code(ps.status) == 404
+        require_http_status_code(ps.status) == 404
         for entry in ms.entries
         for ps in entry.propstats
     )
