@@ -1,0 +1,145 @@
+{
+  "id": "I-EXTMKCOL-004",
+  "title": "RFC 5689 CalDAV Calendar Creation Parity with MKCALENDAR",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 5689,
+      "section": "4",
+      "line_start": 404,
+      "line_end": 407,
+      "quote": "If a server supports this extension and the other extension listed, then the server MUST support use of the extended MKCOL method to achieve the same result as the MKxxx method of the other extension."
+    },
+    {
+      "rfc": 5689,
+      "section": "4.1",
+      "line_start": 415,
+      "line_end": 417,
+      "quote": "The extended MKCOL method can be used instead by specifying both DAV: collection and CALDAV:calendar-collection XML elements in the DAV: resourcetype property, set during the extended MKCOL request."
+    }
+  ],
+  "statement": "A CalDAV server supporting extended MKCOL MUST create a calendar collection with DAV:resourcetype containing both DAV:collection and CALDAV:calendar (per IETF Errata 2117 / §4.1.1 / RFC 4791 §4.2), persist requested CalDAV properties (such as CALDAV:calendar-description), return 201 Created, and honor ExtendedMkcolSuccessBodyMode.",
+  "rationale": "Modern CalDAV clients prefer extended MKCOL over MKCALENDAR so a single method creates any WebDAV collection type with initial properties.",
+  "check": "extmkcol_caldav_parity",
+  "positive_examples": [
+    {
+      "name": "create-calendar-collection-empty-body",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_calendar_collection",
+        "expected_props": {
+          "{DAV:}displayname": "Work",
+          "{urn:ietf:params:xml:ns:caldav}calendar-description": "Work events"
+        },
+        "requested_props": [
+          "{DAV:}resourcetype",
+          "{DAV:}displayname",
+          "{urn:ietf:params:xml:ns:caldav}calendar-description"
+        ]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ],
+        "props": {
+          "{DAV:}displayname": "Work",
+          "{urn:ietf:params:xml:ns:caldav}calendar-description": "Work events"
+        }
+      }
+    },
+    {
+      "name": "create-calendar-collection-mkcol-response-under-permissive-mode",
+      "policy_modes": {"extended_mkcol_success_body_mode": "MAY_RETURN_MKCOL_RESPONSE"},
+      "operation": {
+        "kind": "create_calendar_collection",
+        "expected_props": {
+          "{DAV:}displayname": "Work"
+        },
+        "requested_props": [
+          "{DAV:}resourcetype",
+          "{DAV:}displayname"
+        ]
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}resourcetype": 200,
+          "{DAV:}displayname": 200
+        }
+      },
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ],
+        "props": {"{DAV:}displayname": "Work"}
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "calendar-creation-wrong-status-200",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_calendar_collection",
+        "expected_props": {"{DAV:}displayname": "Work"},
+        "requested_props": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      },
+      "response": {"status": 200, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ],
+        "props": {"{DAV:}displayname": "Work"}
+      }
+    },
+    {
+      "name": "calendar-creation-missing-caldav-calendar-resourcetype",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_calendar_collection",
+        "expected_props": {"{DAV:}displayname": "Work"},
+        "requested_props": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Work"}
+      }
+    },
+    {
+      "name": "calendar-creation-drops-caldav-property",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_calendar_collection",
+        "expected_props": {
+          "{urn:ietf:params:xml:ns:caldav}calendar-description": "Work events"
+        },
+        "requested_props": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}calendar-description"
+        ]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ],
+        "props": {}
+      }
+    }
+  ]
+}

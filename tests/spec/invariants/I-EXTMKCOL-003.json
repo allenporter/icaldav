@@ -1,0 +1,294 @@
+{
+  "id": "I-EXTMKCOL-003",
+  "title": "RFC 5689 Atomic Rollback, DAV:mkcol-response Errors, and DAV:valid-resourcetype Precondition",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 5689,
+      "section": "3",
+      "line_start": 202,
+      "line_end": 208,
+      "quote": "If any one instruction fails to execute successfully, all instructions MUST fail (i.e., either all succeed or all fail).  Thus, if any error occurs during processing, all executed instructions MUST be undone and a proper error result returned.  Failure to set a property value on the collection MUST result in a failure of the overall MKCOL request -- i.e., the collection is not created."
+    },
+    {
+      "rfc": 5689,
+      "section": "3",
+      "line_start": 210,
+      "line_end": 214,
+      "quote": "The response to an extended MKCOL request MUST be an XML document containing a single DAV:mkcol-response XML element, which MUST contain DAV:propstat XML elements with the status of each property when the request fails due to a failure to set one or more of the properties specified in the request body."
+    },
+    {
+      "rfc": 5689,
+      "section": "3.3",
+      "line_start": 271,
+      "line_end": 272,
+      "quote": "Purpose:  (precondition) -- The server MUST support the specified resourcetype value for the specified collection."
+    },
+    {
+      "rfc": 5689,
+      "section": "5.2",
+      "line_start": 577,
+      "line_end": 577,
+      "quote": "<!ELEMENT mkcol-response (propstat+)>"
+    }
+  ],
+  "statement": "When any property assignment fails during extended MKCOL (including unsupported or non-collection DAV:resourcetype), the server MUST fail atomically without creating the collection, return a non-207 4xx HTTP status (403/409 precondition status for DAV:valid-resourcetype) with an XML DAV:mkcol-response body containing non-empty per-property DAV:propstat blocks (no 2xx propstats, 4xx + precondition error on the failing property, 424 Failed Dependency on unaffected properties).",
+  "rationale": "Clients depend on atomic all-or-nothing collection creation and structured DAV:mkcol-response propstat errors (with DAV:valid-resourcetype for unsupported resource types) rather than partial collections or 207 Multi-Status.",
+  "check": "extmkcol_atomicity_and_preconditions",
+  "positive_examples": [
+    {
+      "name": "protected-property-failure-rolls-back-with-mkcol-response",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}getetag": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "unsupported-resourcetype-returns-403-valid-resourcetype",
+      "operation": {
+        "kind": "invalid_resourcetype_precondition",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}resourcetype": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}valid-resourcetype"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "unsupported-resourcetype-returns-409-valid-resourcetype",
+      "operation": {
+        "kind": "invalid_resourcetype_precondition",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 409,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}resourcetype": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}valid-resourcetype"]
+      },
+      "after": {"collection_exists": false}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "property-failure-returns-207-instead-of-4xx",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 207,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}getetag": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "property-failure-non-xml-content-type",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": false,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}getetag": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "property-failure-uses-multistatus-instead-of-mkcol-response",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}multistatus",
+        "propstat_statuses": {
+          "{DAV:}getetag": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "property-failure-empty-propstats",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {},
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "property-failure-reports-2xx-for-other-prop",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": []
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}getetag": 403,
+          "{DAV:}displayname": 200
+        },
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "property-failure-failing-prop-not-4xx",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}getetag": 500,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "property-failure-missing-error-precondition",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}getetag": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": []
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "property-failure-unaffected-prop-not-424",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}getetag": 403,
+          "{DAV:}displayname": 403
+        },
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "property-failure-leaves-collection-created",
+      "operation": {
+        "kind": "property_failure_atomic_rollback",
+        "failing_prop": "{DAV:}getetag",
+        "expected_error_condition": "{DAV:}cannot-modify-protected-property",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 403,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}getetag": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"collection_exists": true}
+    },
+    {
+      "name": "invalid-resourcetype-wrong-status-400",
+      "operation": {
+        "kind": "invalid_resourcetype_precondition",
+        "unaffected_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 400,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}resourcetype": 403,
+          "{DAV:}displayname": 424
+        },
+        "failing_prop_errors": ["{DAV:}valid-resourcetype"]
+      },
+      "after": {"collection_exists": false}
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+{
+  "id": "I-EXTMKCOL-001",
+  "title": "RFC 5689 OPTIONS Discovery, Request Body Validation, and Standard MKCOL Status Codes",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 5689,
+      "section": "3.1",
+      "line_start": 233,
+      "line_end": 236,
+      "quote": "A server supporting the features described in this document MUST include \"extended-mkcol\" as a field in the DAV response header from an OPTIONS request on any URI that supports use of the extended MKCOL method."
+    },
+    {
+      "rfc": 5689,
+      "section": "3",
+      "line_start": 184,
+      "line_end": 190,
+      "quote": "The WebDAV MKCOL request is extended to allow the inclusion of a request body.  The request body is an XML document containing a single DAV:mkcol XML element as the root element.  The Content-Type request header MUST be set appropriately for an XML body (e.g., set to \"text/xml\" or \"application/xml\").  XML-typed bodies for an MKCOL request that do not have DAV:mkcol as the root element are reserved for future usage."
+    },
+    {
+      "rfc": 5689,
+      "section": "3.2",
+      "line_start": 257,
+      "line_end": 257,
+      "quote": "As per Section 9.3.1 of [RFC4918]."
+    },
+    {
+      "rfc": 5689,
+      "section": "5.1",
+      "line_start": 549,
+      "line_end": 549,
+      "quote": "<!ELEMENT mkcol (set+)>"
+    }
+  ],
+  "statement": "Servers supporting extended MKCOL MUST advertise 'extended-mkcol' in the OPTIONS DAV header, MUST reject non-XML bodies (415), malformed XML or empty DAV:mkcol bodies (400), and non-DAV:mkcol XML roots (400 or 415) without creating a collection, and MUST preserve standard RFC 4918 §9.3.1 MKCOL status codes (405 on mapped URI, 409 on missing parent).",
+  "rationale": "Clients rely on the OPTIONS extended-mkcol token before sending XML MKCOL bodies and expect invalid bodies or standard MKCOL precondition errors to fail cleanly without mutating state.",
+  "check": "extmkcol_discovery_and_request_validation",
+  "positive_examples": [
+    {
+      "name": "options-advertises-extended-mkcol",
+      "operation": {"kind": "options_capability"},
+      "response": {
+        "status": 200,
+        "dav_tokens": ["1", "2", "access-control", "extended-mkcol"]
+      }
+    },
+    {
+      "name": "non-xml-body-rejected-415",
+      "operation": {"kind": "reject_invalid_request_body", "error_class": "non_xml"},
+      "response": {"status": 415},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "malformed-xml-rejected-400",
+      "operation": {"kind": "reject_invalid_request_body", "error_class": "malformed_xml"},
+      "response": {"status": 400},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "empty-mkcol-element-rejected-400",
+      "operation": {"kind": "reject_invalid_request_body", "error_class": "empty_mkcol"},
+      "response": {"status": 400},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "empty-mkcol-element-rejected-422",
+      "operation": {"kind": "reject_invalid_request_body", "error_class": "empty_mkcol"},
+      "response": {"status": 422},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "wrong-xml-root-rejected-415",
+      "operation": {"kind": "reject_invalid_request_body", "error_class": "wrong_root"},
+      "response": {"status": 415},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "wrong-xml-root-rejected-400",
+      "operation": {"kind": "reject_invalid_request_body", "error_class": "wrong_root"},
+      "response": {"status": 400},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "mapped-uri-returns-405",
+      "operation": {"kind": "standard_mkcol_status_codes", "expected_status": 405},
+      "response": {"status": 405},
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "missing-parent-returns-409",
+      "operation": {"kind": "standard_mkcol_status_codes", "expected_status": 409},
+      "response": {"status": 409},
+      "after": {"unchanged": true}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "options-wrong-status",
+      "operation": {"kind": "options_capability"},
+      "response": {
+        "status": 204,
+        "dav_tokens": ["1", "extended-mkcol"]
+      }
+    },
+    {
+      "name": "options-missing-extended-mkcol-token",
+      "operation": {"kind": "options_capability"},
+      "response": {
+        "status": 200,
+        "dav_tokens": ["1", "2", "access-control"]
+      }
+    },
+    {
+      "name": "non-xml-body-accepted-201",
+      "operation": {"kind": "reject_invalid_request_body", "error_class": "non_xml"},
+      "response": {"status": 201},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "malformed-xml-still-creates-collection",
+      "operation": {"kind": "reject_invalid_request_body", "error_class": "malformed_xml"},
+      "response": {"status": 400},
+      "after": {"collection_exists": true}
+    },
+    {
+      "name": "mapped-uri-wrong-status-403",
+      "operation": {"kind": "standard_mkcol_status_codes", "expected_status": 405},
+      "response": {"status": 403},
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "missing-parent-mutates-state",
+      "operation": {"kind": "standard_mkcol_status_codes", "expected_status": 409},
+      "response": {"status": 409},
+      "after": {"unchanged": false}
+    }
+  ]
+}

@@ -1,0 +1,419 @@
+{
+  "id": "I-EXTMKCOL-002",
+  "title": "RFC 5689 Collection Creation, Document-Order DAV:set, and Success Response Body",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 5689,
+      "section": "3",
+      "line_start": 192,
+      "line_end": 198,
+      "quote": "One or more DAV:set XML elements may be included in the DAV:mkcol XML element to allow setting properties on the collection as it is created.  In particular, to create a collection of a particular type, the DAV:resourcetype XML element MUST be included in a DAV:set XML element and MUST specify the expected resource type elements for the new resource, which MUST include the DAV:collection element that needs to be present for any WebDAV collection."
+    },
+    {
+      "rfc": 5689,
+      "section": "3",
+      "line_start": 200,
+      "line_end": 202,
+      "quote": "As per the PROPPATCH method (Section 9.2 of [RFC4918]), servers MUST process any DAV:set instructions in document order (an exception to the normal rule that ordering is irrelevant)."
+    },
+    {
+      "rfc": 5689,
+      "section": "3",
+      "line_start": 214,
+      "line_end": 218,
+      "quote": "The server MAY return a response body in the case where the request is successful, indicating success for setting each property specified in the request body.  When an empty response body is returned with a success request status code, the client can assume that all properties were set."
+    },
+    {
+      "rfc": 5689,
+      "section": "5.2",
+      "line_start": 577,
+      "line_end": 577,
+      "quote": "<!ELEMENT mkcol-response (propstat+)>"
+    }
+  ],
+  "statement": "Extended MKCOL with valid DAV:set properties MUST return 201 Created, persist properties in document order (later DAV:set wins), follow ExtendedMkcolSuccessBodyMode for empty vs DAV:mkcol-response bodies, and follow ExtendedMkcolOmittedResourcetypeMode when DAV:resourcetype is omitted.",
+  "rationale": "Clients use extended MKCOL to create collections and initialize properties in one round trip and depend on document-order semantics and well-formed success responses.",
+  "check": "extmkcol_collection_creation",
+  "positive_examples": [
+    {
+      "name": "create-ordinary-collection-with-props-empty-body",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "create-collection-may-return-empty-body-under-permissive-mode",
+      "policy_modes": {"extended_mkcol_success_body_mode": "MAY_RETURN_MKCOL_RESPONSE"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "create-collection-may-return-mkcol-response-under-permissive-mode",
+      "policy_modes": {"extended_mkcol_success_body_mode": "MAY_RETURN_MKCOL_RESPONSE"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {
+          "{DAV:}resourcetype": 200,
+          "{DAV:}displayname": 200
+        }
+      },
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "omitted-resourcetype-creates-ordinary-collection",
+      "policy_modes": {
+        "extended_mkcol_omitted_resourcetype_mode": "ORDINARY_COLLECTION",
+        "extended_mkcol_success_body_mode": "EMPTY_BODY"
+      },
+      "operation": {
+        "kind": "create_collection_omitted_resourcetype",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Notes"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Notes"}
+      }
+    },
+    {
+      "name": "omitted-resourcetype-may-succeed-under-permissive-mode",
+      "policy_modes": {
+        "extended_mkcol_omitted_resourcetype_mode": "MAY_REQUIRE_RESOURCETYPE",
+        "extended_mkcol_success_body_mode": "EMPTY_BODY"
+      },
+      "operation": {
+        "kind": "create_collection_omitted_resourcetype",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Notes"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Notes"}
+      }
+    },
+    {
+      "name": "omitted-resourcetype-may-reject-403-under-permissive-mode",
+      "policy_modes": {
+        "extended_mkcol_omitted_resourcetype_mode": "MAY_REQUIRE_RESOURCETYPE"
+      },
+      "operation": {
+        "kind": "create_collection_omitted_resourcetype",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Notes"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 403},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "multiple-set-document-order-last-wins",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "multiple_set_document_order",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Second"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Second"}
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "wrong-status-200-instead-of-201",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 200, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "non-empty-body-under-empty-body-mode",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": false},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "non-xml-success-body-under-permissive-mode",
+      "policy_modes": {"extended_mkcol_success_body_mode": "MAY_RETURN_MKCOL_RESPONSE"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "content_type_is_xml": false,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {"{DAV:}displayname": 200}
+      },
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "wrong-root-multistatus-under-permissive-mode",
+      "policy_modes": {"extended_mkcol_success_body_mode": "MAY_RETURN_MKCOL_RESPONSE"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}multistatus",
+        "propstat_statuses": {"{DAV:}displayname": 200}
+      },
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "empty-propstat-in-mkcol-response",
+      "policy_modes": {"extended_mkcol_success_body_mode": "MAY_RETURN_MKCOL_RESPONSE"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {}
+      },
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "non-200-propstat-in-mkcol-response",
+      "policy_modes": {"extended_mkcol_success_body_mode": "MAY_RETURN_MKCOL_RESPONSE"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {"{DAV:}displayname": 403}
+      },
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "missing-requested-propstat-in-mkcol-response",
+      "policy_modes": {"extended_mkcol_success_body_mode": "MAY_RETURN_MKCOL_RESPONSE"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "content_type_is_xml": true,
+        "root_tag": "{DAV:}mkcol-response",
+        "propstat_statuses": {"{DAV:}resourcetype": 200}
+      },
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "collection-not-created-after-201",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": false,
+        "resourcetypes": [],
+        "props": {}
+      }
+    },
+    {
+      "name": "missing-expected-resourcetype",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": [],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "spurious-extra-resourcetype",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "create_collection_with_props",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Projects"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ],
+        "props": {"{DAV:}displayname": "Projects"}
+      }
+    },
+    {
+      "name": "document-order-first-wins-instead-of-second",
+      "policy_modes": {"extended_mkcol_success_body_mode": "EMPTY_BODY"},
+      "operation": {
+        "kind": "multiple_set_document_order",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Second"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 201, "body_is_empty": true},
+      "after": {
+        "collection_exists": true,
+        "resourcetypes": ["{DAV:}collection"],
+        "props": {"{DAV:}displayname": "First"}
+      }
+    },
+    {
+      "name": "omitted-resourcetype-rejected-under-ordinary-collection-mode",
+      "policy_modes": {
+        "extended_mkcol_omitted_resourcetype_mode": "ORDINARY_COLLECTION"
+      },
+      "operation": {
+        "kind": "create_collection_omitted_resourcetype",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Notes"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 403},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "omitted-resourcetype-returns-500-under-permissive-mode",
+      "policy_modes": {
+        "extended_mkcol_omitted_resourcetype_mode": "MAY_REQUIRE_RESOURCETYPE"
+      },
+      "operation": {
+        "kind": "create_collection_omitted_resourcetype",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Notes"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 500},
+      "after": {"collection_exists": false}
+    },
+    {
+      "name": "omitted-resourcetype-rejected-403-but-creates-collection",
+      "policy_modes": {
+        "extended_mkcol_omitted_resourcetype_mode": "MAY_REQUIRE_RESOURCETYPE"
+      },
+      "operation": {
+        "kind": "create_collection_omitted_resourcetype",
+        "expected_resourcetypes": ["{DAV:}collection"],
+        "expected_props": {"{DAV:}displayname": "Notes"},
+        "requested_props": ["{DAV:}displayname"]
+      },
+      "response": {"status": 403},
+      "after": {"collection_exists": true}
+    }
+  ]
+}

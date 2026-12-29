@@ -34,6 +34,18 @@ from .oracle_policy_caldav import (
 from .oracle_policy_methods import (
     CollectionPutMode as CollectionPutMode,
 )
+from .oracle_policy_methods import (
+    ExtendedMkcolOmittedResourcetypeMode as ExtendedMkcolOmittedResourcetypeMode,
+)
+from .oracle_policy_methods import (
+    ExtendedMkcolSuccessBodyMode as ExtendedMkcolSuccessBodyMode,
+)
+from .oracle_policy_methods import (
+    MkcolBodyMode as MkcolBodyMode,
+)
+from .oracle_policy_methods import (
+    OrdinaryNestedCollectionMode as OrdinaryNestedCollectionMode,
+)
 from .oracle_policy_propfind import (
     PropfindInfinityMode as PropfindInfinityMode,
 )
@@ -426,30 +438,6 @@ class NestedCollectionMode(StrEnum):
     MAY_ALLOW_201 = "MAY_ALLOW_201"
 
 
-class OrdinaryNestedCollectionMode(StrEnum):
-    """RFC 4918 §9.3.1: MKCOL inside an existing ordinary DAV:collection.
-
-    - `ALLOW_201`: Requires `201 Created` with ordinary `DAV:collection` resourcetype.
-    - `MAY_DISALLOW_403`: Permits either `201 Created` or `403 Forbidden`.
-    """
-
-    ALLOW_201 = "ALLOW_201"
-    MAY_DISALLOW_403 = "MAY_DISALLOW_403"
-
-
-class MkcolBodyMode(StrEnum):
-    """RFC 4918 §9.3: handling non-empty request bodies on MKCOL.
-
-    RFC 4918 §9.3 permits extension bodies (e.g. RFC 5689) while requiring
-    `415 Unsupported Media Type` for unsupported entity types.
-    - `REJECT_ALL_415`: Rejects any non-empty MKCOL request body with `415`.
-    - `MAY_SUPPORT_BODY`: Permits either `201 Created` (supported extension) or `415`.
-    """
-
-    REJECT_ALL_415 = "REJECT_ALL_415"
-    MAY_SUPPORT_BODY = "MAY_SUPPORT_BODY"
-
-
 class WellKnownAuthMode(StrEnum):
     """RFC 6764 §5 (MAY): whether `/.well-known/caldav` may require authentication.
 
@@ -766,6 +754,12 @@ class PolicyConfig:
     collection_put_mode: CollectionPutMode = CollectionPutMode.REJECT_405
     quota_infinite_limit_mode: QuotaInfiniteLimitMode = QuotaInfiniteLimitMode.OMIT_404
     quota_allprop_mode: QuotaAllpropMode = QuotaAllpropMode.EXCLUDE
+    extended_mkcol_success_body_mode: ExtendedMkcolSuccessBodyMode = (
+        ExtendedMkcolSuccessBodyMode.EMPTY_BODY
+    )
+    extended_mkcol_omitted_resourcetype_mode: ExtendedMkcolOmittedResourcetypeMode = (
+        ExtendedMkcolOmittedResourcetypeMode.ORDINARY_COLLECTION
+    )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 
