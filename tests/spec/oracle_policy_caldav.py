@@ -98,3 +98,16 @@ class CalendarHomeSetAllpropMode(StrEnum):
 
     EXCLUDE = "EXCLUDE"
     MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class FreeBusyCoalesceMode(StrEnum):
+    """RFC 4791 §7.10 (SHOULD / SHOULD NOT): coalescing same-FBTYPE busy periods.
+
+    - `COALESCE`: Overlapping, adjacent, or duplicate busy periods of the same
+      `FBTYPE` MUST be coalesced into minimal disjoint intervals.
+    - `MAY_NOT_COALESCE`: Permits uncoalesced or duplicate same-`FBTYPE` periods
+      as long as the merged union of busy intervals per `FBTYPE` matches.
+    """
+
+    COALESCE = "COALESCE"
+    MAY_NOT_COALESCE = "MAY_NOT_COALESCE"

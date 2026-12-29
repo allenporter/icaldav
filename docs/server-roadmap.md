@@ -19,7 +19,8 @@ Run `./script/check-rfc-coverage --details` for live counts of `production_grade
 | Extended MKCOL (RFC 5689) | [rfcs/status/rfc5689.yaml](rfcs/status/rfc5689.yaml) | All 7 tracked requirements are `production_grade` (`OPTIONS` `DAV: extended-mkcol`, XML `<DAV:mkcol>` request parsing with document-order `DAV:set`, atomic rollback with `<DAV:mkcol-response>` and `424 Failed Dependency`, `<DAV:valid-resourcetype/>` precondition, and CalDAV `CALDAV:calendar` creation parity with `MKCALENDAR`). |
 | POST Add-Member (RFC 5995) | [rfcs/status/rfc5995.yaml](rfcs/status/rfc5995.yaml) | All 5 tracked requirements are `production_grade` (same-server `DAV:add-member` URI and `POST` `201 Created` + `Location` member creation, full `PUT` precondition parity on `POST`, protected `DAV:add-member` property with `allprop`/`propname`/`PROPPATCH` rules and non-collection/principal omission, `DAV:supported-live-property-set` per RFC 3253 §3.1.4 reporting `DAV:add-member`, and `DAV:bind` ACL enforcement). |
 | HTTP Digest Auth (RFC 7616) | [rfcs/status/rfc7616.yaml](rfcs/status/rfc7616.yaml) | All 10 tracked requirements are `production_grade` (`WWW-Authenticate: Digest` quoting and `SHA-256`-first multi-challenge ordering, `stale=true` semantics, `qop="auth"`/`nc` replay/`cnonce` enforcement, duplicate `username`/`username*` rejection, `400 Bad Request` on `uri` mismatch, `userhash=true`, `Authentication-Info` with `rspauth`, and `charset=UTF-8` + RFC 5987 `username*` + Unicode NFC normalization). |
-| Planned, blocked, and out-of-scope specs | [rfcs/status/index.yaml](rfcs/status/index.yaml) | Tracks planned CalDAV/WebDAV extensions (RFC 8144), JMAP/JSON roadmap specs, and out-of-scope extensions (such as RFC 6638 scheduling and RFC 7808 TZDIST). |
+| WebDAV Prefer Header (RFC 8144) | [rfcs/status/rfc8144.yaml](rfcs/status/rfc8144.yaml) | Spec groundtruth and clean-room compliance suite (`I-PREFER-001`..`004`) landed; server implementation pending (`0/8` `not_implemented`). |
+| Planned, blocked, and out-of-scope specs | [rfcs/status/index.yaml](rfcs/status/index.yaml) | Tracks JMAP/JSON roadmap specs and out-of-scope extensions (such as RFC 6638 scheduling and RFC 7808 TZDIST). |
 
 ## Implemented Capabilities
 
@@ -50,7 +51,7 @@ Treat `./script/check-rfc-coverage --details`, the YAML files in [rfcs/status/](
 
 | Area | Remaining Work |
 |---|---|
-| Core CalDAV/WebDAV RFCs | All tracked requirements across RFC 4791, 4918, 6578, 3744, 5397, 6764, 7809, 4331, 5689, 5995, and 7616 are `production_grade` (verify live counts with `./script/check-rfc-coverage --details`). |
+| Core CalDAV/WebDAV RFCs | All tracked requirements across RFC 4791, 4918, 6578, 3744, 5397, 6764, 7809, 4331, 5689, 5995, and 7616 are `production_grade`; RFC 8144 (`Prefer` header) spec groundtruth is tracked at `0/8` `not_implemented` pending Phase 4 implementation (verify live counts with `./script/check-rfc-coverage --details`). |
 | Planned / future specs | See [rfcs/status/index.yaml](rfcs/status/index.yaml) for planned CalDAV/WebDAV extensions, JMAP/JSON tracks, and explicit out-of-scope specs (such as RFC 6638 scheduling). |
 | Authentication | Basic, Bearer, and Digest (RFC 7616 `qop="auth"`) auth are implemented; TLS termination is left to reverse proxies or the host server. |
 | Compliance baselines | `litmus`, Apple/Cyrus `CalDAVTester`, and `python-caldav/caldav-server-tester` run in CI against recorded baselines. Track remaining failures in [litmus-baseline.md](litmus-baseline.md), [caldavtester-baseline.md](caldavtester-baseline.md), and [caldav-server-tester-baseline.md](caldav-server-tester-baseline.md). |

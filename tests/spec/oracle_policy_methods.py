@@ -69,3 +69,54 @@ class ExtendedMkcolOmittedResourcetypeMode(StrEnum):
 
     ORDINARY_COLLECTION = "ORDINARY_COLLECTION"
     MAY_REQUIRE_RESOURCETYPE = "MAY_REQUIRE_RESOURCETYPE"
+
+
+class PreferReturnMinimalEmptyResponseMode(StrEnum):
+    """RFC 8144 §2.1 (MUST pick one of two): zero-propstat substitution under `return=minimal`.
+
+    When omitting 404 `DAV:propstat` elements would leave a `DAV:response` with
+    zero `DAV:propstat` elements, the server MUST substitute either:
+    - `EMPTY_PROPSTAT_200`: `<DAV:propstat><DAV:prop/><DAV:status>HTTP/1.1 200 OK</DAV:status></DAV:propstat>`
+    - `STATUS_200`: `<DAV:status>HTTP/1.1 200 OK</DAV:status>`
+    - `EITHER`: permits either valid RFC 8144 §2.1 substitution.
+    """
+
+    EMPTY_PROPSTAT_200 = "EMPTY_PROPSTAT_200"
+    STATUS_200 = "STATUS_200"
+    EITHER = "EITHER"
+
+
+class PreferReturnMinimalProppatchMode(StrEnum):
+    """RFC 8144 §2.2 (SHOULD): status code when honoring `Prefer: return=minimal` on successful `PROPPATCH`.
+
+    - `RETURN_204`: Honored successful `PROPPATCH` MUST return `204 No Content` with empty body.
+    - `RETURN_200`: Honored successful `PROPPATCH` MUST return `200 OK` (zero-length body).
+    - `EITHER`: Permits either `204` or `200` when honored.
+    """
+
+    RETURN_204 = "RETURN_204"
+    RETURN_200 = "RETURN_200"
+    EITHER = "EITHER"
+
+
+class PreferHonorMode(StrEnum):
+    """RFC 7240 §2 / RFC 8144 (SHOULD): whether the server honors `Prefer` preferences.
+
+    - `HONOR`: Server MUST honor supported RFC 8144 preferences.
+    - `MAY_IGNORE`: Server may ignore preferences (never claiming them in
+      `Preference-Applied`), while conditional RFC 8144 MUSTs still apply if honored.
+    """
+
+    HONOR = "HONOR"
+    MAY_IGNORE = "MAY_IGNORE"
+
+
+class PreferenceAppliedHeaderMode(StrEnum):
+    """RFC 7240 §3 (MAY/SHOULD): emitting `Preference-Applied` when a preference is honored.
+
+    - `EMIT_WHEN_HONORED`: Server MUST emit `Preference-Applied` listing each honored preference.
+    - `MAY_OMIT`: Server may omit `Preference-Applied`, or emit a valid header matching honored preferences.
+    """
+
+    EMIT_WHEN_HONORED = "EMIT_WHEN_HONORED"
+    MAY_OMIT = "MAY_OMIT"

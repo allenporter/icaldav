@@ -1,0 +1,89 @@
+---
+rfc: 8144
+title: "Use of the Prefer Header Field in Web Distributed Authoring and Versioning (WebDAV)"
+spec_url: "https://datatracker.ietf.org/doc/html/rfc8144"
+non_applicable_sections:
+  - id: "1.1"
+    reason: "RFC 2119 notational conventions boilerplate."
+sections:
+  - id: "2.1"
+    title: "Minimizing 207 (Multi-Status) Response Bodies"
+    requirements:
+      - id: "REQ-8144-2.1-1"
+        summary: "PROPFIND with Prefer: return=minimal omits 404 DAV:propstat elements, MUST substitute an empty 200 DAV:propstat (or response-level 200 DAV:status) when all requested properties are 404, preserves non-404 propstats (such as 403), and emits Preference-Applied: return=minimal when honored."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-PREFER-001"]
+        diff_pbt_not_applicable: "HTTP wire-level Prefer header handling on PROPFIND; verified end-to-end by live compliance tests in test_webdav_prefer_compliance.py."
+        details: "Not yet implemented in icaldav; tracked by xfail(strict=True) live compliance tests in test_webdav_prefer_compliance.py."
+
+      - id: "REQ-8144-2.1-2"
+        summary: "207-returning REPORT requests with Prefer: return=minimal omit 404 DAV:propstat elements with the same zero-propstat 200 substitution MUST, preserve resource-level 404 DAV:response elements, and leave non-207 REPORTs unaffected without claiming Preference-Applied: return=minimal."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-PREFER-001"]
+        diff_pbt_not_applicable: "HTTP wire-level Prefer header handling on REPORT; verified end-to-end by live compliance tests in test_webdav_prefer_compliance.py."
+        details: "Not yet implemented in icaldav; tracked by xfail(strict=True) live compliance tests in test_webdav_prefer_compliance.py."
+
+  - id: "2.2"
+    title: "Minimizing Successful PROPPATCH Response Bodies"
+    requirements:
+      - id: "REQ-8144-2.2-1"
+        summary: "Successful PROPPATCH with Prefer: return=minimal returns 204 No Content (or 200 OK) with an empty body and Preference-Applied: return=minimal, while failing PROPPATCH preserves 207 Multi-Status without claiming Preference-Applied: return=minimal."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-PREFER-002"]
+        diff_pbt_not_applicable: "HTTP wire-level Prefer header handling on PROPPATCH; verified end-to-end by live compliance tests in test_webdav_prefer_compliance.py."
+        details: "Not yet implemented in icaldav; tracked by xfail(strict=True) live compliance tests in test_webdav_prefer_compliance.py."
+
+  - id: "2.3"
+    title: "Minimizing Successful MKCOL and MKCALENDAR Response Bodies"
+    requirements:
+      - id: "REQ-8144-2.3-1"
+        summary: "Successful MKCALENDAR or extended MKCOL with Prefer: return=minimal returns 201 Created with an empty body and Preference-Applied: return=minimal."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-PREFER-002"]
+        diff_pbt_not_applicable: "HTTP wire-level Prefer header handling on MKCOL/MKCALENDAR; verified end-to-end by live compliance tests in test_webdav_prefer_compliance.py."
+        details: "Not yet implemented in icaldav (MKCOL/MKCALENDAR return empty 201 but do not parse Prefer or emit Preference-Applied); tracked by xfail(strict=True) live compliance tests in test_webdav_prefer_compliance.py."
+
+  - id: "3.1"
+    title: "Returning Representations for Successful Requests"
+    requirements:
+      - id: "REQ-8144-3.1-1"
+        summary: "Successful PUT, POST (Add-Member), and single-resource COPY/MOVE with Prefer: return=representation return the current resource representation in 201/200 (never 204) with strong ETag and Preference-Applied: return=representation."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-PREFER-003"]
+        diff_pbt_not_applicable: "HTTP wire-level Prefer: return=representation on mutation methods; verified end-to-end by live compliance tests in test_webdav_prefer_compliance.py."
+        details: "Not yet implemented in icaldav; tracked by xfail(strict=True) live compliance tests in test_webdav_prefer_compliance.py."
+
+  - id: "3.2"
+    title: "Returning Representations for Failed Conditional Requests"
+    requirements:
+      - id: "REQ-8144-3.2-1"
+        summary: "Failed conditional requests (412 Precondition Failed via If-Match/If-None-Match) on an existing resource with Prefer: return=representation return the current resource representation with strong ETag and Preference-Applied: return=representation, while 412 on a non-existent resource omits resource representation headers (ETag/Content-Location) and Preference-Applied."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-PREFER-003"]
+        diff_pbt_not_applicable: "HTTP wire-level Prefer: return=representation on conditional 412 responses; verified end-to-end by live compliance tests in test_webdav_prefer_compliance.py."
+        details: "Not yet implemented in icaldav; tracked by xfail(strict=True) live compliance tests in test_webdav_prefer_compliance.py."
+
+  - id: "4"
+    title: "The \"depth-noroot\" Preference"
+    requirements:
+      - id: "REQ-8144-4-1"
+        summary: "PROPFIND and REPORT with Prefer: depth-noroot and Depth: 1 (or Depth: infinity) omit the request-URI root DAV:response and emit Preference-Applied: depth-noroot, while Depth: 0 (including omitted Depth on REPORT) retains the root DAV:response and omits Preference-Applied: depth-noroot."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-PREFER-004"]
+        diff_pbt_not_applicable: "HTTP wire-level Prefer: depth-noroot on PROPFIND/REPORT; verified end-to-end by live compliance tests in test_webdav_prefer_compliance.py."
+        details: "Not yet implemented in icaldav; tracked by xfail(strict=True) live compliance tests in test_webdav_prefer_compliance.py."
+
+      - id: "REQ-8144-4-2"
+        summary: "Prefer: depth-noroot combined with return=minimal honors both preferences on Depth: 1 PROPFIND/REPORT and reports both tokens in Preference-Applied."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-PREFER-004"]
+        diff_pbt_not_applicable: "HTTP wire-level combined Prefer handling; verified end-to-end by live compliance tests in test_webdav_prefer_compliance.py."
+        details: "Not yet implemented in icaldav; tracked by xfail(strict=True) live compliance tests in test_webdav_prefer_compliance.py."

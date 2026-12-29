@@ -1,0 +1,334 @@
+{
+  "id": "I-PREFER-001",
+  "title": "RFC 8144 §2.1: Prefer: return=minimal on PROPFIND and 207 REPORTs",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 8144,
+      "section": "2.1",
+      "line_start": 177,
+      "line_end": 190,
+      "quote": "When a PROPFIND [RFC4918] request, or a REPORT [RFC3253] request\n   whose report type results in a 207 (Multi-Status) response, contains\n   a Prefer header field with a preference of \"return=minimal\", the\n   server SHOULD omit all DAV:propstat XML elements containing a\n   DAV:status XML element of value 404 (Not Found) [RFC7231] from the\n   207 (Multi-Status) response.  If the omission of such a DAV:propstat\n   element would result in a DAV:response XML element containing zero\n   DAV:propstat elements, the server MUST substitute one of the\n   following in its place:\n\n   o  a DAV:propstat element consisting of an empty DAV:prop element and\n      a DAV:status element of value 200 (OK) [RFC7231]\n\n   o  a DAV:status element of value 200 (OK)"
+    }
+  ],
+  "statement": "Under PreferHonorMode.HONOR, PROPFIND and 207-returning REPORT requests with Prefer: return=minimal omit 404 DAV:propstat elements while preserving non-404 propstats (e.g., 403) and resource-level 404 DAV:response entries. Unconditionally whenever 404 omission would leave a DAV:response with zero DAV:propstat elements, the server MUST substitute either an empty 200 DAV:propstat or a response-level 200 DAV:status (per PreferReturnMinimalEmptyResponseMode). Non-207 REPORTs (e.g., free-busy-query returning 200) are unaffected and MUST NOT emit Preference-Applied: return=minimal.",
+  "rationale": "Encodes RFC 8144 §2.1's 404-propstat omission rule, unconditional zero-propstat 200-substitution MUST, preservation of non-404 propstats and resource-level 404s, and RFC 7240 §3 Preference-Applied honesty.",
+  "check": "prefer_return_minimal_multistatus",
+  "positive_examples": [
+    {
+      "name": "propfind-omits-404-preserves-403-and-emits-preference-applied",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": false,
+        "expected_preserved_propstat_statuses": [200, 403],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [200, 403],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "propfind-all-404-substitutes-empty-200-propstat",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": true,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": ["/cal/missing.ics"]
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": true,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": ["/cal/missing.ics"],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "propfind-all-404-substitutes-response-status-200-under-status-mode",
+      "policy_modes": {
+        "prefer_return_minimal_empty_response_mode": "STATUS_200"
+      },
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": true,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": true,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "propfind-all-404-under-either-mode",
+      "policy_modes": {
+        "prefer_return_minimal_empty_response_mode": "EITHER",
+        "preference_applied_header_mode": "MAY_OMIT"
+      },
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": true,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": true,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "propfind-ignored-under-may-ignore-without-preference-applied",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": false,
+        "expected_preserved_propstat_statuses": [200],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": true,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [200],
+        "resource_level_404_hrefs": [],
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "non-207-freebusy-report-unaffected",
+      "operation": {
+        "kind": "non_207_report_unaffected"
+      },
+      "response": {
+        "status": 200,
+        "preference_applied": null
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "minimal-multistatus-wrong-status-200",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": false,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 200,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "minimal-multistatus-zero-propstat-without-status",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": false,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": true,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "minimal-multistatus-retains-404-under-honor",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": false,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": true,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "minimal-multistatus-missing-empty-200-propstat",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": true,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": true,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "minimal-multistatus-missing-status-200-under-status-mode",
+      "policy_modes": {
+        "prefer_return_minimal_empty_response_mode": "STATUS_200"
+      },
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": true,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": true,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "minimal-multistatus-missing-both-fallbacks-under-either",
+      "policy_modes": {
+        "prefer_return_minimal_empty_response_mode": "EITHER"
+      },
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": true,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "minimal-multistatus-dropped-403-propstat",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": false,
+        "expected_preserved_propstat_statuses": [403],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "minimal-multistatus-dropped-resource-level-404",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": false,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": ["/cal/missing.ics"]
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "minimal-multistatus-missing-preference-applied",
+      "operation": {
+        "kind": "minimal_multistatus",
+        "expect_zero_propstat_fallback": false,
+        "expected_preserved_propstat_statuses": [],
+        "expected_resource_level_404_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "has_404_propstat": false,
+        "zero_propstat_without_status": false,
+        "has_empty_200_propstat": false,
+        "has_response_level_200_status": false,
+        "preserved_propstat_statuses": [],
+        "resource_level_404_hrefs": [],
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "non-207-report-wrong-status-207",
+      "operation": {
+        "kind": "non_207_report_unaffected"
+      },
+      "response": {
+        "status": 207,
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "non-207-report-falsely-claims-preference-applied",
+      "operation": {
+        "kind": "non_207_report_unaffected"
+      },
+      "response": {
+        "status": 200,
+        "preference_applied": "return=minimal"
+      }
+    }
+  ]
+}

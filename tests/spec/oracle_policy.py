@@ -38,6 +38,9 @@ from .oracle_policy_caldav import (
     ExpandValueDateMode as ExpandValueDateMode,
 )
 from .oracle_policy_caldav import (
+    FreeBusyCoalesceMode as FreeBusyCoalesceMode,
+)
+from .oracle_policy_caldav import (
     NonStandardFilterSupportMode as NonStandardFilterSupportMode,
 )
 from .oracle_policy_caldav import (
@@ -60,6 +63,18 @@ from .oracle_policy_methods import (
 )
 from .oracle_policy_methods import (
     OrdinaryNestedCollectionMode as OrdinaryNestedCollectionMode,
+)
+from .oracle_policy_methods import (
+    PreferenceAppliedHeaderMode as PreferenceAppliedHeaderMode,
+)
+from .oracle_policy_methods import (
+    PreferHonorMode as PreferHonorMode,
+)
+from .oracle_policy_methods import (
+    PreferReturnMinimalEmptyResponseMode as PreferReturnMinimalEmptyResponseMode,
+)
+from .oracle_policy_methods import (
+    PreferReturnMinimalProppatchMode as PreferReturnMinimalProppatchMode,
 )
 from .oracle_policy_propfind import (
     AclAllpropMode as AclAllpropMode,
@@ -469,19 +484,6 @@ class WellKnownAuthMode(StrEnum):
     ALLOW_UNAUTHENTICATED = "ALLOW_UNAUTHENTICATED"
 
 
-class FreeBusyCoalesceMode(StrEnum):
-    """RFC 4791 §7.10 (SHOULD / SHOULD NOT): coalescing same-FBTYPE busy periods.
-
-    - `COALESCE`: Overlapping, adjacent, or duplicate busy periods of the same
-      `FBTYPE` MUST be coalesced into minimal disjoint intervals.
-    - `MAY_NOT_COALESCE`: Permits uncoalesced or duplicate same-`FBTYPE` periods
-      as long as the merged union of busy intervals per `FBTYPE` matches.
-    """
-
-    COALESCE = "COALESCE"
-    MAY_NOT_COALESCE = "MAY_NOT_COALESCE"
-
-
 class FreeBusyOpenTimeRangeMode(StrEnum):
     """RFC 4791 §7.10 / §9.9: handling open-ended `<CALDAV:time-range>` in free-busy-query.
 
@@ -749,6 +751,16 @@ class PolicyConfig:
     digest_auth_info_mode: DigestAuthInfoMode = DigestAuthInfoMode.EMIT_AUTH_INFO
     digest_charset_challenge_mode: DigestCharsetChallengeMode = (
         DigestCharsetChallengeMode.REQUIRE_UTF8
+    )
+    prefer_return_minimal_empty_response_mode: PreferReturnMinimalEmptyResponseMode = (
+        PreferReturnMinimalEmptyResponseMode.EMPTY_PROPSTAT_200
+    )
+    prefer_return_minimal_proppatch_mode: PreferReturnMinimalProppatchMode = (
+        PreferReturnMinimalProppatchMode.RETURN_204
+    )
+    prefer_honor_mode: PreferHonorMode = PreferHonorMode.HONOR
+    preference_applied_header_mode: PreferenceAppliedHeaderMode = (
+        PreferenceAppliedHeaderMode.EMIT_WHEN_HONORED
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

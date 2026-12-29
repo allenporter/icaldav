@@ -1,0 +1,139 @@
+{
+  "id": "I-PREFER-004",
+  "title": "RFC 8144 §4: Prefer: depth-noroot and Combined Preferences",
+  "scope": "COLLECTION",
+  "authority": "SHOULD",
+  "citations": [
+    {
+      "rfc": 8144,
+      "section": "4",
+      "line_start": 357,
+      "line_end": 369,
+      "quote": "The \"depth-noroot\" preference indicates that the client wishes for\n   the server to exclude the target (root) resource from processing by\n   the HTTP method and only apply the HTTP method to the target\n   resource's subordinate resources.\n\n   This preference is only intended to be used with HTTP methods whose\n   definitions explicitly provide support for the Depth [RFC4918] header\n   field.  Furthermore, this preference only applies when the Depth\n   header field has a value of \"1\" or \"infinity\" (either implicitly or\n   explicitly).\n\n   The \"depth-noroot\" preference MAY be used in conjunction with the\n   \"return=minimal\" preference in a single request."
+    }
+  ],
+  "statement": "Under PreferHonorMode.HONOR, PROPFIND and Depth-supporting REPORT requests with Depth: 1 (or infinity) and Prefer: depth-noroot exclude the root target resource from the 207 Multi-Status response (emitting zero DAV:response entries for an empty collection) and return Preference-Applied: depth-noroot. On Depth: 0, depth-noroot does not apply, so the root resource MUST be retained and depth-noroot MUST NOT appear in Preference-Applied. Combining depth-noroot with return=minimal honors both preferences together.",
+  "rationale": "Encodes RFC 8144 §4 depth-noroot exclusion on Depth: 1, non-application on Depth: 0, empty-collection behavior, and composition with return=minimal.",
+  "check": "prefer_depth_noroot",
+  "positive_examples": [
+    {
+      "name": "depth1-excludes-root-keeps-children",
+      "operation": {
+        "kind": "depth_noroot_depth1",
+        "root_href": "/cal/",
+        "expected_child_hrefs": ["/cal/e1.ics", "/cal/e2.ics"]
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": ["/cal/e1.ics", "/cal/e2.ics"],
+        "preference_applied": "depth-noroot"
+      }
+    },
+    {
+      "name": "depth1-empty-collection-returns-zero-responses",
+      "operation": {
+        "kind": "depth_noroot_depth1",
+        "root_href": "/empty/",
+        "expected_child_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": [],
+        "preference_applied": "depth-noroot"
+      }
+    },
+    {
+      "name": "depth0-retains-root-and-omits-preference-applied",
+      "operation": {
+        "kind": "depth_noroot_depth0_ignored",
+        "root_href": "/cal/"
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": ["/cal/"],
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "combined-depth-noroot-and-return-minimal",
+      "operation": {
+        "kind": "depth_noroot_combined_minimal",
+        "root_href": "/cal/",
+        "expected_child_hrefs": ["/cal/e1.ics"]
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": ["/cal/e1.ics"],
+        "has_404_propstat": false,
+        "preference_applied": "depth-noroot, return=minimal"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "depth1-wrong-status-200",
+      "operation": {
+        "kind": "depth_noroot_depth1",
+        "root_href": "/cal/",
+        "expected_child_hrefs": ["/cal/e1.ics"]
+      },
+      "response": {
+        "status": 200,
+        "response_hrefs": ["/cal/e1.ics"],
+        "preference_applied": "depth-noroot"
+      }
+    },
+    {
+      "name": "depth0-wrongly-omits-root",
+      "operation": {
+        "kind": "depth_noroot_depth0_ignored",
+        "root_href": "/cal/"
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": [],
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "depth1-includes-root-under-honor",
+      "operation": {
+        "kind": "depth_noroot_depth1",
+        "root_href": "/cal/",
+        "expected_child_hrefs": ["/cal/e1.ics"]
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": ["/cal/", "/cal/e1.ics"],
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "depth1-missing-child",
+      "operation": {
+        "kind": "depth_noroot_depth1",
+        "root_href": "/cal/",
+        "expected_child_hrefs": ["/cal/e1.ics", "/cal/e2.ics"]
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": ["/cal/e1.ics"],
+        "preference_applied": "depth-noroot"
+      }
+    },
+    {
+      "name": "combined-retains-404-propstat-under-honor",
+      "operation": {
+        "kind": "depth_noroot_combined_minimal",
+        "root_href": "/cal/",
+        "expected_child_hrefs": ["/cal/e1.ics"]
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": ["/cal/e1.ics"],
+        "has_404_propstat": true,
+        "preference_applied": "depth-noroot"
+      }
+    }
+  ]
+}

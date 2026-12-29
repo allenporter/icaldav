@@ -1,0 +1,252 @@
+{
+  "id": "I-PREFER-003",
+  "title": "RFC 8144 §3.1 & §3.2: Prefer: return=representation on Success and Conditional 412",
+  "scope": "TRANSITION",
+  "authority": "SHOULD",
+  "citations": [
+    {
+      "rfc": 8144,
+      "section": "3.1",
+      "line_start": 311,
+      "line_end": 315,
+      "quote": "When a state-changing request contains a Prefer header field with a\n   preference of \"return=representation\", and the resource is created or\n   updated successfully, the server SHOULD include an entity\n   representing the current state of the resource in the resulting 201\n   (Created) or 200 (OK) [RFC7231] response."
+    },
+    {
+      "rfc": 8144,
+      "section": "3.2",
+      "line_start": 347,
+      "line_end": 351,
+      "quote": "When a conditional state-changing request contains a Prefer header\n   field with a preference of \"return=representation\", and the specified\n   condition evaluates to false, the server SHOULD include an entity\n   representing the current state of the resource in the resulting 412\n   (Precondition Failed) [RFC7232] response."
+    }
+  ],
+  "statement": "Under PreferHonorMode.HONOR, successful state-changing requests (PUT, POST Add-Member, single-resource COPY/MOVE) with Prefer: return=representation return 201 Created (on creation) or 200 OK (on update, never 204) containing the current resource entity, a strong ETag, matching Content-Location if present, and Preference-Applied: return=representation. On conditional 412 Precondition Failed for an existing resource, the 412 response includes the current resource entity, strong ETag, and Preference-Applied: return=representation; on 412 for a non-existent resource, no entity or Preference-Applied is returned.",
+  "rationale": "Encodes RFC 8144 §3.1 and §3.2 representation return semantics for creates, updates, and conditional 412 responses.",
+  "check": "prefer_return_representation",
+  "positive_examples": [
+    {
+      "name": "put-update-returns-200-with-entity",
+      "operation": {
+        "kind": "return_representation_success",
+        "expected_status": 200,
+        "expected_body": "hello world",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 200,
+        "body": "hello world",
+        "content_location": "/ord/a.txt",
+        "etag": "\"abc123\"",
+        "preference_applied": "return=representation"
+      }
+    },
+    {
+      "name": "put-ignored-204-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "return_representation_success",
+        "expected_status": 200,
+        "expected_body": "hello world",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 204,
+        "body": "",
+        "content_location": null,
+        "etag": "\"abc123\"",
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "conditional-412-existing-returns-entity",
+      "operation": {
+        "kind": "return_representation_412_existing",
+        "expected_body": "current state",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 412,
+        "body": "current state",
+        "content_location": "/ord/a.txt",
+        "etag": "\"etag1\"",
+        "preference_applied": "return=representation"
+      }
+    },
+    {
+      "name": "conditional-412-existing-ignored-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "return_representation_412_existing",
+        "expected_body": "current state",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 412,
+        "body": "412: Precondition Failed",
+        "content_location": null,
+        "etag": null,
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "conditional-412-missing-error-text-no-preference-applied",
+      "operation": {
+        "kind": "return_representation_412_missing"
+      },
+      "response": {
+        "status": 412,
+        "body": "412: Precondition Failed",
+        "content_location": null,
+        "etag": null,
+        "preference_applied": null
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "put-update-returns-204-with-body",
+      "operation": {
+        "kind": "return_representation_success",
+        "expected_status": 200,
+        "expected_body": "hello",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 204,
+        "body": "hello",
+        "content_location": "/ord/a.txt",
+        "etag": "\"abc\"",
+        "preference_applied": "return=representation"
+      }
+    },
+    {
+      "name": "put-ignored-returns-500-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "return_representation_success",
+        "expected_status": 200,
+        "expected_body": "hello",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 500,
+        "body": "",
+        "content_location": null,
+        "etag": null,
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "put-update-body-mismatch",
+      "operation": {
+        "kind": "return_representation_success",
+        "expected_status": 200,
+        "expected_body": "hello",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 200,
+        "body": "wrong",
+        "content_location": "/ord/a.txt",
+        "etag": "\"abc\"",
+        "preference_applied": "return=representation"
+      }
+    },
+    {
+      "name": "put-update-wrong-content-location",
+      "operation": {
+        "kind": "return_representation_success",
+        "expected_status": 200,
+        "expected_body": "hello",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 200,
+        "body": "hello",
+        "content_location": "/ord/other.txt",
+        "etag": "\"abc\"",
+        "preference_applied": "return=representation"
+      }
+    },
+    {
+      "name": "put-update-missing-etag",
+      "operation": {
+        "kind": "return_representation_success",
+        "expected_status": 200,
+        "expected_body": "hello",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 200,
+        "body": "hello",
+        "content_location": "/ord/a.txt",
+        "etag": null,
+        "preference_applied": "return=representation"
+      }
+    },
+    {
+      "name": "conditional-412-wrong-status-200",
+      "operation": {
+        "kind": "return_representation_412_existing",
+        "expected_body": "current",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 200,
+        "body": "current",
+        "content_location": "/ord/a.txt",
+        "etag": "\"e1\"",
+        "preference_applied": "return=representation"
+      }
+    },
+    {
+      "name": "conditional-412-existing-claims-applied-with-error-body-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "return_representation_412_existing",
+        "expected_body": "current state",
+        "expected_content_location": "/ord/a.txt"
+      },
+      "response": {
+        "status": 412,
+        "body": "412: Precondition Failed",
+        "content_location": null,
+        "etag": null,
+        "preference_applied": "return=representation"
+      }
+    },
+    {
+      "name": "conditional-412-missing-returns-etag",
+      "operation": {
+        "kind": "return_representation_412_missing"
+      },
+      "response": {
+        "status": 412,
+        "body": "412: Precondition Failed",
+        "content_location": null,
+        "etag": "\"bogus\"",
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "conditional-412-missing-returns-content-location",
+      "operation": {
+        "kind": "return_representation_412_missing"
+      },
+      "response": {
+        "status": 412,
+        "body": "412: Precondition Failed",
+        "content_location": "/ord/missing.txt",
+        "etag": null,
+        "preference_applied": null
+      }
+    }
+  ]
+}
