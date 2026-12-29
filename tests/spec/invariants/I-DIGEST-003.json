@@ -1,0 +1,112 @@
+{
+  "id": "I-DIGEST-003",
+  "title": "RFC 7616 §3.4 & §3.4.6: Duplicate username/username* Rejection and Request-URI Binding",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7616,
+      "section": "3.4",
+      "line_start": 483,
+      "line_end": 484,
+      "quote": "Sending both username and username* in the same header\n      option MUST be treated as an error."
+    },
+    {
+      "rfc": 7616,
+      "section": "3.4.6",
+      "line_start": 711,
+      "line_end": 714,
+      "quote": "The authenticating server MUST assure that the resource designated by\n   the \"uri\" parameter is the same as the resource specified in the\n   Request-Line; if they are not, the server SHOULD return a 400 Bad\n   Request error."
+    }
+  ],
+  "statement": "Sending both username and username* in the same Authorization: Digest header MUST be rejected with a 4xx error. When the Digest uri parameter disagrees with the Request-Line target (even with a cryptographically valid response over that mismatched uri), the server MUST reject the request with 400 Bad Request under DigestUriMismatchStatusMode.RETURN_400 (or 400/401 with a valid non-stale Digest challenge under MAY_RETURN_401).",
+  "rationale": "Prevents parameter ambiguity spoofing (§3.4) and Request-Line/URI substitution attacks (§3.4.6).",
+  "check": "digest_duplicate_username_and_uri_binding",
+  "positive_examples": [
+    {
+      "name": "duplicate-username-and-username-star-400",
+      "operation": {
+        "kind": "duplicate_username_and_username_star"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "uri-mismatch-returns-400",
+      "operation": {
+        "kind": "uri_mismatch"
+      },
+      "response": {
+        "status": 400,
+        "www_authenticate": []
+      }
+    },
+    {
+      "name": "uri-mismatch-returns-401-under-may-return-401",
+      "policy_modes": {
+        "digest_uri_mismatch_status_mode": "MAY_RETURN_401"
+      },
+      "operation": {
+        "kind": "uri_mismatch"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n2\", qop=\"auth\", algorithm=SHA-256"
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "duplicate-username-accepted-200",
+      "operation": {
+        "kind": "duplicate_username_and_username_star"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "uri-mismatch-returns-401-under-return-400",
+      "operation": {
+        "kind": "uri_mismatch"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n2\", qop=\"auth\", algorithm=SHA-256"
+        ]
+      }
+    },
+    {
+      "name": "uri-mismatch-accepted-200-under-may-return-401",
+      "policy_modes": {
+        "digest_uri_mismatch_status_mode": "MAY_RETURN_401"
+      },
+      "operation": {
+        "kind": "uri_mismatch"
+      },
+      "response": {
+        "status": 200,
+        "www_authenticate": []
+      }
+    },
+    {
+      "name": "uri-mismatch-401-stale-under-may-return-401",
+      "policy_modes": {
+        "digest_uri_mismatch_status_mode": "MAY_RETURN_401"
+      },
+      "operation": {
+        "kind": "uri_mismatch"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n2\", qop=\"auth\", algorithm=SHA-256, stale=true"
+        ]
+      }
+    }
+  ]
+}

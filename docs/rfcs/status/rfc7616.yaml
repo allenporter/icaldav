@@ -1,0 +1,112 @@
+---
+rfc: 7616
+title: "HTTP Digest Access Authentication"
+spec_url: "https://datatracker.ietf.org/doc/html/rfc7616"
+non_applicable_sections:
+  - id: "1.1"
+    reason: "RFC 2119 terminology boilerplate."
+  - id: "3.8"
+    reason: "Proxy authentication (407 Proxy Authentication Required, Proxy-Authenticate, Proxy-Authorization); icaldav is an origin server, not an HTTP proxy."
+  - id: "5.6"
+    reason: "Security Considerations discussion of multiple authentication schemes where the only MUST applies to user agents choosing the strongest scheme."
+  - id: "6.1"
+    reason: "IANA registry registration procedure for HTTP Digest hash algorithms."
+sections:
+  - id: "3.3"
+    title: "The WWW-Authenticate Response Header Field"
+    requirements:
+      - id: "REQ-7616-3.3-1"
+        summary: "401 Unauthorized WWW-Authenticate: Digest MUST include non-empty realm, nonce, and qop (offering 'auth' or 'auth-int'), MUST quote realm/domain/nonce/opaque/qop, MUST NOT quote stale or algorithm, and defaults omitted algorithm to MD5."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-DIGEST-001"]
+        diff_pbt_not_applicable: "HTTP wire-level WWW-Authenticate challenge syntax; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Implemented in DigestAuthProvider.build_challenges (icaldav/webdav/server/digest_auth.py) and client parser in icaldav/webdav/client/auth/digest.py."
+
+      - id: "REQ-7616-3.3-2"
+        summary: "Server SHOULD only set stale=true (unquoted) when credentials are valid but the nonce is invalid or expired, omitting stale=true on wrong password, unknown user, or replayed nc."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-DIGEST-001"]
+        diff_pbt_not_applicable: "HTTP wire-level stale-nonce challenge behavior; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Enforced in DigestAuthProvider.authenticate (icaldav/webdav/server/digest_auth.py) with constant-time credential verification before stale detection."
+
+  - id: "3.4"
+    title: "The Authorization Header Field"
+    requirements:
+      - id: "REQ-7616-3.4-1"
+        summary: "Server MUST enforce mandatory Authorization: Digest parameters (qop matching an advertised option, 8-hex-digit replay-checked nc, and cnonce) and reject missing or malformed parameters with 4xx."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-DIGEST-002"]
+        diff_pbt_not_applicable: "HTTP wire-level Authorization header parameter and replay validation; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Implemented in DigestAuthProvider._parse_header and _record_nonce_use (icaldav/webdav/server/digest_auth.py) with client parity in icaldav/webdav/client/auth/digest.py."
+
+      - id: "REQ-7616-3.4-2"
+        summary: "Sending both username and username* in the same Authorization: Digest header MUST be treated as an error (4xx)."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-DIGEST-003"]
+        details: "Currently _parse_header ignores username* when username is also present (xfail(strict=True) in test_http_digest_compliance.py; planned for Phase 4)."
+
+  - id: "3.4.4"
+    title: "Username Hashing"
+    requirements:
+      - id: "REQ-7616-3.4.4-1"
+        summary: "Server SHOULD advertise userhash=true in WWW-Authenticate: Digest and accept hashed usernames H(unq(username) ':' unq(realm)) with userhash=true, while rejecting userhash=true combined with username*."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-DIGEST-004"]
+        details: "Not yet implemented (xfail(strict=True) in test_http_digest_compliance.py; planned for Phase 4)."
+
+  - id: "3.4.6"
+    title: "Various Considerations"
+    requirements:
+      - id: "REQ-7616-3.4.6-1"
+        summary: "Authenticating server MUST assure that the resource designated by the uri parameter matches the Request-Line and SHOULD return 400 Bad Request on mismatch."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-DIGEST-003"]
+        details: "Server currently checks uri mismatch but returns 401 instead of 400 Bad Request (xfail(strict=True) under DigestUriMismatchStatusMode.RETURN_400; planned for Phase 4)."
+
+  - id: "3.5"
+    title: "The Authentication-Info and Proxy-Authentication-Info Header Fields"
+    requirements:
+      - id: "REQ-7616-3.5-1"
+        summary: "Server MAY emit Authentication-Info on authenticated 2xx responses; when emitted (required under EMIT_AUTH_INFO), it MUST be a direct auth-param list (no 'Digest ' prefix) carrying qop, matching cnonce and 8-hex-digit nc, and a valid rspauth computed with A2=':' request-uri and the request nonce, quoting nextnonce/rspauth/cnonce and leaving qop/nc unquoted."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-DIGEST-005"]
+        details: "Not yet implemented (xfail(strict=True) in test_http_digest_compliance.py; planned for Phase 4)."
+
+  - id: "3.6"
+    title: "Digest Operation"
+    requirements:
+      - id: "REQ-7616-3.6-1"
+        summary: "Server MUST perform the same digest operation (H(A1), H(A2), KD) for the negotiated algorithm and compare against response, supporting H(A1)-only credential lookups and preemptive requests with incrementing nc."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-DIGEST-002"]
+        diff_pbt_not_applicable: "HTTP wire-level digest verification and preemptive nc progression; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Implemented in DigestAuthProvider.authenticate and dict_digest_verifier (icaldav/webdav/server/digest_auth.py)."
+
+  - id: "3.7"
+    title: "Security Protocol Negotiation"
+    requirements:
+      - id: "REQ-7616-3.7-1"
+        summary: "Server MUST implement SHA-256; when emitting multiple WWW-Authenticate: Digest challenges, each MUST use a distinct algorithm ordered most-preferred first (MD5/MD5-sess MUST NOT precede SHA-256/SHA-512-256)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-DIGEST-001"]
+        diff_pbt_not_applicable: "HTTP wire-level multi-challenge algorithm ordering; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Implemented in DigestAuthProvider (defaults to (SHA-256, MD5) deduplicated in preference order)."
+
+  - id: "4"
+    title: "Internationalization Considerations"
+    requirements:
+      - id: "REQ-7616-4-1"
+        summary: "Server SHOULD advertise charset=UTF-8 (case-insensitive) and MUST support RFC 7613 UsernameCasePreserved (excluding ':') and OpaqueString characters encoded as NFC UTF-8, including RFC 5987 username*."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-DIGEST-006"]
+        details: "charset=UTF-8 is advertised, while RFC 5987 username* decoding and Unicode NFC normalization are pending Phase 4 (xfail(strict=True) in test_http_digest_compliance.py)."

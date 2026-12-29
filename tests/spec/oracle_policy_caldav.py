@@ -87,3 +87,14 @@ class CalendarDescriptionProtectionMode(StrEnum):
 
     WRITABLE = "WRITABLE"
     MAY_BE_PROTECTED = "MAY_BE_PROTECTED"
+
+
+class CalendarHomeSetAllpropMode(StrEnum):
+    """RFC 4791 §6.2.1 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits `CALDAV:calendar-home-set`.
+
+    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit `CALDAV:calendar-home-set`.
+    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include `CALDAV:calendar-home-set`.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"

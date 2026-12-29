@@ -1,0 +1,140 @@
+{
+  "id": "I-DIGEST-004",
+  "title": "RFC 7616 §3.4.4: Username Hashing (userhash=true)",
+  "scope": "TRANSITION",
+  "authority": "SHOULD",
+  "citations": [
+    {
+      "rfc": 7616,
+      "section": "3.4.4",
+      "line_start": 640,
+      "line_end": 651,
+      "quote": "To protect the transport of the username from the client to the\n   server, the server SHOULD set the userhash parameter with the value\n   of \"true\" in the WWW-Authentication header field.\n\n   If the client supports the userhash parameter, and the userhash\n   parameter value in the WWW-Authentication header field is set to\n   \"true\", then the client MUST calculate a hash of the username after\n   any other hash calculation and include the userhash parameter with\n   the value of \"true\" in the Authorization header field.  If the client\n   does not provide the username as a hash value or the userhash\n   parameter with the value of \"true\", the server MAY reject the\n   request."
+    }
+  ],
+  "statement": "Under DigestUserhashMode.ADVERTISE_AND_ACCEPT, WWW-Authenticate: Digest challenges MUST advertise userhash=true and accept Authorization requests whose username is H(unq(username) ':' unq(realm)) with userhash=true (computing A1 over the cleartext NFC UTF-8 username). Under MAY_OMIT_USERHASH, advertising userhash=true still requires accepting hashed auth while omitting it rejects hashed auth with 401. Combining userhash=true with username* MUST be rejected with 4xx.",
+  "rationale": "Verifies RFC 7616 §3.4.4 username privacy hashing advertisement, hash computation order, and mutual exclusion with username*.",
+  "check": "digest_userhash_semantics",
+  "positive_examples": [
+    {
+      "name": "userhash-advertised-and-accepted",
+      "operation": {
+        "kind": "userhash_challenge_and_auth"
+      },
+      "response": {
+        "challenge_status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256, userhash=true"
+        ],
+        "hashed_auth_status": 200
+      }
+    },
+    {
+      "name": "userhash-omitted-rejected-under-may-omit",
+      "policy_modes": {
+        "digest_userhash_mode": "MAY_OMIT_USERHASH"
+      },
+      "operation": {
+        "kind": "userhash_challenge_and_auth"
+      },
+      "response": {
+        "challenge_status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256"
+        ],
+        "hashed_auth_status": 401
+      }
+    },
+    {
+      "name": "userhash-with-username-star-400",
+      "operation": {
+        "kind": "userhash_with_username_star_rejected"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "userhash-challenge-not-401",
+      "operation": {
+        "kind": "userhash_challenge_and_auth"
+      },
+      "response": {
+        "challenge_status": 200,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256, userhash=true"
+        ],
+        "hashed_auth_status": 200
+      }
+    },
+    {
+      "name": "userhash-missing-under-advertise-and-accept",
+      "operation": {
+        "kind": "userhash_challenge_and_auth"
+      },
+      "response": {
+        "challenge_status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256"
+        ],
+        "hashed_auth_status": 200
+      }
+    },
+    {
+      "name": "userhash-advertised-but-auth-rejected",
+      "operation": {
+        "kind": "userhash_challenge_and_auth"
+      },
+      "response": {
+        "challenge_status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256, userhash=true"
+        ],
+        "hashed_auth_status": 401
+      }
+    },
+    {
+      "name": "userhash-advertised-but-rejected-under-may-omit",
+      "policy_modes": {
+        "digest_userhash_mode": "MAY_OMIT_USERHASH"
+      },
+      "operation": {
+        "kind": "userhash_challenge_and_auth"
+      },
+      "response": {
+        "challenge_status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256, userhash=true"
+        ],
+        "hashed_auth_status": 401
+      }
+    },
+    {
+      "name": "userhash-omitted-but-accepted-200-under-may-omit",
+      "policy_modes": {
+        "digest_userhash_mode": "MAY_OMIT_USERHASH"
+      },
+      "operation": {
+        "kind": "userhash_challenge_and_auth"
+      },
+      "response": {
+        "challenge_status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256"
+        ],
+        "hashed_auth_status": 200
+      }
+    },
+    {
+      "name": "userhash-with-username-star-accepted-200",
+      "operation": {
+        "kind": "userhash_with_username_star_rejected"
+      },
+      "response": {
+        "status": 200
+      }
+    }
+  ]
+}
