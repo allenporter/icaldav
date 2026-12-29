@@ -22,6 +22,7 @@ from icaldav.webdav.client.auth import (
     fetch_code_from_callback,
     probe_auth,
 )
+from icaldav.webdav.client.exceptions import WebDavError
 
 _GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
 _GOOGLE_TOKEN_HOSTS = frozenset(
@@ -227,7 +228,7 @@ async def _auth_probe(args: argparse.Namespace) -> int:
     print(f"Probing {args.url} ...")
     try:
         methods = await probe_auth(args.url)
-    except (aiohttp.ClientError, OSError, ValueError) as err:
+    except (aiohttp.ClientError, OSError, ValueError, WebDavError) as err:
         print(f"Error probing {args.url}: {err}", file=sys.stderr)
         return 1
     print(f"Discovered {len(methods)} authentication method(s):")
@@ -236,6 +237,13 @@ async def _auth_probe(args: argparse.Namespace) -> int:
         if method.oauth_config:
             print(f"    Auth URI:  {method.oauth_config.auth_uri}")
             print(f"    Token URI: {method.oauth_config.token_uri}")
+    if all(method.scheme == AuthScheme.UNKNOWN for method in methods):
+        print(
+            "Error: Could not determine authentication method "
+            "(server did not return a recognized WWW-Authenticate challenge).",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -286,7 +294,7 @@ async def _discover_oauth_config(
     print(f"Probing {args.url} for OAuth endpoints...")
     try:
         methods = await probe_auth(args.url)
-    except (aiohttp.ClientError, OSError, ValueError) as err:
+    except (aiohttp.ClientError, OSError, ValueError, WebDavError) as err:
         print(f"Error probing {args.url}: {err}", file=sys.stderr)
         return None
 
