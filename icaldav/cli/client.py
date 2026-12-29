@@ -22,17 +22,24 @@ from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.protocol import ICalComponent
 from icaldav.webdav.client.auth import (
     AuthProvider,
+    AuthScheme,
     AuthStore,
     BasicAuth,
     BearerAuth,
+    DigestAuth,
     auth_from_profile,
 )
 from icaldav.webdav.protocol import format_etag
 
 
 def add_client_auth_flags(parser: argparse.ArgumentParser) -> None:
-    """Add shared client auth flags plus the plaintext HTTP opt-in flag."""
+    """Add shared client auth flags, Digest selection, and plaintext HTTP opt-in."""
     add_auth_flags(parser)
+    parser.add_argument(
+        "--digest",
+        action="store_true",
+        help="Use HTTP Digest Auth (RFC 7616) instead of Basic Auth for username/password credentials",
+    )
     parser.add_argument(
         "--allow-insecure-http",
         action="store_true",
@@ -48,6 +55,22 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
     client_subparsers = client_parser.add_subparsers(
         dest="client_action", help="Client action"
     )
+
+    discover_parser = client_subparsers.add_parser(
+        "discover",
+        help="Run RFC 6764/5397/4791 CalDAV autodiscovery to list calendar URLs",
+    )
+    discover_parser.add_argument(
+        "url", help="Server base URL (e.g. https://caldav.example.com)"
+    )
+    add_client_auth_flags(discover_parser)
+
+    options_parser = client_subparsers.add_parser(
+        "options",
+        help="Query server DAV capabilities and allowed HTTP methods via OPTIONS",
+    )
+    options_parser.add_argument("url", help="Target server or collection URL")
+    add_client_auth_flags(options_parser)
 
     pf_parser = client_subparsers.add_parser(
         "propfind", help="Execute WebDAV PROPFIND query"
@@ -138,26 +161,42 @@ def _require_tls_for_url(url: str, *, allow_insecure_http: bool) -> bool:
     return True
 
 
-def _resolve_basic_cli_auth(
-    cli_user: str | None, cli_pass: str | None, *, require_tls: bool
-) -> BasicAuth:
-    """Resolve explicit Basic Auth flags, falling back to env vars or TTY prompt."""
+def _build_password_auth(
+    username: str, password: str, *, require_tls: bool, digest: bool
+) -> BasicAuth | DigestAuth:
+    """Construct `DigestAuth` or `BasicAuth` for resolved username/password credentials."""
+    if digest:
+        return DigestAuth(username, password)
+    return BasicAuth(username, password, require_tls=require_tls)
+
+
+def _resolve_password_cli_auth(
+    cli_user: str | None,
+    cli_pass: str | None,
+    *,
+    require_tls: bool,
+    digest: bool,
+) -> BasicAuth | DigestAuth:
+    """Resolve explicit username/password flags, falling back to env vars or TTY prompt."""
     if cli_user is not None and cli_pass is None:
         cli_pass = os.environ.get("ICALDAV_PASSWORD") or prompt_secret("Password: ")
     if cli_pass is not None and cli_user is None:
         cli_user = os.environ.get("ICALDAV_USERNAME") or None
     if cli_user is None or cli_pass is None:
+        scheme = "Digest" if digest else "Basic"
         raise ValueError(
             "Both --username and --password (or ICALDAV_USERNAME / ICALDAV_PASSWORD) "
-            "are required for Basic authentication."
+            f"are required for {scheme} authentication."
         )
     if not cli_user:
         raise ValueError("--username must not be empty.")
-    return BasicAuth(cli_user, cli_pass, require_tls=require_tls)
+    return _build_password_auth(
+        cli_user, cli_pass, require_tls=require_tls, digest=digest
+    )
 
 
 def _resolve_cli_auth(
-    args: argparse.Namespace, *, require_tls: bool
+    args: argparse.Namespace, *, require_tls: bool, digest: bool
 ) -> AuthProvider | None:
     """Resolve explicit CLI auth flags, rejecting partial or conflicting options."""
     cli_user = args.username
@@ -167,20 +206,28 @@ def _resolve_cli_auth(
         warn_argv_secret("--password", "ICALDAV_PASSWORD")
     if cli_token is not None:
         warn_argv_secret("--token", "ICALDAV_TOKEN")
+        if digest:
+            raise ValueError("--digest cannot be combined with --token.")
         if cli_user is not None or cli_pass is not None:
             raise ValueError("Specify either --username and --password OR --token.")
         if not cli_token.strip():
             raise ValueError("--token must not be empty.")
         return BearerAuth(cli_token, require_tls=require_tls)
     if cli_user is not None or cli_pass is not None:
-        return _resolve_basic_cli_auth(cli_user, cli_pass, require_tls=require_tls)
+        return _resolve_password_cli_auth(
+            cli_user, cli_pass, require_tls=require_tls, digest=digest
+        )
     return None
 
 
-def _resolve_env_auth(*, require_tls: bool) -> AuthProvider | None:
-    """Resolve credentials from environment variables, rejecting partial Basic pairs."""
+def _resolve_env_auth(*, require_tls: bool, digest: bool) -> AuthProvider | None:
+    """Resolve credentials from environment variables, rejecting partial pairs."""
     env_token = os.environ.get("ICALDAV_TOKEN")
     if env_token:
+        if digest:
+            raise ValueError(
+                "--digest requires username/password credentials and cannot be combined with ICALDAV_TOKEN."
+            )
         # Ambient ICALDAV_TOKEN takes precedence over Basic env vars.
         if not env_token.strip():
             raise ValueError("ICALDAV_TOKEN must not be empty.")
@@ -188,26 +235,42 @@ def _resolve_env_auth(*, require_tls: bool) -> AuthProvider | None:
     env_user = os.environ.get("ICALDAV_USERNAME") or None
     env_pass = os.environ.get("ICALDAV_PASSWORD") or None
     if bool(env_user) != bool(env_pass):
+        scheme = "Digest" if digest else "Basic"
         raise ValueError(
-            "Both ICALDAV_USERNAME and ICALDAV_PASSWORD must be set for Basic authentication."
+            f"Both ICALDAV_USERNAME and ICALDAV_PASSWORD must be set for {scheme} authentication."
         )
     if env_user is not None and env_pass is not None:
-        return BasicAuth(env_user, env_pass, require_tls=require_tls)
+        return _build_password_auth(
+            env_user, env_pass, require_tls=require_tls, digest=digest
+        )
     return None
 
 
 def resolve_client_auth(args: argparse.Namespace) -> AuthProvider | None:
     """Resolve client credentials with precedence: CLI flags > env vars > AuthStore."""
+    digest = bool(args.digest)
     require_tls = _require_tls_for_url(
         args.url, allow_insecure_http=args.allow_insecure_http
     )
-    explicit = _resolve_cli_auth(args, require_tls=require_tls) or _resolve_env_auth(
-        require_tls=require_tls
-    )
+    explicit = _resolve_cli_auth(
+        args, require_tls=require_tls, digest=digest
+    ) or _resolve_env_auth(require_tls=require_tls, digest=digest)
     if explicit is not None:
         return explicit
     store = AuthStore()
     profile = store.get_profile(args.url)
+    if digest:
+        if (
+            profile is not None
+            and profile.auth_type == AuthScheme.BASIC
+            and profile.username
+            and profile.password is not None
+        ):
+            return DigestAuth(profile.username, profile.password)
+        raise ValueError(
+            "--digest requires --username/--password, ICALDAV_USERNAME/ICALDAV_PASSWORD, "
+            "or a saved username/password profile."
+        )
     return (
         auth_from_profile(profile, store=store, require_tls=require_tls)
         if profile is not None
@@ -230,6 +293,38 @@ def _extract_summary(ics_data: str, component: str) -> str | None:
         if item.summary:
             return item.summary
     return None
+
+
+def _sanitize_line(text: str) -> str:
+    """Escape CR/LF so untrusted server metadata stays on a single terminal line."""
+    return text.replace("\r", r"\r").replace("\n", r"\n")
+
+
+async def _client_discover(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Run CalDAV autodiscovery and print discovered calendar URLs and metadata."""
+    calendars = await client.discover_calendars(args.url)
+    print(f"Discovered calendars for {args.url}:")
+    if not calendars:
+        print("  (no calendars discovered)")
+    for cal in calendars:
+        label = (
+            f" [{_sanitize_line(cal.displayname)}]"
+            if cal.displayname is not None
+            else ""
+        )
+        print(f"  - {cal.url}{label}")
+        if cal.description is not None:
+            print(f"    Description: {_sanitize_line(cal.description)}")
+    return 0
+
+
+async def _client_options(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Query server DAV capabilities and allowed HTTP methods via OPTIONS."""
+    result = await client.options(args.url)
+    dav = ", ".join(sorted(result.dav)) or "(none)"
+    allow = ", ".join(sorted(result.allow)) or "(none)"
+    print(f"OPTIONS for {args.url}:\n  DAV: {dav}\n  Allow: {allow}")
+    return 0
 
 
 async def _client_propfind(client: CalDavClient, args: argparse.Namespace) -> int:
@@ -303,9 +398,7 @@ async def _client_query(client: CalDavClient, args: argparse.Namespace) -> int:
         if res.ics_data:
             summary = _extract_summary(res.ics_data, args.component)
             if summary is not None:
-                # Re-escape CR/LF so untrusted SUMMARY text stays on one output line.
-                safe_summary = summary.replace("\r", r"\r").replace("\n", r"\n")
-                print(f"    SUMMARY:{safe_summary}")
+                print(f"    SUMMARY:{_sanitize_line(summary)}")
     return 0
 
 
@@ -323,6 +416,8 @@ async def _client_multiget(client: CalDavClient, args: argparse.Namespace) -> in
 _CLIENT_HANDLERS: dict[
     str, Callable[[CalDavClient, argparse.Namespace], Awaitable[int]]
 ] = {
+    "discover": _client_discover,
+    "options": _client_options,
     "propfind": _client_propfind,
     "mkcalendar": _client_mkcalendar,
     "get": _client_get,
@@ -345,7 +440,7 @@ def print_client_auth_error(err: CalDavAuthError) -> None:
         )
     else:
         print(
-            "Use 'icaldav auth login' or supply -u/--username, -p/--password, or --token.",
+            "Use 'icaldav auth login' or supply -u/--username, -p/--password, --digest, or --token.",
             file=sys.stderr,
         )
 
