@@ -1,0 +1,64 @@
+---
+rfc: 5995
+title: "Using POST to Add Members to Web Distributed Authoring and Versioning (WebDAV) Collections"
+spec_url: "https://datatracker.ietf.org/doc/html/rfc5995"
+non_applicable_sections:
+  - id: "2"
+    reason: "RFC 2119 and XML DTD notational conventions boilerplate."
+  - id: "3.3"
+    reason: "AtomPub Slug header is an optional, non-normative hint that servers are explicitly free to ignore."
+  - id: "4.1"
+    reason: "DAV:allow-client-defined-URI precondition (and optional add-member DTD element) only applies to collections that reject client-defined URIs on PUT/MKCOL/COPY/MOVE/LOCK; icaldav collections permit client-defined URIs."
+sections:
+  - id: "3.1"
+    title: "Definition of \"Add-Member\" URI"
+    requirements:
+      - id: "REQ-5995-3.1-1"
+        summary: "POST to a collection's Add-Member URI stores the entity as a new internal member returning 201 Created with the member URI in Location, and the Add-Member URI MUST identify a resource on the same server (host and port) as the collection."
+        status: "implemented"
+        maturity: "prototype"
+        invariants: ["I-POST-001"]
+        cross_rfc_invariants:
+          I-POST-001: "Authored against RFC 4918 §9.5 before RFC 5995 was mirrored; covers 201 Created + Location but not yet the §3.1 same-server host+port check on DAV:add-member (pending Phase 2–3)."
+        details: "Implemented in ResourceHandler.handle_post (icaldav/webdav/server/handlers/resource.py) returning 201 Created with canonical base_path-prefixed Location and ETag; DAV:add-member returns the collection's own same-server URI. Client parity in WebDavClient.add_member and CalDavClient.add_member. Held at prototype until Phase 2–3 adds an explicit host+port invariant on DAV:add-member."
+
+      - id: "REQ-5995-3.1-2"
+        summary: "All PUT creation preconditions for a collection (locks, quota, collection conditionals, and CalDAV payload preconditions) apply identically to POST on its Add-Member URI, returning the same status and <DAV:error> body."
+        status: "partially_implemented"
+        maturity: "prototype"
+        invariants: ["I-POST-001", "I-QUOTA-002"]
+        cross_rfc_invariants:
+          I-POST-001: "Verifies lock precondition enforcement on POST."
+          I-QUOTA-002: "Verifies 507 <DAV:quota-not-exceeded/> enforcement on POST."
+        details: "Enforced in server code (handle_post runs policy.check_put, check_quota_for_delta, collection preconditions, locks, and CalDAV stream validation); locks and quota are backed by I-POST-001 and I-QUOTA-002, while dedicated RFC 5995 PUT-precondition parity specs are pending Phase 2–3."
+
+  - id: "3.2.1"
+    title: "DAV:add-member Property (Protected)"
+    requirements:
+      - id: "REQ-5995-3.2.1-1"
+        summary: "Collections expose the protected live property DAV:add-member (<!ELEMENT add-member (href)>), SHOULD NOT return it in bare PROPFIND/allprop, MUST reject PROPPATCH with 403 <DAV:cannot-modify-protected-property/>, and omit it on non-collections and virtual principal areas."
+        status: "implemented"
+        maturity: "prototype"
+        invariants: ["I-POST-001"]
+        cross_rfc_invariants:
+          I-POST-001: "Authored against RFC 4918 §9.5 before RFC 5995 was mirrored; covers PROPFIND/prop, allprop exclusion, and PROPPATCH 403, but not yet non-collection/principal omission in the predicate (pending Phase 2–3)."
+        details: "Registered in WEBDAV_PROPERTY_SPECS (_resolve_add_member) with include_in_allprop=False and protected=True; parsed by PropfindItem.add_member. Held at prototype until Phase 2–3 moves non-collection/principal omission into a dedicated RFC 5995 invariant."
+
+      - id: "REQ-5995-3.2.1-2"
+        summary: "Servers MUST implement the DAV:supported-live-property-set property (RFC 3253 §3.1.4) and report DAV:add-member as a supported live property."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Not yet implemented. Requires DavProp.SUPPORTED_LIVE_PROPERTY_SET, resolver, XML serializer, and clean-room spec invariants (Phase 2–4)."
+
+  - id: "5"
+    title: "Relationship to WebDAV Access Control Protocol"
+    requirements:
+      - id: "REQ-5995-5-1"
+        summary: "Server MUST reject POST to a collection's Add-Member URI unless the executing principal has DAV:bind privilege on the associated WebDAV collection."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-POST-001"]
+        cross_rfc_invariants:
+          I-POST-001: "Authored against RFC 4918 §9.5 / RFC 3744 §3.9 before RFC 5995 was mirrored; direct RFC 5995 citations will be added in Phase 2."
+        diff_pbt_not_applicable: "HTTP wire-level ACL authorization on POST; verified end-to-end by live compliance tests in test_caldav_post_compliance.py."
+        details: "Enforced via _check_post_collection_bind in icaldav/webdav/server/handlers/resource.py with ACL-before-existence and slashless non-leak guarantees; verified live by I-POST-001."

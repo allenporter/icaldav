@@ -17,7 +17,8 @@ Run `./script/check-rfc-coverage --details` for live counts of `production_grade
 | Time Zones by Reference (RFC 7809) | [rfcs/status/rfc7809.yaml](rfcs/status/rfc7809.yaml) | All 13 tracked requirements are `production_grade` (100% server + client parity: `OPTIONS` `calendar-no-timezone`, `CALDAV:timezone-service-set`, `CalDAV-Timezones: T`/`F`, omitted standard `VTIMEZONE`s, `CALDAV:calendar-timezone-id`, `CALDAV:timezone-id`, and `CalDavClient` support). |
 | WebDAV Quota (RFC 4331) | [rfcs/status/rfc4331.yaml](rfcs/status/rfc4331.yaml) | All 7 tracked requirements are `production_grade` (optional `quota_bytes` on `WebDavRouter`/`CalDavRouter`, `DAV:quota-available-bytes` and `DAV:quota-used-bytes`, `allprop`/`propname`/`PROPPATCH` rules, `507 <DAV:quota-not-exceeded/>` net-delta enforcement on `PUT`/`POST`/`COPY`, equal-size overwrites at 0 available bytes, and `ENOSPC` -> `507 <DAV:sufficient-disk-space/>`). |
 | Extended MKCOL (RFC 5689) | [rfcs/status/rfc5689.yaml](rfcs/status/rfc5689.yaml) | All 7 tracked requirements are `production_grade` (`OPTIONS` `DAV: extended-mkcol`, XML `<DAV:mkcol>` request parsing with document-order `DAV:set`, atomic rollback with `<DAV:mkcol-response>` and `424 Failed Dependency`, `<DAV:valid-resourcetype/>` precondition, and CalDAV `CALDAV:calendar` creation parity with `MKCALENDAR`). |
-| Planned, blocked, and out-of-scope specs | [rfcs/status/index.yaml](rfcs/status/index.yaml) | Tracks planned CalDAV/WebDAV extensions (RFCs 5995, 7616, 8144), JMAP/JSON roadmap specs, and out-of-scope extensions (such as RFC 6638 scheduling and RFC 7808 TZDIST). |
+| POST Add-Member (RFC 5995) | [rfcs/status/rfc5995.yaml](rfcs/status/rfc5995.yaml) | Phase 1 normative audit complete (1/5 `production_grade` via `I-POST-001`, 3 `prototype` pending dedicated RFC 5995 Phase 2–3 invariants, and 1 `not_implemented`: `DAV:supported-live-property-set` per §3.2.1). |
+| Planned, blocked, and out-of-scope specs | [rfcs/status/index.yaml](rfcs/status/index.yaml) | Tracks planned CalDAV/WebDAV extensions (RFCs 7616, 8144), JMAP/JSON roadmap specs, and out-of-scope extensions (such as RFC 6638 scheduling and RFC 7808 TZDIST). |
 
 ## Implemented Capabilities
 
@@ -49,6 +50,7 @@ Treat `./script/check-rfc-coverage --details`, the YAML files in [rfcs/status/](
 | Area | Remaining Work |
 |---|---|
 | Core CalDAV/WebDAV RFCs | All tracked requirements across RFC 4791, 4918, 6578, 3744, 5397, 6764, 7809, 4331, and 5689 are `production_grade` (verify live counts with `./script/check-rfc-coverage --details`). |
+| POST Add-Member (RFC 5995) | Implement `DAV:supported-live-property-set` (RFC 3253 §3.1.4 / RFC 5995 §3.2.1) and add dedicated RFC 5995 Phase 2–3 invariants for §3.1 host+port, PUT-precondition parity, and §3.2.1 non-collection omission. |
 | Planned / future specs | See [rfcs/status/index.yaml](rfcs/status/index.yaml) for planned CalDAV/WebDAV extensions, JMAP/JSON tracks, and explicit out-of-scope specs (such as RFC 6638 scheduling). |
 | Authentication | Basic, Bearer, and Digest (RFC 7616 `qop="auth"`) auth are implemented; TLS termination is left to reverse proxies or the host server. |
 | Compliance baselines | `litmus`, Apple/Cyrus `CalDAVTester`, and `python-caldav/caldav-server-tester` run in CI against recorded baselines. Track remaining failures in [litmus-baseline.md](litmus-baseline.md), [caldavtester-baseline.md](caldavtester-baseline.md), and [caldav-server-tester-baseline.md](caldav-server-tester-baseline.md). |
