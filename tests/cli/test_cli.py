@@ -2013,3 +2013,72 @@ async def test_cli_client_propfind_formatting_edge_cases(
         "PROPFIND Response for https://caldav.example/work/ (Depth: 1):",
         expected_line,
     ]
+
+
+async def test_cli_auth_logout_by_url_and_status_oauth_expiry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """auth status displays OAuth expiry/refresh state and auth logout --url removes one server."""
+    with patch.dict(
+        os.environ, {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, clear=False
+    ):
+        store = AuthStore()
+        store.save_profile(
+            AuthProfile(
+                server_url="https://a.example",
+                token="access-1",
+                refresh_token="refresh-1",
+                token_expires_at=time.time() + 3600,
+            )
+        )
+        store.save_profile(
+            AuthProfile(
+                server_url="https://b.example",
+                token="access-2",
+                refresh_token="refresh-2",
+                token_expires_at=time.time() - 60,
+            )
+        )
+        store.save_profile(
+            AuthProfile(
+                server_url="https://c.example",
+                token="access-3",
+                token_expires_at=float("nan"),
+            )
+        )
+        store.save_profile(
+            AuthProfile(
+                server_url="https://d.example",
+                username="alice",
+                password="pw",
+            )
+        )
+
+        assert await main_async(["auth", "status"]) == 0
+        status_out = capsys.readouterr().out
+        assert "(valid), refresh token: present" in status_out
+        assert "(expired), refresh token: present" in status_out
+        assert "expires invalid, refresh token: none" in status_out
+        assert "(basic: alice)" in status_out
+        assert "refresh-1" not in status_out
+        assert "access-1" not in status_out
+
+        # Invalid --url fails fast with exit 1.
+        assert await main_async(["auth", "logout", "--url", "a.example"]) == 1
+        assert "full http:// or https:// URL" in capsys.readouterr().err
+
+        # Removing one URL preserves the other profile.
+        assert await main_async(["auth", "logout", "--url", "https://a.example"]) == 0
+        assert (
+            "Removed stored credentials for 'https://a.example'"
+            in capsys.readouterr().out
+        )
+        assert store.get_profile("https://a.example") is None
+        assert store.get_profile("https://b.example") is not None
+
+        # Removing a non-existent URL reports not found cleanly.
+        assert await main_async(["auth", "logout", "--url", "https://a.example"]) == 0
+        assert (
+            "No stored credentials found for 'https://a.example'"
+            in capsys.readouterr().out
+        )

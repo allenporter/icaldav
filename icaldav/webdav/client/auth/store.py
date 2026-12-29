@@ -187,19 +187,18 @@ class AuthStore:
         _write_json_atomic(self.config_path, serialized)
         return profile
 
-    def _match_profile(
-        self, profiles: dict[str, AuthProfile], url: str
-    ) -> AuthProfile | None:
+    def _match_key(self, profiles: dict[str, AuthProfile], url: str) -> str | None:
         origin_key = _origin_key(url)
         if not origin_key:
             return None
-        profile = profiles.get(origin_key)
-        if profile is None:
+        key: str | None = origin_key if origin_key in profiles else None
+        if key is None:
             legacy_key = _host_key(url)
-            if legacy_key and legacy_key != origin_key:
-                profile = profiles.get(legacy_key)
-        if profile is None:
+            if legacy_key and legacy_key != origin_key and legacy_key in profiles:
+                key = legacy_key
+        if key is None:
             return None
+        profile = profiles[key]
         if origin_key == "default" and not _is_default_host_match(url, profile):
             return None
         parsed = urlparse(url)
@@ -207,7 +206,7 @@ class AuthStore:
             profile.server_url, url
         ):
             return None
-        return profile
+        return key
 
     def get_profile(self, url: str | None = None) -> AuthProfile | None:
         """Retrieve stored AuthProfile matching a URL, or the default when url is None."""
@@ -218,7 +217,39 @@ class AuthStore:
             return profiles.get("default")
         if not url.strip():
             return None
-        return self._match_profile(profiles, url)
+        key = self._match_key(profiles, url)
+        return profiles[key] if key is not None else None
+
+    def remove_profile(self, url: str) -> bool:
+        """Remove stored profile(s) matching `url`, leaving other profiles intact.
+
+        Returns True if a matching profile was removed, False otherwise. Unlinks
+        `auth.json` when removing the last remaining profile.
+        """
+        if not url.strip():
+            return False
+        profiles = self.load_profiles()
+        if not profiles:
+            return False
+        removed = False
+        while (matched_key := self._match_key(profiles, url)) is not None:
+            del profiles[matched_key]
+            removed = True
+        default_profile = profiles.get("default")
+        if default_profile is not None and (
+            _same_origin(default_profile.server_url, url)
+            or _is_default_host_match(url, default_profile)
+        ):
+            del profiles["default"]
+            removed = True
+        if not removed:
+            return False
+        if not profiles:
+            self.config_path.unlink(missing_ok=True)
+            return True
+        serialized = {k: asdict(v) for k, v in profiles.items()}
+        _write_json_atomic(self.config_path, serialized)
+        return True
 
     def clear_credentials(self) -> bool:
         """Delete stored auth.json configuration file."""

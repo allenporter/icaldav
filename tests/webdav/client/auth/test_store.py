@@ -756,3 +756,68 @@ def test_auth_store_enforces_scheme_isolation_and_redacts_repr(tmp_path: Path) -
     legacy_store = AuthStore(legacy_file)
     assert legacy_store.get_profile("https://legacy.example.com/cal") is not None
     assert legacy_store.get_profile("http://legacy.example.com/cal") is None
+
+
+def test_auth_store_remove_profile_isolates_other_servers_and_unlinks_when_empty(
+    tmp_path: Path,
+) -> None:
+    """remove_profile removes only matching origin (and matching default) and unlinks when empty."""
+    config_file = tmp_path / "auth.json"
+    store = AuthStore(config_file)
+    store.save_profile(
+        AuthProfile(server_url="https://a.example", username="alice", password="pw1")
+    )
+    store.save_profile(
+        AuthProfile(server_url="https://b.example", username="bob", password="pw2")
+    )
+
+    assert store.remove_profile("https://missing.example") is False
+    assert store.remove_profile("http://a.example") is False
+
+    # Removing the default server clears its origin entry and the matching default slot.
+    assert store.remove_profile("https://A.Example:443/cal/") is True
+    assert store.get_profile("https://a.example") is None
+    assert store.get_profile() is None
+    assert store.get_profile("https://b.example") is not None
+    assert config_file.exists()
+
+    # Removing the final remaining profile unlinks auth.json.
+    assert store.remove_profile("https://b.example") is True
+    assert not config_file.exists()
+    assert store.remove_profile("https://b.example") is False
+
+
+def test_auth_store_remove_profile_clears_both_origin_and_legacy_keys(
+    tmp_path: Path,
+) -> None:
+    """remove_profile removes both origin-keyed and legacy host-keyed entries for one origin."""
+    config_file = tmp_path / "dual_auth.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "https://dual.example": {
+                    "server_url": "https://dual.example",
+                    "username": "alice",
+                    "password": "new",
+                },
+                "dual.example": {
+                    "server_url": "https://dual.example",
+                    "username": "alice",
+                    "password": "old",
+                },
+                "http://dual.example": {
+                    "server_url": "http://dual.example",
+                    "username": "bob",
+                    "password": "http-pw",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = AuthStore(config_file)
+    assert store.remove_profile("https://dual.example") is True
+    assert store.get_profile("https://dual.example") is None
+    # Opposite-scheme entry on the same host remains intact.
+    remaining = store.get_profile("http://dual.example")
+    assert remaining is not None
+    assert remaining.username == "bob"

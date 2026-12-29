@@ -8,6 +8,7 @@ import sys
 import urllib.parse
 import webbrowser
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime
 
 import aiohttp
 
@@ -74,7 +75,14 @@ def configure_auth_parser(auth_parser: argparse.ArgumentParser) -> None:
     add_auth_flags(login_parser)
 
     auth_subparsers.add_parser("status", help="Display saved authentication profiles")
-    auth_subparsers.add_parser("logout", help="Clear all stored credentials")
+    logout_parser = auth_subparsers.add_parser(
+        "logout", help="Clear stored credentials (all profiles or a single --url)"
+    )
+    logout_parser.add_argument(
+        "--url",
+        default=None,
+        help="Remove credentials only for this server URL instead of clearing all profiles",
+    )
 
     probe_parser = auth_subparsers.add_parser(
         "probe",
@@ -200,6 +208,26 @@ async def _auth_login(args: argparse.Namespace) -> int:
     return 0
 
 
+def _format_oauth_status(profile: AuthProfile) -> str | None:
+    """Return a concise OAuth token expiry and refresh-token status line, or None."""
+    if profile.token_expires_at is None and not profile.refresh_token:
+        return None
+    parts: list[str] = []
+    if profile.token_expires_at is not None:
+        try:
+            exp_utc = datetime.fromtimestamp(profile.token_expires_at, tz=UTC).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+        except (OverflowError, OSError, TypeError, ValueError):
+            parts.append("expires invalid")
+        else:
+            state = "expired" if profile.is_token_expired else "valid"
+            parts.append(f"expires {exp_utc} ({state})")
+    refresh_state = "present" if profile.refresh_token else "none"
+    parts.append(f"refresh token: {refresh_state}")
+    return ", ".join(parts)
+
+
 async def _auth_status(_args: argparse.Namespace) -> int:
     """Display saved authentication profiles."""
     store = AuthStore()
@@ -211,12 +239,26 @@ async def _auth_status(_args: argparse.Namespace) -> int:
     for host, profile in profiles.items():
         ident = profile.username or "Bearer Token"
         print(f"  - [{host}] {profile.server_url} ({profile.auth_type}: {ident})")
+        oauth_status = _format_oauth_status(profile)
+        if oauth_status is not None:
+            print(f"    Token: {oauth_status}")
     return 0
 
 
-async def _auth_logout(_args: argparse.Namespace) -> int:
-    """Clear all stored credentials."""
-    if AuthStore().clear_credentials():
+async def _auth_logout(args: argparse.Namespace) -> int:
+    """Clear all stored credentials or remove a single profile matching `--url`."""
+    store = AuthStore()
+    if args.url is not None:
+        url_error = _validate_login_url(args.url)
+        if url_error is not None:
+            print(url_error, file=sys.stderr)
+            return 1
+        if store.remove_profile(args.url):
+            print(f"Removed stored credentials for '{args.url}'.")
+        else:
+            print(f"No stored credentials found for '{args.url}'.")
+        return 0
+    if store.clear_credentials():
         print("Successfully cleared all stored credentials.")
     else:
         print("No stored credentials found to clear.")
