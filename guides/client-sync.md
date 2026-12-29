@@ -241,8 +241,7 @@ See the `icaldav.client` API reference for additional low-level methods (`delete
 Long-running services (such as Home Assistant or FastAPI workers) can share an existing `aiohttp.ClientSession`; caller-owned sessions keep their own timeout and are never closed by `CalDavClient.close()`:
 
 ```python
-from icaldav.client import CalDavClient
-from icaldav.webdav.client import RetryPolicy
+from icaldav.client import CalDavClient, RetryPolicy
 from icaldav.webdav.client.auth import BasicAuth
 
 client = CalDavClient(
