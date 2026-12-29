@@ -125,7 +125,7 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
 
 
 def _require_tls_for_url(url: str, *, allow_insecure_http: bool) -> bool:
-    """Return whether HTTP Basic Auth should enforce HTTPS for `url`."""
+    """Return whether TLS should be enforced for client credentials on `url`."""
     if allow_insecure_http:
         return False
     parsed = urlsplit(url)
