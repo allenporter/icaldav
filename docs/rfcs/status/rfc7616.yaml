@@ -44,40 +44,44 @@ sections:
 
       - id: "REQ-7616-3.4-2"
         summary: "Sending both username and username* in the same Authorization: Digest header MUST be treated as an error (4xx)."
-        status: "not_implemented"
-        maturity: "not_implemented"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-DIGEST-003"]
-        details: "Currently _parse_header ignores username* when username is also present (xfail(strict=True) in test_http_digest_compliance.py; planned for Phase 4)."
+        diff_pbt_not_applicable: "HTTP wire-level duplicate username/username* rejection; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Enforced in DigestAuthProvider._parse_username (icaldav/webdav/server/digest_auth.py) and verified live by I-DIGEST-003."
 
   - id: "3.4.4"
     title: "Username Hashing"
     requirements:
       - id: "REQ-7616-3.4.4-1"
         summary: "Server SHOULD advertise userhash=true in WWW-Authenticate: Digest and accept hashed usernames H(unq(username) ':' unq(realm)) with userhash=true, while rejecting userhash=true combined with username*."
-        status: "not_implemented"
-        maturity: "not_implemented"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-DIGEST-004"]
-        details: "Not yet implemented (xfail(strict=True) in test_http_digest_compliance.py; planned for Phase 4)."
+        diff_pbt_not_applicable: "HTTP wire-level userhash challenge advertisement and hashed-username auth; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Implemented via DigestUserhashLookup protocol, _DictDigestVerifier, and DigestAuthProvider (icaldav/webdav/server/digest_auth.py); verified live by I-DIGEST-004."
 
   - id: "3.4.6"
     title: "Various Considerations"
     requirements:
       - id: "REQ-7616-3.4.6-1"
         summary: "Authenticating server MUST assure that the resource designated by the uri parameter matches the Request-Line and SHOULD return 400 Bad Request on mismatch."
-        status: "not_implemented"
-        maturity: "not_implemented"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-DIGEST-003"]
-        details: "Server currently checks uri mismatch but returns 401 instead of 400 Bad Request (xfail(strict=True) under DigestUriMismatchStatusMode.RETURN_400; planned for Phase 4)."
+        diff_pbt_not_applicable: "HTTP wire-level Digest uri vs Request-Line binding; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Enforced in DigestAuthProvider.authenticate returning bad_request=True mapped to 400 Bad Request in auth.py; verified live by I-DIGEST-003."
 
   - id: "3.5"
     title: "The Authentication-Info and Proxy-Authentication-Info Header Fields"
     requirements:
       - id: "REQ-7616-3.5-1"
         summary: "Server MAY emit Authentication-Info on authenticated 2xx responses; when emitted (required under EMIT_AUTH_INFO), it MUST be a direct auth-param list (no 'Digest ' prefix) carrying qop, matching cnonce and 8-hex-digit nc, and a valid rspauth computed with A2=':' request-uri and the request nonce, quoting nextnonce/rspauth/cnonce and leaving qop/nc unquoted."
-        status: "not_implemented"
-        maturity: "not_implemented"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-DIGEST-005"]
-        details: "Not yet implemented (xfail(strict=True) in test_http_digest_compliance.py; planned for Phase 4)."
+        diff_pbt_not_applicable: "HTTP wire-level Authentication-Info header and rspauth verification; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Computed in DigestAuthProvider.authenticate (_compute_digest_rspauth) and attached on 2xx responses by create_auth_middleware (icaldav/webdav/server/auth.py); verified live by I-DIGEST-005."
 
   - id: "3.6"
     title: "Digest Operation"
@@ -106,7 +110,8 @@ sections:
     requirements:
       - id: "REQ-7616-4-1"
         summary: "Server SHOULD advertise charset=UTF-8 (case-insensitive) and MUST support RFC 7613 UsernameCasePreserved (excluding ':') and OpaqueString characters encoded as NFC UTF-8, including RFC 5987 username*."
-        status: "not_implemented"
-        maturity: "not_implemented"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-DIGEST-006"]
-        details: "charset=UTF-8 is advertised, while RFC 5987 username* decoding and Unicode NFC normalization are pending Phase 4 (xfail(strict=True) in test_http_digest_compliance.py)."
+        diff_pbt_not_applicable: "HTTP wire-level charset=UTF-8, RFC 5987 username*, and Unicode NFC handling; verified end-to-end by live compliance tests in test_http_digest_compliance.py."
+        details: "Implemented via charset=UTF-8 challenge advertisement, _decode_username_star (RFC 5987), and Unicode NFC normalization in digest_auth.py and client/auth/digest.py; verified live by I-DIGEST-006."

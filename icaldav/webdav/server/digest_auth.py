@@ -14,9 +14,12 @@ import math
 import re
 import secrets
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Protocol, runtime_checkable
+from urllib.parse import unquote_to_bytes
 
 from icaldav.webdav.auth import (
     DigestAlgorithm,
@@ -31,15 +34,28 @@ _TCHAR_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _NC_RE = re.compile(r"^[0-9a-f]{8}$")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 _REQUIRED_PARAMS = frozenset(
-    {"username", "realm", "nonce", "uri", "response", "opaque", "qop", "nc", "cnonce"}
+    {"realm", "nonce", "uri", "response", "opaque", "qop", "nc", "cnonce"}
 )
-_QUOTED_PARAMS = frozenset(
-    {"username", "realm", "nonce", "uri", "response", "cnonce", "opaque"}
-)
+_QUOTED_PARAMS = frozenset({"realm", "nonce", "uri", "response", "cnonce", "opaque"})
+_PCT_SEQ_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _FUTURE_SKEW_SECONDS = 5.0
 _MAX_NONCE_PARTS = 4
 
 type DigestHa1Lookup = Callable[[str, str, DigestAlgorithm], Awaitable[str | None]]
+type DigestUserhashResolver = Callable[
+    [str, str, DigestAlgorithm], Awaitable[tuple[str, str] | None]
+]
+
+
+@runtime_checkable
+class DigestUserhashLookup(Protocol):
+    """Optional protocol for resolving RFC 7616 §3.4.4 hashed usernames."""
+
+    async def lookup_userhash(
+        self, userhash: str, realm: str, algorithm: DigestAlgorithm
+    ) -> tuple[str, str] | None:
+        """Return `(canonical_username, ha1_hex)` for `H(username:realm)`, or None."""
+
 
 _ALGORITHM_DIGEST_HEX_LEN: dict[DigestAlgorithm, int] = {
     DigestAlgorithm.SHA256: 64,
@@ -76,6 +92,40 @@ def _compute_digest_response(
     """Compute RFC 7616 §3.4.1–§3.4.3 `qop=auth` digest response hex string."""
     ha2 = hash_digest_hex(algorithm, f"{method}:{uri}")
     return hash_digest_hex(algorithm, f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}")
+
+
+def _compute_digest_rspauth(
+    algorithm: DigestAlgorithm,
+    ha1: str,
+    nonce: str,
+    nc: str,
+    cnonce: str,
+    uri: str,
+) -> str:
+    """Compute RFC 7616 §3.5 `qop=auth` `rspauth` hex digest (empty method in A2)."""
+    ha2 = hash_digest_hex(algorithm, f":{uri}")
+    return hash_digest_hex(algorithm, f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}")
+
+
+def _decode_username_star(raw: str) -> str | None:
+    """Decode RFC 5987 `UTF-8'<lang>'<pct-encoded>` username* to NFC UTF-8, or None."""
+    parts = raw.split("'")
+    if len(parts) != 3:
+        return None
+    charset, _lang, encoded = parts
+    if charset.lower() != "utf-8" or not encoded or _PCT_SEQ_RE.search(encoded):
+        return None
+    try:
+        decoded = unquote_to_bytes(encoded).decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if (
+        not decoded
+        or ":" in decoded
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded)
+    ):
+        return None
+    return unicodedata.normalize("NFC", decoded)
 
 
 def _is_valid_ha1(value: str | None, algorithm: DigestAlgorithm) -> bool:
@@ -167,6 +217,8 @@ class DigestAuthResult:
     user_id: str | None
     stale: bool = False
     algorithm: DigestAlgorithm | None = None
+    bad_request: bool = False
+    authentication_info: str | None = None
 
 
 @dataclass(frozen=True)
@@ -181,6 +233,7 @@ class _ParsedDigest:
     nc_int: int
     cnonce: str
     algorithm: DigestAlgorithm
+    userhash: bool = False
 
 
 @dataclass
@@ -188,6 +241,36 @@ class _NonceState:
     issued_at: float
     seq: int
     seen_ncs: set[int] = field(default_factory=set)
+
+
+class _DictDigestVerifier:
+    """In-memory HA1 + RFC 7616 §3.4.4 userhash lookup without keeping plaintext passwords."""
+
+    def __init__(
+        self,
+        realm: str,
+        ha1_snapshot: dict[tuple[str, DigestAlgorithm], str],
+        userhash_snapshot: dict[tuple[str, DigestAlgorithm], tuple[str, str]],
+    ) -> None:
+        self._realm = realm
+        self._ha1_snapshot = ha1_snapshot
+        self._userhash_snapshot = userhash_snapshot
+
+    async def __call__(
+        self, username: str, req_realm: str, algorithm: DigestAlgorithm
+    ) -> str | None:
+        if req_realm != self._realm:
+            return None
+        return self._ha1_snapshot.get(
+            (unicodedata.normalize("NFC", username), algorithm)
+        )
+
+    async def lookup_userhash(
+        self, userhash: str, req_realm: str, algorithm: DigestAlgorithm
+    ) -> tuple[str, str] | None:
+        if req_realm != self._realm:
+            return None
+        return self._userhash_snapshot.get((userhash.lower(), algorithm))
 
 
 def dict_digest_verifier(
@@ -199,11 +282,14 @@ def dict_digest_verifier(
         DigestAlgorithm.MD5,
     ),
 ) -> DigestHa1Lookup:
-    """Build a Digest HA1 lookup from `{username: password}` without keeping plaintext."""
+    """Build a Digest HA1 + userhash lookup from `{username: password}` without keeping plaintext."""
     validate_realm(realm)
     enabled = _validate_algorithms(algorithms)
-    snapshot: dict[tuple[str, DigestAlgorithm], str] = {}
-    for user, password in users.items():
+    ha1_snapshot: dict[tuple[str, DigestAlgorithm], str] = {}
+    userhash_snapshot: dict[tuple[str, DigestAlgorithm], tuple[str, str]] = {}
+    for raw_user, raw_password in users.items():
+        user = unicodedata.normalize("NFC", raw_user)
+        password = unicodedata.normalize("NFC", raw_password)
         if (
             not user
             or not user.strip()
@@ -213,17 +299,17 @@ def dict_digest_verifier(
             raise ValueError(
                 "Digest usernames must be non-empty and must not contain ':' or control characters"
             )
+        if (user, enabled[0]) in ha1_snapshot:
+            raise ValueError(
+                f"Duplicate Digest username after NFC normalization: {user!r}"
+            )
         for alg in enabled:
-            snapshot[(user, alg)] = hash_digest_hex(alg, f"{user}:{realm}:{password}")
+            ha1 = hash_digest_hex(alg, f"{user}:{realm}:{password}")
+            ha1_snapshot[(user, alg)] = ha1
+            userhash = hash_digest_hex(alg, f"{user}:{realm}")
+            userhash_snapshot[(userhash, alg)] = (user, ha1)
 
-    async def _lookup(
-        username: str, req_realm: str, algorithm: DigestAlgorithm
-    ) -> str | None:
-        if req_realm != realm:
-            return None
-        return snapshot.get((username, algorithm))
-
-    return _lookup
+    return _DictDigestVerifier(realm, ha1_snapshot, userhash_snapshot)
 
 
 class DigestAuthProvider:
@@ -242,6 +328,7 @@ class DigestAuthProvider:
         max_tracked_nonces: int = 10_000,
         max_nc_per_nonce: int = 10_000,
         clock: Callable[[], float] = time.monotonic,
+        userhash_lookup: DigestUserhashResolver | None = None,
     ) -> None:
         """Initialize a Digest provider bound to `realm` and supported `algorithms`."""
         validate_realm(realm)
@@ -251,6 +338,12 @@ class DigestAuthProvider:
         _validate_positive_int("max_tracked_nonces", max_tracked_nonces)
         _validate_positive_int("max_nc_per_nonce", max_nc_per_nonce)
         self._ha1_lookup = ha1_lookup
+        if userhash_lookup is not None:
+            self._userhash_lookup: DigestUserhashResolver | None = userhash_lookup
+        elif isinstance(ha1_lookup, DigestUserhashLookup):
+            self._userhash_lookup = ha1_lookup.lookup_userhash
+        else:
+            self._userhash_lookup = None
         self._nonce_ttl_seconds = float(nonce_ttl_seconds)
         self._max_tracked_nonces = max_tracked_nonces
         self._max_nc_per_nonce = max_nc_per_nonce
@@ -320,13 +413,35 @@ class DigestAuthProvider:
                 return alg
         return None
 
+    def _parse_username(
+        self, params: dict[str, tuple[str, bool]], *, userhash: bool
+    ) -> str | None:
+        has_user = "username" in params
+        has_star = "username*" in params
+        if has_user == has_star:
+            return None
+        if has_star:
+            if userhash or params["username*"][1]:
+                return None
+            return _decode_username_star(params["username*"][0])
+        val, quoted = params["username"]
+        if not quoted:
+            return None
+        return val if userhash else unicodedata.normalize("NFC", val)
+
     def _parse_header(self, credentials: str) -> _ParsedDigest | None:
         params = _parse_digest_params(credentials)
         if params is None or not _REQUIRED_PARAMS.issubset(params):
             return None
-        if "userhash" in params and params["userhash"][0].lower() != "false":
+        raw_userhash = params.get("userhash")
+        if raw_userhash is not None and raw_userhash[0].lower() not in (
+            "true",
+            "false",
+        ):
             return None
-        if any(not params[name][1] for name in _QUOTED_PARAMS):
+        userhash = raw_userhash is not None and raw_userhash[0].lower() == "true"
+        username = self._parse_username(params, userhash=userhash)
+        if username is None or any(not params[name][1] for name in _QUOTED_PARAMS):
             return None
         alg = self._resolve_algorithm(params.get("algorithm"))
         nc_parsed = _parse_nc(params["nc"])
@@ -337,11 +452,12 @@ class DigestAuthProvider:
             or params["qop"][0].lower() != "auth"
             or nc_parsed is None
             or not cnonce
+            or not cnonce.isascii()
             or not _is_valid_response_hex(response, alg)
         ):
             return None
         return _ParsedDigest(
-            username=params["username"][0],
+            username=username,
             realm=params["realm"][0],
             nonce=params["nonce"][0],
             uri=params["uri"][0],
@@ -351,6 +467,7 @@ class DigestAuthProvider:
             nc_int=nc_parsed[1],
             cnonce=cnonce,
             algorithm=alg,
+            userhash=userhash,
         )
 
     def _evict_nonces(self, now: float) -> None:
@@ -384,25 +501,27 @@ class DigestAuthProvider:
                 'qop="auth"',
                 "charset=UTF-8",
             ]
+            if self._userhash_lookup is not None:
+                parts.append("userhash=true")
             if stale and (stale_algorithm is None or alg is stale_algorithm):
                 parts.append("stale=true")
             challenges.append(", ".join(parts))
         return challenges
 
     def _validate_request_binding(
-        self, parsed: _ParsedDigest, request_target: str
+        self, parsed: _ParsedDigest
     ) -> tuple[float, int, bool] | None:
         if parsed.realm != self.realm:
             return None
         if not hmac.compare_digest(parsed.opaque.encode("utf-8"), self._opaque_bytes):
-            return None
-        if parsed.uri != request_target:
             return None
         return self._verify_nonce(parsed.nonce, parsed.algorithm, self._clock())
 
     def _record_nonce_use(
         self,
         parsed: _ParsedDigest,
+        resolved_user: str,
+        auth_info: str,
         issued_at: float,
         seq: int,
         expired: bool,
@@ -423,7 +542,11 @@ class DigestAuthProvider:
                     user_id=None, stale=True, algorithm=parsed.algorithm
                 )
             state.seen_ncs.add(parsed.nc_int)
-            return DigestAuthResult(user_id=parsed.username, algorithm=parsed.algorithm)
+            return DigestAuthResult(
+                user_id=resolved_user,
+                algorithm=parsed.algorithm,
+                authentication_info=auth_info,
+            )
 
         # Only enforce eviction watermark on untracked nonces so tracked lower-seq nonces stay active.
         if seq <= self._min_evicted_seq:
@@ -435,7 +558,24 @@ class DigestAuthProvider:
         self._nonces[parsed.nonce] = _NonceState(
             issued_at=issued_at, seq=seq, seen_ncs={parsed.nc_int}
         )
-        return DigestAuthResult(user_id=parsed.username, algorithm=parsed.algorithm)
+        return DigestAuthResult(
+            user_id=resolved_user,
+            algorithm=parsed.algorithm,
+            authentication_info=auth_info,
+        )
+
+    async def _lookup_credentials(
+        self, parsed: _ParsedDigest
+    ) -> tuple[str | None, str | None]:
+        if parsed.userhash:
+            if self._userhash_lookup is None:
+                return None, None
+            found = await self._userhash_lookup(
+                parsed.username, self.realm, parsed.algorithm
+            )
+            return found if found is not None else (None, None)
+        raw_ha1 = await self._ha1_lookup(parsed.username, self.realm, parsed.algorithm)
+        return parsed.username, raw_ha1
 
     async def authenticate(
         self, method: str, request_target: str, credentials: str
@@ -444,11 +584,13 @@ class DigestAuthProvider:
         parsed = self._parse_header(credentials)
         if parsed is None:
             return DigestAuthResult(user_id=None)
-        nonce_info = self._validate_request_binding(parsed, request_target)
+        if parsed.uri != request_target:
+            return DigestAuthResult(user_id=None, bad_request=True)
+        nonce_info = self._validate_request_binding(parsed)
         if nonce_info is None:
             return DigestAuthResult(user_id=None)
 
-        raw_ha1 = await self._ha1_lookup(parsed.username, self.realm, parsed.algorithm)
+        resolved_user, raw_ha1 = await self._lookup_credentials(parsed)
         ha1_valid = _is_valid_ha1(raw_ha1, parsed.algorithm)
         effective_ha1 = (
             raw_ha1.lower()
@@ -465,8 +607,27 @@ class DigestAuthProvider:
             parsed.uri,
         )
         matched = hmac.compare_digest(expected_response, parsed.response)
-        if not (ha1_valid and matched and parsed.username and parsed.username.strip()):
+        if not (
+            ha1_valid
+            and matched
+            and resolved_user is not None
+            and resolved_user.strip()
+        ):
             # Never emit stale=true when credentials are invalid or unknown.
             return DigestAuthResult(user_id=None)
+        rspauth = _compute_digest_rspauth(
+            parsed.algorithm,
+            effective_ha1,
+            parsed.nonce,
+            parsed.nc,
+            parsed.cnonce,
+            parsed.uri,
+        )
+        auth_info = (
+            f'qop=auth, rspauth="{rspauth}", '
+            f'cnonce="{escape_quoted_string(parsed.cnonce)}", nc={parsed.nc}'
+        )
         issued_at, seq, expired = nonce_info
-        return self._record_nonce_use(parsed, issued_at, seq, expired)
+        return self._record_nonce_use(
+            parsed, resolved_user, auth_info, issued_at, seq, expired
+        )
