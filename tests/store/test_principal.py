@@ -724,3 +724,24 @@ async def test_sqlite_principal_store_list_principals_ordered_and_hydrated() -> 
         assert listed[2].group_members == ("/principals/alice/",)
     finally:
         await store.close()
+
+
+def test_default_principal_optional_overrides() -> None:
+    """default_principal accepts optional metadata overrides while keeping sane defaults."""
+    p = default_principal(
+        "alice",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice Example",
+        alternate_uris=("ldap://dir.example.com/alice",),
+        group_members=("/principals/bob/",),
+    )
+    assert p == PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice Example",
+        alternate_uris=("ldap://dir.example.com/alice",),
+        group_members=("/principals/bob/",),
+    )
