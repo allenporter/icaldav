@@ -104,6 +104,11 @@ class FilesystemStore(SQLiteStore):
             f"icaldav_fs_tx_{id(self)}", default=None
         )
 
+    @property
+    def root_dir(self) -> Path:
+        """Resolved root directory served by this store."""
+        return self._root
+
     async def _ensure_initialized(self) -> None:
         ensure_meta_dirs(self._root)
         await super()._ensure_initialized()

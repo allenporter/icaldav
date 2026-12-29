@@ -912,3 +912,10 @@ async def test_filesystem_store_binary_ordinary_collection_and_principal_match(
             await store.get_resource_meta(ResourcePath.parse("/plain/dup.ics"))
             is not None
         )
+
+
+def test_filesystem_store_root_dir_property(tmp_path: Path) -> None:
+    """FilesystemStore.root_dir exposes the resolved root directory path."""
+    target = tmp_path / "cals"
+    store = FilesystemStore(target)
+    assert store.root_dir == target.resolve()

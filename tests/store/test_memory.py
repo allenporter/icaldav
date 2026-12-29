@@ -1,8 +1,16 @@
 """Unit tests for MemoryStore."""
 
+from datetime import timedelta
+
+import pytest
+
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CalendarResource, CollectionKind
-from icaldav.webdav.store.types import ResourcePath, SyncToken
+from icaldav.webdav.store.types import (
+    InvalidSyncTokenError,
+    ResourcePath,
+    SyncToken,
+)
 
 SAMPLE_ICS_DATA = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -100,3 +108,29 @@ async def test_memory_store_get_changes_since() -> None:
     changes2 = await store.get_changes_since("/work", sync_token=token1)
     assert len(changes2.changed) == 0
     assert changes2.deleted_hrefs == ["/work/event1.ics"]
+
+
+async def test_memory_store_forwards_tombstone_retention_kwargs() -> None:
+    """MemoryStore forwards tombstone_max_age and tombstone_max_per_collection to SQLiteStore."""
+    store = MemoryStore(
+        tombstone_max_age=timedelta(days=7), tombstone_max_per_collection=1
+    )
+    try:
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+        token0 = await store.get_sync_token("/work")
+        assert token0 is not None
+        for idx in (1, 2):
+            path = ResourcePath.parse(f"/work/ev{idx}.ics")
+            await store.save_resource(
+                CalendarResource(
+                    path=path,
+                    etag=f"e{idx}",
+                    ics_data=SAMPLE_ICS_DATA.replace("123", f"uid-{idx}"),
+                    uid=f"uid-{idx}",
+                )
+            )
+            await store.delete_resource(path)
+        with pytest.raises(InvalidSyncTokenError):
+            await store.get_changes_since("/work", sync_token=token0)
+    finally:
+        await store.close()
