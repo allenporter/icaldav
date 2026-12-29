@@ -426,7 +426,7 @@ class WebDavTransport:
                 origin = url_origin(resolved_url)
                 if origin is None or origin[0] != "https":
                     raise WebDavAuthError(
-                        url=resolved_url,
+                        url=str(resolved_url),
                         status=0,
                         message=(
                             f"Refusing to send {type(self.auth).__name__} credentials "

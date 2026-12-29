@@ -122,16 +122,18 @@ def _prepare_redirect_hop(
     return method, next_headers, data
 
 
-def effective_request_url(session: aiohttp.ClientSession, url: str | URL) -> str:
-    """Resolve `url` against `session._base_url` when `url` is relative."""
-    parsed = URL(url)
-    if parsed.is_absolute():
-        return str(parsed)
+def effective_request_url(session: aiohttp.ClientSession, url: str | URL) -> str | URL:
+    """Resolve `url` against `session._base_url` when `url` is relative, preserving encoding."""
+    if isinstance(url, URL):
+        if url.is_absolute():
+            return url
+    elif urlsplit(url).scheme:
+        return url
     # aiohttp.ClientSession exposes no public base_url property; mirror _build_url().
     base_url = session._base_url
     if base_url is not None:
-        return str(base_url.join(parsed))
-    return str(parsed)
+        return urljoin(str(base_url), str(url))
+    return url
 
 
 async def send_with_safe_redirects(
