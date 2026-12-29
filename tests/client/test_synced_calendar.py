@@ -1,4 +1,4 @@
-"""Loopback and unit tests for write-through `CalDavCalendar` with a local `SyncCache`."""
+"""Loopback and unit tests for local-first write-through `SyncedCalDavCalendar`."""
 
 import asyncio
 import uuid
@@ -28,6 +28,7 @@ from icaldav.client.exceptions import (
     CalDavUidConflictError,
 )
 from icaldav.client.sync import CalDavSyncManager, SyncPath
+from icaldav.client.synced_calendar import SyncedCalDavCalendar
 from icaldav.store.cache import MemorySyncCache, SQLiteSyncCache
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CalendarResource
@@ -40,7 +41,7 @@ from tests.client.conftest import ClientLoopback
 @dataclass
 class SyncedHarness:
     client: CalDavClient
-    cal: CalDavCalendar
+    cal: SyncedCalDavCalendar
     sync_mgr: CalDavSyncManager
     local_store: MemorySyncCache
     server_store: MemoryStore
@@ -51,7 +52,7 @@ class SyncedHarness:
 def harness(loopback: ClientLoopback, local_store: MemorySyncCache) -> SyncedHarness:
     return SyncedHarness(
         client=loopback.client,
-        cal=CalDavCalendar(loopback.client, loopback.collection_url, store=local_store),
+        cal=SyncedCalDavCalendar(loopback.client, loopback.collection_url, local_store),
         sync_mgr=CalDavSyncManager(
             loopback.client, loopback.collection_url, local_store
         ),
@@ -66,7 +67,7 @@ async def _custom_calendar_server(
     handler: Callable[[web.Request], Awaitable[web.Response]],
     *,
     retry_policy: RetryPolicy | None = None,
-) -> AsyncGenerator[tuple[CalDavCalendar, MemorySyncCache, str]]:
+) -> AsyncGenerator[tuple[SyncedCalDavCalendar, MemorySyncCache, str]]:
     app = web.Application()
     app.router.add_route("*", "/work/{name}", handler)
     local_store = MemorySyncCache()
@@ -79,7 +80,7 @@ async def _custom_calendar_server(
             ) as client,
         ):
             url = str(server.make_url("/work/"))
-            yield CalDavCalendar(client, url, store=local_store), local_store, url
+            yield SyncedCalDavCalendar(client, url, local_store), local_store, url
     finally:
         await local_store.close()
 
@@ -276,7 +277,7 @@ async def test_add_event_url_collision_raises_precondition_412(
     )
 
     with (
-        patch("icaldav.client.calendar.uuid.uuid4", return_value=fixed_id),
+        patch("icaldav.client.synced_calendar.uuid.uuid4", return_value=fixed_id),
         pytest.raises(CalDavPreconditionError) as exc_info,
     ):
         await harness.cal.add_event(_make_event("new-1", "Collision"))
@@ -417,8 +418,8 @@ async def test_this_and_future_split_persists_atomically_on_file_sqlite(
     """THIS_AND_FUTURE split persists both resources atomically in file-backed SQLiteSyncCache."""
     local_store = SQLiteSyncCache(str(tmp_path / "cache.db"))
     try:
-        cal = CalDavCalendar(
-            loopback.client, loopback.collection_url, store=local_store
+        cal = SyncedCalDavCalendar(
+            loopback.client, loopback.collection_url, local_store
         )
         created = await cal.add_event(_make_recurring_event("series-1", "Standup"))
         future = await cal.edit_event(
@@ -779,8 +780,8 @@ async def test_error_paths_missing_duplicate_empty_etag_and_foreign_path(
                 )
             ]
 
-    foreign_cal = CalDavCalendar(
-        harness.client, harness.collection_url, store=ForeignCache()
+    foreign_cal = SyncedCalDavCalendar(
+        harness.client, harness.collection_url, ForeignCache()
     )
     with pytest.raises(CalDavError, match="not found in local sync cache"):
         await foreign_cal.edit_event("foreign-1", Event(summary="Blocked"))
@@ -879,7 +880,7 @@ async def test_journal_write_through_and_412_translation(
 
 
 async def test_calendar_sync_and_get_calendar_unified(harness: SyncedHarness) -> None:
-    """CalDavCalendar.sync() and get_calendar() manage the attached SyncCache directly."""
+    """SyncedCalDavCalendar.sync() and get_calendar() manage the attached SyncCache directly."""
     await harness.client.put_resource(
         f"{harness.collection_url}remote-1.ics",
         _make_raw_ics("remote-1", "Remote Event"),
@@ -892,15 +893,105 @@ async def test_calendar_sync_and_get_calendar_unified(harness: SyncedHarness) ->
     assert [e.summary for e in calendar.events] == ["Remote Event"]
 
 
-async def test_stateless_calendar_sync_raises_value_error(
+async def test_synced_calendar_list_and_get_read_locally_without_http(
     harness: SyncedHarness,
 ) -> None:
-    """Stateless CalDavCalendar (store=None) rejects sync() and get_calendar()."""
+    """SyncedCalDavCalendar.list_* and get_* read from local SyncCache with zero HTTP calls."""
+    await harness.cal.add_event(_make_event("ev-june", "June Meeting", hour=10))
+    await harness.cal.add_event(
+        Event(
+            uid="ev-july",
+            summary="July Meeting",
+            start=datetime(2026, 7, 15, 10, 0, tzinfo=UTC),
+            end=datetime(2026, 7, 15, 11, 0, tzinfo=UTC),
+        )
+    )
+
+    with patch.object(
+        harness.client,
+        "calendar_query",
+        side_effect=AssertionError("SyncedCalDavCalendar reads must not hit server"),
+    ):
+        all_events = await harness.cal.list_events()
+        assert {item.item.uid for item in all_events} == {"ev-june", "ev-july"}
+
+        june_only = await harness.cal.list_events(
+            start=datetime(2026, 6, 1, 0, 0, tzinfo=UTC),
+            end=datetime(2026, 6, 2, 0, 0, tzinfo=UTC),
+        )
+        assert [item.item.uid for item in june_only] == ["ev-june"]
+
+        fetched = await harness.cal.get_event("ev-june")
+        assert fetched is not None
+        assert fetched.item.summary == "June Meeting"
+        assert await harness.cal.get_event("missing-uid") is None
+
+
+async def test_synced_calendar_mixed_components_and_malformed_cache_entries(
+    harness: SyncedHarness,
+) -> None:
+    """Local get_* filters by component type and list_* skips other types and malformed .ics."""
+    await harness.cal.add_event(_make_event("ev-1", "Event One"))
+    await harness.cal.add_todo(Todo(uid="todo-1", summary="Task One"))
+    await harness.local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath("/work/corrupt.ics"),
+            etag="bad-etag",
+            ics_data="NOT VALID ICAL",
+            uid=None,
+        )
+    )
+
+    assert await harness.cal.get_event("todo-1") is None
+    assert await harness.cal.get_todo("ev-1") is None
+    assert [item.item.uid for item in await harness.cal.list_events()] == ["ev-1"]
+    assert [item.item.uid for item in await harness.cal.list_todos()] == ["todo-1"]
+
+
+async def test_synced_calendar_get_event_recurrence_override(
+    harness: SyncedHarness,
+) -> None:
+    """Local get_event resolves a specific RECURRENCE-ID override from SyncCache."""
+    await harness.cal.add_event(_make_recurring_event("series-rec", "Standup"))
+    await harness.cal.edit_event(
+        "series-rec",
+        Event(summary="Moved Standup"),
+        recurrence_id="20260608T090000Z",
+    )
+    override = await harness.cal.get_event(
+        "series-rec", recurrence_id="20260608T090000Z"
+    )
+    assert override is not None
+    assert override.item.summary == "Moved Standup"
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (
+            datetime(2026, 6, 1, 10, 0, tzinfo=UTC).replace(tzinfo=None),
+            datetime(2026, 6, 2, 10, 0, tzinfo=UTC),
+        ),
+        (
+            datetime(2026, 6, 2, 10, 0, tzinfo=UTC),
+            datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+        ),
+    ],
+    ids=["naive-start", "inverted-range"],
+)
+async def test_synced_calendar_list_events_rejects_invalid_time_range(
+    harness: SyncedHarness, start: datetime, end: datetime
+) -> None:
+    """list_events rejects naive or inverted start/end bounds with ValueError."""
+    with pytest.raises(ValueError):
+        await harness.cal.list_events(start=start, end=end)
+
+
+def test_stateless_calendar_omits_sync_methods(harness: SyncedHarness) -> None:
+    """Stateless CalDavCalendar does not expose sync() or get_calendar()."""
     stateless = CalDavCalendar(harness.client, harness.collection_url)
-    with pytest.raises(ValueError, match="SyncCache"):
-        await stateless.sync()
-    with pytest.raises(ValueError, match="SyncCache"):
-        await stateless.get_calendar()
+    assert not hasattr(stateless, "sync")
+    assert not hasattr(stateless, "get_calendar")
 
 
 async def test_sqlite_sync_cache_async_context_manager(tmp_path: Path) -> None:

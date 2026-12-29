@@ -279,12 +279,16 @@ def validate_calendar_object(
     return _check_uids_and_components(vcal)
 
 
-def extract_calendar_uid(ics_data: str) -> str | None:
+def extract_calendar_uid(
+    ics_data: str, *, component_type: ICalComponent | None = None
+) -> str | None:
     """Lightweight UID extraction without full Pydantic Calendar model construction."""
     vcal = _parse_single_vcalendar(ics_data)
     if vcal is None:
         return None
-    _, uids = _extract_raw_uids(vcal)
+    comp_types, uids = _extract_raw_uids(vcal)
+    if component_type is not None and comp_types != {component_type}:
+        return None
     if not uids or any(u is None for u in uids) or len(set(uids)) != 1:
         return None
     return uids[0]
