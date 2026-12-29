@@ -42,7 +42,7 @@ CLI Command Reference & Usage Examples:
    - GET (Fetch Calendar Object Resource):
      $ icaldav client get URL [-u USER] [-p PASS] [--token TOKEN]
    - PUT (Upload Raw Calendar Object Resource File As-Is; does not validate or
-     add UID/DTSTAMP — use `icaldav calendar add-event/add-todo` for store-style writes):
+     add UID/DTSTAMP — use `icaldav calendar add-event/add-todo/add-journal` for store-style writes):
      $ icaldav client put URL FILE.ics [-u USER] [-p PASS] [--token TOKEN]
    - DELETE (Delete Calendar Resource):
      $ icaldav client delete URL [-u USER] [-p PASS] [--token TOKEN]
@@ -52,12 +52,14 @@ CLI Command Reference & Usage Examples:
      $ icaldav client multiget URL HREF [HREF ...]
 
 4. Calendar Commands (`calendar`):
-   Executes high-level `CalDavCalendar` event and to-do operations with typed
-   `ical` models (populating `UID`, UTC `DTSTAMP`, and conditional ETags).
+   Executes high-level `CalDavCalendar` event, to-do, and journal operations
+   with typed `ical` models (populating `UID`, UTC `DTSTAMP`, and conditional ETags).
    - Events: `list-events`, `add-event` (`--summary`/`--start` or `--file`),
      `edit-event`, `delete-event`
    - To-dos: `list-todos`, `add-todo` (`--summary` or `--file`),
      `edit-todo`, `delete-todo`
+   - Journals: `list-journals`, `add-journal` (`--summary` or `--file`),
+     `edit-journal`, `delete-journal`
 
 RFC References:
   - RFC 4918 Section 9.1: PROPFIND Method.
@@ -99,27 +101,30 @@ def build_parser() -> argparse.ArgumentParser:
         description="icaldav CLI — CalDAV server, client transport, and auth tools.",
     )
     subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
-    configure_auth_parser(
-        subparsers.add_parser(
-            "auth", help="Manage CalDAV server authentication credentials"
-        )
+    auth_parser = subparsers.add_parser(
+        "auth", help="Manage CalDAV server authentication credentials"
     )
+    auth_parser.set_defaults(_subparser=auth_parser)
+    configure_auth_parser(auth_parser)
+
     configure_serve_parser(
         subparsers.add_parser(
             "serve", help="Run the embeddable CalDavRouter HTTP web server"
         )
     )
-    configure_client_parser(
-        subparsers.add_parser(
-            "client", help="Execute low-level CalDavClient WebDAV and CalDAV operations"
-        )
+
+    client_parser = subparsers.add_parser(
+        "client", help="Execute low-level CalDavClient WebDAV and CalDAV operations"
     )
-    configure_calendar_parser(
-        subparsers.add_parser(
-            "calendar",
-            help="Create, list, edit, and delete typed events and todos via CalDavCalendar",
-        )
+    client_parser.set_defaults(_subparser=client_parser)
+    configure_client_parser(client_parser)
+
+    calendar_parser = subparsers.add_parser(
+        "calendar",
+        help="Create, list, edit, and delete typed events, todos, and journals via CalDavCalendar",
     )
+    calendar_parser.set_defaults(_subparser=calendar_parser)
+    configure_calendar_parser(calendar_parser)
     return parser
 
 

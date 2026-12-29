@@ -453,6 +453,9 @@ async def run_auth_async(args: argparse.Namespace) -> int:
     """
     handler = _AUTH_HANDLERS.get(args.auth_action)
     if handler is None:
+        subparser = getattr(args, "_subparser", None)
+        if isinstance(subparser, argparse.ArgumentParser):
+            subparser.print_help(sys.stderr)
         print("Error: Missing auth action. Use --help for usage.", file=sys.stderr)
         return 1
     return await handler(args)

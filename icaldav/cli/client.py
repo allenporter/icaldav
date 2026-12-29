@@ -110,8 +110,8 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
             "Upload a local .ics file verbatim via HTTP PUT without validating "
             "or populating RFC 5545 fields (such as UID, DTSTAMP, CREATED, or "
             "SEQUENCE). The uploaded file may not be valid iCalendar; use "
-            "'icaldav calendar add-event --file' or 'add-todo --file' for "
-            "store-style mutations."
+            "'icaldav calendar add-event --file', 'add-todo --file', or "
+            "'add-journal --file' for store-style mutations."
         ),
     )
     put_parser.add_argument("url", help="Target calendar resource URL")
@@ -471,6 +471,9 @@ async def run_client_async(args: argparse.Namespace) -> int:
     """
     handler = _CLIENT_HANDLERS.get(args.client_action)
     if handler is None:
+        subparser = getattr(args, "_subparser", None)
+        if isinstance(subparser, argparse.ArgumentParser):
+            subparser.print_help(sys.stderr)
         print("Error: Missing client action. Use --help for usage.", file=sys.stderr)
         return 1
 
