@@ -38,6 +38,10 @@ from icaldav.webdav.client.exceptions import (
 from icaldav.webdav.store.types import PropertyTag
 
 
+class CalDavNotFoundError(CalDavError):
+    """Exception raised when a target calendar resource or item is not found."""
+
+
 class CalDavUidConflictError(CalDavPreconditionError):
     """Precondition error for `CALDAV:no-uid-conflict` (RFC 4791 §5.3.2.1)."""
 
@@ -74,6 +78,7 @@ __all__ = [
     "CalDavLockError",
     "CalDavMultiStatusError",
     "CalDavNeedPrivilegesError",
+    "CalDavNotFoundError",
     "CalDavPreconditionError",
     "CalDavPropfindDepthError",
     "CalDavProtectedPropertyError",

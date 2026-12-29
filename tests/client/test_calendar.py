@@ -19,6 +19,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
     CalDavError,
     CalDavNeedPrivilegesError,
+    CalDavNotFoundError,
     CalDavPreconditionError,
 )
 from icaldav.client.resources import (
@@ -869,3 +870,52 @@ async def test_absolute_collection_rejects_cross_origin_server_href() -> None:
         cal = CalDavCalendar(client, str(server.make_url("/work/")))
         with pytest.raises(CalDavError, match="outside collection origin"):
             await cal.list_events()
+
+
+async def test_stateless_edit_and_delete_missing_targets_raise_not_found(
+    harness: CalendarHarness,
+) -> None:
+    """Stateless edit_event/delete_event raise CalDavNotFoundError on missing UID or 404 href."""
+    missing_href = f"{harness.collection_url}missing.ics"
+    with pytest.raises(CalDavNotFoundError, match="missing-uid"):
+        await harness.cal.edit_event(
+            "missing-uid", Event(uid="missing-uid", summary="Updated")
+        )
+    with pytest.raises(CalDavNotFoundError, match="missing.ics"):
+        await harness.cal.edit_event(
+            "missing-uid",
+            Event(uid="missing-uid", summary="Updated"),
+            href=missing_href,
+        )
+    with pytest.raises(CalDavNotFoundError, match="missing-uid"):
+        await harness.cal.delete_event("missing-uid")
+    with pytest.raises(CalDavNotFoundError, match="missing.ics"):
+        await harness.cal.delete_event("missing-uid", href=missing_href, etag='"e1"')
+
+
+async def test_stateless_edit_and_delete_propagate_non_404_http_errors() -> None:
+    """Non-404 HTTP errors (e.g. 500) propagate as ClientResponseError, not CalDavNotFoundError."""
+
+    async def boom(_req: web.Request) -> web.Response:
+        return web.Response(status=500, text="Server Error")
+
+    app = web.Application()
+    app.router.add_get("/work/{name}", boom)
+    app.router.add_delete("/work/{name}", boom)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/work/"))
+        cal = CalDavCalendar(client, url)
+        with pytest.raises(aiohttp.ClientResponseError) as get_err:
+            await cal.edit_event(
+                "u1", Event(uid="u1", summary="X"), href=f"{url}ev.ics"
+            )
+        assert get_err.value.status == 500
+
+        with pytest.raises(aiohttp.ClientResponseError) as del_err:
+            await cal.delete_event("u1", href=f"{url}ev.ics", etag='"e1"')
+        assert del_err.value.status == 500

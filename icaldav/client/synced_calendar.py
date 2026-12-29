@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TypeVar
 from urllib.parse import quote
 
+import aiohttp
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
@@ -22,7 +23,7 @@ from icaldav.client.commit import (
     fetch_strong_put_state,
     resolve_put_state,
 )
-from icaldav.client.exceptions import CalDavError
+from icaldav.client.exceptions import CalDavError, CalDavNotFoundError
 from icaldav.client.resources import (
     MutableComponentType,
     SerializedItem,
@@ -196,13 +197,13 @@ class SyncedCalDavCalendar:
             url = self._resolve_resource_url(href)
             res = await self.store.get_resource(ResourcePath.parse(url))
             if res is None:
-                raise CalDavError(
+                raise CalDavNotFoundError(
                     f"Resource {url!r} not found in local sync cache; run await cal.sync() first"
                 )
         else:
             found = await self._find_cached_by_uid(component_type, clean_uid)
             if found is None:
-                raise CalDavError(
+                raise CalDavNotFoundError(
                     f"{component_type} with UID {clean_uid!r} not found in local sync cache; "
                     "run await cal.sync() first"
                 )
@@ -260,7 +261,12 @@ class SyncedCalDavCalendar:
         )
 
     async def _delete_and_uncache(self, url: str, etag: str) -> None:
-        await self.client.delete_resource(url, etag=etag)
+        try:
+            await self.client.delete_resource(url, etag=etag)
+        except aiohttp.ClientResponseError as err:
+            if err.status == 404:
+                raise CalDavNotFoundError(f"Resource {url!r} not found") from err
+            raise
         await self.store.delete_resource(ResourcePath.parse(url))
 
     async def _edit_recur_item[T: (Event, Todo, Journal)](

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, TypeVar
 
+import aiohttp
 from ical.event import Event
 from ical.journal import Journal
 from ical.todo import Todo
@@ -14,7 +15,7 @@ from ical.types import Range
 
 from icaldav.client.client import CalDavClient
 from icaldav.client.commit import commit_edit_plan
-from icaldav.client.exceptions import CalDavError
+from icaldav.client.exceptions import CalDavError, CalDavNotFoundError
 from icaldav.client.resources import (
     MutableComponentType,
     SerializedItem,
@@ -133,11 +134,18 @@ class CalDavCalendar:
         caller_etag = validate_etag_arg(etag)
         if href is not None:
             url = self._resolve_resource_url(href)
-            ics_data, fetched_etag = await self.client.get_resource(url)
+            try:
+                ics_data, fetched_etag = await self.client.get_resource(url)
+            except aiohttp.ClientResponseError as err:
+                if err.status == 404:
+                    raise CalDavNotFoundError(f"Resource {url!r} not found") from err
+                raise
         else:
             found = await self._fetch_by_uid(component_type, clean_uid)
             if found is None:
-                raise CalDavError(f"{component_type} with UID {clean_uid!r} not found")
+                raise CalDavNotFoundError(
+                    f"{component_type} with UID {clean_uid!r} not found"
+                )
             url, fetched_etag, ics_data = found
         effective_etag = (
             caller_etag
@@ -223,6 +231,14 @@ class CalDavCalendar:
         target = committed.split if committed.split is not None else committed.primary
         return CalendarItem(href=target.url, etag=target.etag, item=target.item)
 
+    async def _delete_resource_checked(self, url: str, etag: str) -> None:
+        try:
+            await self.client.delete_resource(url, etag=etag)
+        except aiohttp.ClientResponseError as err:
+            if err.status == 404:
+                raise CalDavNotFoundError(f"Resource {url!r} not found") from err
+            raise
+
     async def _delete_recur_item(
         self,
         component_type: MutableComponentType,
@@ -236,8 +252,8 @@ class CalDavCalendar:
         clean_uid = validate_uid(uid)
         caller_etag = validate_etag_arg(etag)
         if recurrence_id is None and href is not None and caller_etag is not None:
-            await self.client.delete_resource(
-                self._resolve_resource_url(href), etag=caller_etag
+            await self._delete_resource_checked(
+                self._resolve_resource_url(href), caller_etag
             )
             return
 
@@ -252,7 +268,7 @@ class CalDavCalendar:
             recurrence_range=recurrence_range,
         )
         if updated_ics is None:
-            await self.client.delete_resource(target_url, etag=target_etag)
+            await self._delete_resource_checked(target_url, target_etag)
             return
 
         await self.client.put_resource(target_url, updated_ics, etag=target_etag)
