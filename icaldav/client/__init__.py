@@ -6,6 +6,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.client.discovery import CalendarInfo
 from icaldav.client.sync import CalDavSyncManager, SyncItemError, SyncPath, SyncResult
 from icaldav.client.synced_calendar import SyncedCalDavCalendar
+from icaldav.webdav.client.transport import RetryPolicy
 
 __all__ = [
     "CalDavCalendar",
@@ -13,6 +14,7 @@ __all__ = [
     "CalDavSyncManager",
     "CalendarInfo",
     "CalendarItem",
+    "RetryPolicy",
     "SyncItemError",
     "SyncPath",
     "SyncResult",

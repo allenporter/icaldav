@@ -15,8 +15,8 @@
 
 Import client, server, store, and WebDAV types from their subpackages:
 
-- `icaldav.client`: `CalDavClient`, `CalDavCalendar`, `SyncedCalDavCalendar`, `CalDavSyncManager`, `CalendarInfo`, `CalendarItem`, `SyncItemError`, `SyncPath`, `SyncResult`, plus submodules `exceptions`, `srv`, `sync`
-- `icaldav.webdav.client`: `WebDavClient`, `WebDavStreamResponse`, `AddMemberResult`, `LockResult`, `OptionsResult`, `RetryPolicy`
+- `icaldav.client`: `CalDavClient`, `CalDavCalendar`, `SyncedCalDavCalendar`, `CalDavSyncManager`, `CalendarInfo`, `CalendarItem`, `RetryPolicy`, `SyncItemError`, `SyncPath`, `SyncResult`, plus submodules `exceptions`, `srv`, `sync`
+- `icaldav.webdav.client`: `WebDavClient`, `WebDavStreamResponse`, `AddMemberResult`, `LockResult`, `OptionsResult`, `RetryPolicy`, plus submodules `auth`, `exceptions`
 - `icaldav.webdav.client.auth`: `BasicAuth`, `BearerAuth`, `DigestAuth`, `OAuthAuth`, `AuthStore`, `AuthProfile`, `probe_auth`, `authorize_url`, `exchange_code`, `fetch_code_from_callback`, `refresh_token`, `discover_oauth_config`, `auth_from_profile` (plus `AuthMethod`, `AuthProvider`, `AuthScheme`, `OAuthConfig`, `OAuthToken`, `DEFAULT_AUTH_PATH`, `KNOWN_OAUTH_ISSUERS`)
 - `icaldav.server`: `AsgiApp`, `CalDavRouter`, `CalendarLimits`, `HttpAuthConfig`, `MutationObserver`, `create_app`, `create_asgi_app`, `register_well_known_redirect`, `auth`, `policy`
 - `icaldav.webdav.server`: `AsgiApp`, `WebDavRouter`, `create_app`, `create_asgi_app`, `asgi`, `HttpAuthConfig`, `MutationObserver`, `WebDavPolicy`, `DefaultWebDavPolicy`, `WebDavExtensions`, `DavHttpError`, `DigestAlgorithm`, `DigestAuthProvider`, `DigestHa1Lookup`, `dict_basic_verifier`, `dict_bearer_verifier`, `dict_digest_verifier`

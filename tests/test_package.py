@@ -48,6 +48,7 @@ def test_store_type_exports() -> None:
                     "SyncResult",
                 ),
                 "icaldav.client.synced_calendar": ("SyncedCalDavCalendar",),
+                "icaldav.webdav.client.transport": ("RetryPolicy",),
             },
             ("exceptions", "srv", "sync"),
             id="client",
@@ -93,6 +94,21 @@ def test_store_type_exports() -> None:
             },
             ("principal", "sqlite_principal", "types"),
             id="store",
+        ),
+        pytest.param(
+            "icaldav.webdav.client",
+            {
+                "icaldav.webdav.client.client": (
+                    "AddMemberResult",
+                    "OptionsResult",
+                    "WebDavClient",
+                    "WebDavStreamResponse",
+                ),
+                "icaldav.webdav.client.lock": ("LockResult",),
+                "icaldav.webdav.client.transport": ("RetryPolicy",),
+            },
+            ("auth", "exceptions"),
+            id="webdav_client",
         ),
         pytest.param(
             "icaldav.webdav.server",

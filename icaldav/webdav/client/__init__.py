@@ -1,5 +1,6 @@
 """Self-contained asynchronous WebDAV client subpackage."""
 
+from icaldav.webdav.client import auth, exceptions
 from icaldav.webdav.client.client import (
     AddMemberResult,
     OptionsResult,
@@ -16,4 +17,6 @@ __all__ = [
     "RetryPolicy",
     "WebDavClient",
     "WebDavStreamResponse",
+    "auth",
+    "exceptions",
 ]

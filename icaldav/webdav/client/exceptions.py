@@ -237,3 +237,21 @@ def classify_dav_error(
     if status == 403:
         return None
     return WebDavPreconditionError(url=url, status=status, details=details)
+
+
+__all__ = [
+    "WEBDAV_ERROR_CLASSES",
+    "WebDavAuthError",
+    "WebDavError",
+    "WebDavLockError",
+    "WebDavMultiStatusError",
+    "WebDavNeedPrivilegesError",
+    "WebDavPreconditionError",
+    "WebDavPropfindDepthError",
+    "WebDavProtectedPropertyError",
+    "WebDavRedirectError",
+    "WebDavResponseTooLargeError",
+    "WebDavSyncTokenError",
+    "WebDavUnsupportedReportError",
+    "classify_dav_error",
+]
