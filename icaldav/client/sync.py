@@ -64,7 +64,7 @@ from icaldav.client.exceptions import (
     CalDavResponseTooLargeError,
 )
 from icaldav.engine.models import ReportResource
-from icaldav.store.cache import SyncCache
+from icaldav.store.cache import SyncCache, bind_sync_cache_origin
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.protocol import DavProp
 from icaldav.webdav.store.types import CollectionPath, ResourcePath, normalize_path
@@ -287,6 +287,12 @@ class CalDavSyncManager:
         self.collection_url = collection_url
         self.store = store
         self.collection_path = CollectionPath.parse(collection_url)
+        resolved_url = (
+            client.webdav.resolve_url(collection_url)
+            if isinstance(client, CalDavClient)
+            else collection_url
+        )
+        bind_sync_cache_origin(store, resolved_url)
         # In-memory map of canonical href -> ETag for malformed resources skipped during sync.
         # Avoids re-fetching unchanged broken items on ETag diff / empty-token resyncs.
         self._failed_etags: dict[str, str] = {}
