@@ -348,62 +348,53 @@ class CalDavSyncManager:
             self._failed_etags.pop(href, None)
         self._failed_etags.update(outcome.failed_etags)
 
-    async def _save_resources(
-        self,
-        items_to_save: Sequence[ReportResource],
-        local_etags_norm: dict[str, str],
-    ) -> _SaveOutcome:
-        """Validate items, persist valid resources, and clear any stored token on write failure."""
-        valid_items, outcome = _validate_sync_items(items_to_save, self.collection_path)
-        # Keep existing cached valid copies counted as unmodified when an update fails validation.
-        outcome.unchanged += sum(
-            1 for err in outcome.errors if err.href in local_etags_norm
-        )
-        try:
-            # TODO: Support batch store operations (save_resources / delete_resources) in SyncCache
-            for norm_href, resource in valid_items:
-                if norm_href not in local_etags_norm:
-                    outcome.added += 1
-                elif local_etags_norm[norm_href] != resource.etag:
-                    outcome.updated += 1
-                else:
-                    outcome.unchanged += 1
-                await self.store.save_resource(resource)
-                outcome.saved_hrefs.add(norm_href)
-        except BaseException:
-            await self._clear_sync_token_best_effort()
-            raise
-        return outcome
-
-    async def _fetch_and_save_resources(
+    async def _fetch_resources(
         self,
         hrefs_to_fetch: list[str],
-        local_etags_norm: dict[str, str],
         inline_items: Sequence[ReportResource],
-    ) -> _SaveOutcome:
-        """Batch-fetch missing payloads via calendar-multiget and save them with inline items."""
+    ) -> list[ReportResource]:
+        """Batch-fetch missing payloads via calendar-multiget before opening a cache write transaction."""
         items_to_save = list(inline_items)
-        # Fetch before entering write error handling so pre-write failures keep the stored token.
         if hrefs_to_fetch:
             fetched = await self.client.calendar_multiget(
                 self.collection_url, hrefs=hrefs_to_fetch
             )
             items_to_save.extend(item for item in fetched if item.ics_data is not None)
-        if not items_to_save:
-            return _SaveOutcome()
-        return await self._save_resources(items_to_save, local_etags_norm)
+        return items_to_save
 
-    async def _delete_resources(self, paths: Sequence[ResourcePath]) -> int:
-        """Delete removed resources from the sync cache, clearing any stored token on failure."""
+    async def _commit_sync_changes(
+        self,
+        items_to_save: Sequence[ReportResource],
+        to_delete: Sequence[ResourcePath],
+        local_etags_norm: dict[str, str],
+        new_token: str | None,
+    ) -> tuple[_SaveOutcome, int]:
+        """Validate and persist all sync cache updates and token in a single write transaction."""
+        valid_items, outcome = _validate_sync_items(items_to_save, self.collection_path)
+        # Keep existing cached valid copies counted as unmodified when an update fails validation.
+        outcome.unchanged += sum(
+            1 for err in outcome.errors if err.href in local_etags_norm
+        )
         deleted = 0
         try:
-            for path_to_del in paths:
-                if await self.store.delete_resource(path_to_del):
-                    deleted += 1
+            async with self.store.transaction(write=True):
+                for norm_href, resource in valid_items:
+                    if norm_href not in local_etags_norm:
+                        outcome.added += 1
+                    elif local_etags_norm[norm_href] != resource.etag:
+                        outcome.updated += 1
+                    else:
+                        outcome.unchanged += 1
+                    await self.store.save_resource(resource)
+                    outcome.saved_hrefs.add(norm_href)
+                for path_to_del in to_delete:
+                    if await self.store.delete_resource(path_to_del):
+                        deleted += 1
+                await self.store.set_sync_token(self.collection_path, new_token)
         except BaseException:
             await self._clear_sync_token_best_effort()
             raise
-        return deleted
+        return outcome, deleted
 
     async def _try_sync_collection(
         self, sync_token: str
@@ -491,14 +482,13 @@ class CalDavSyncManager:
                 if norm_key not in remote_paths and norm_key not in seen_deletes
             )
             cleared_failed.update(self._failed_etags.keys() - remote_paths)
-        outcome = await self._fetch_and_save_resources(
-            hrefs_to_fetch, local_etags_norm, inline_items
+        items_to_save = await self._fetch_resources(hrefs_to_fetch, inline_items)
+        new_token = (page.sync_token or "").strip() or None
+        outcome, deleted = await self._commit_sync_changes(
+            items_to_save, to_delete, local_etags_norm, new_token
         )
-        deleted = await self._delete_resources(to_delete)
 
         unmodified = max(0, len(local_etags_norm) - outcome.updated - deleted)
-        new_token = (page.sync_token or "").strip() or None
-        await self.store.set_sync_token(self.collection_path, new_token)
         self._update_failed_etags(cleared_failed, outcome)
 
         return SyncResult(
@@ -522,11 +512,11 @@ class CalDavSyncManager:
         to_fetch, to_delete, unmodified, cleared_failed = _diff_propfind_items(
             items, local_etags_norm, self._failed_etags, self.collection_path
         )
-        outcome = await self._fetch_and_save_resources(to_fetch, local_etags_norm, ())
-        deleted = await self._delete_resources(to_delete)
-
+        items_to_save = await self._fetch_resources(to_fetch, ())
         # Clear any prior token so ETag diffing never leaves a stale token behind.
-        await self.store.set_sync_token(self.collection_path, None)
+        outcome, deleted = await self._commit_sync_changes(
+            items_to_save, to_delete, local_etags_norm, None
+        )
         self._update_failed_etags(cleared_failed, outcome)
 
         return SyncResult(
