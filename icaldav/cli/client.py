@@ -125,7 +125,7 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
 
 
 def _require_tls_for_url(url: str, *, allow_insecure_http: bool) -> bool:
-    """Return whether HTTP Basic Auth should enforce HTTPS for `url`."""
+    """Return whether TLS should be enforced for client credentials on `url`."""
     if allow_insecure_http:
         return False
     parsed = urlsplit(url)
@@ -171,7 +171,7 @@ def _resolve_cli_auth(
             raise ValueError("Specify either --username and --password OR --token.")
         if not cli_token.strip():
             raise ValueError("--token must not be empty.")
-        return BearerAuth(cli_token)
+        return BearerAuth(cli_token, require_tls=require_tls)
     if cli_user is not None or cli_pass is not None:
         return _resolve_basic_cli_auth(cli_user, cli_pass, require_tls=require_tls)
     return None
@@ -184,7 +184,7 @@ def _resolve_env_auth(*, require_tls: bool) -> AuthProvider | None:
         # Ambient ICALDAV_TOKEN takes precedence over Basic env vars.
         if not env_token.strip():
             raise ValueError("ICALDAV_TOKEN must not be empty.")
-        return BearerAuth(env_token)
+        return BearerAuth(env_token, require_tls=require_tls)
     env_user = os.environ.get("ICALDAV_USERNAME") or None
     env_pass = os.environ.get("ICALDAV_PASSWORD") or None
     if bool(env_user) != bool(env_pass):

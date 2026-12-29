@@ -822,7 +822,7 @@ async def test_client_oauth_refresh_preserves_caller_owned_session() -> None:
         work_url = str(server.make_url("/work"))
         profile = _expired_oauth_profile(server)
         async with CalDavClient(
-            session=shared_session, auth=OAuthAuth(profile)
+            session=shared_session, auth=OAuthAuth(profile, require_tls=False)
         ) as client:
             await client.propfind(work_url, depth=0)
             assert shared_session.closed is False
@@ -845,7 +845,9 @@ async def test_client_owned_session_sends_refreshed_token() -> None:
     app, _, seen_auth = _make_oauth_app()
 
     async with TestServer(app) as server:
-        async with CalDavClient(auth=OAuthAuth(_expired_oauth_profile(server))) as c:
+        async with CalDavClient(
+            auth=OAuthAuth(_expired_oauth_profile(server), require_tls=False)
+        ) as c:
             await c.propfind(str(server.make_url("/work")), depth=0)
 
     assert seen_auth == ["Bearer access-1"]
@@ -859,7 +861,8 @@ async def test_client_caller_closed_session_raises_without_refresh() -> None:
         session = aiohttp.ClientSession()
         await session.close()
         client = CalDavClient(
-            session=session, auth=OAuthAuth(_expired_oauth_profile(server))
+            session=session,
+            auth=OAuthAuth(_expired_oauth_profile(server), require_tls=False),
         )
         with pytest.raises(RuntimeError, match="closed"):
             await client.propfind(str(server.make_url("/work")), depth=0)
@@ -878,7 +881,8 @@ async def test_client_concurrent_oauth_refresh_single_flight() -> None:
     async with TestServer(app) as server, TestClient(server) as test_client:
         url = str(server.make_url("/work"))
         async with CalDavClient(
-            session=test_client.session, auth=OAuthAuth(_expired_oauth_profile(server))
+            session=test_client.session,
+            auth=OAuthAuth(_expired_oauth_profile(server), require_tls=False),
         ) as client:
             leader = asyncio.create_task(client.propfind(url, depth=0))
             await entered_refresh.wait()
@@ -908,7 +912,7 @@ async def test_client_per_request_auth_headers_and_override() -> None:
     async with TestServer(app) as server:
         url = str(server.make_url("/work"))
         basic_auth = BasicAuth("alice", "secret", require_tls=False)
-        bearer_auth = BearerAuth("tok-123")
+        bearer_auth = BearerAuth("tok-123", require_tls=False)
         oauth_auth = OAuthAuth(
             AuthProfile(
                 server_url=url,
@@ -916,7 +920,8 @@ async def test_client_per_request_auth_headers_and_override() -> None:
                 refresh_token="rt-1",
                 token_uri=str(server.make_url("/isolated-token")),
                 token_expires_at=0.0,
-            )
+            ),
+            require_tls=False,
         )
 
         # Lowercase default Authorization header is overridden per request and
@@ -967,7 +972,7 @@ async def test_client_persists_rotated_refresh_token_to_auth_store(
 
         async with CalDavClient(
             session=test_client.session,
-            auth=OAuthAuth(profile, store=store),
+            auth=OAuthAuth(profile, store=store, require_tls=False),
         ) as client:
             await client.propfind(url, depth=0)
 

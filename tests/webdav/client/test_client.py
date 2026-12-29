@@ -1604,7 +1604,7 @@ async def test_transport_cross_origin_redirect_strips_sensitive_headers_and_bloc
         async with _webdav_client(
             redirect_handler,
             method="*",
-            auth=BearerAuth("secret-tok"),
+            auth=BearerAuth("secret-tok", require_tls=False),
         ) as (client, url, _session):
             async with client.open_get(
                 url,

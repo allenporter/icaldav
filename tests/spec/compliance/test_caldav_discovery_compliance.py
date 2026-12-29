@@ -1142,7 +1142,7 @@ async def test_i_discovery_006_client_preserves_propfind_depth_and_auth_across_r
     app.router.add_route("PROPFIND", "/homes/alice/", handle_home)
     app.router.add_route("PROPFIND", "/homes/alice/v2/", handle_home_v2)
 
-    auth = BearerAuth("tok-123")
+    auth = BearerAuth("tok-123", require_tls=False)
     async with (
         TestServer(app) as server,
         TestClient(server) as test_client,
@@ -1233,7 +1233,8 @@ async def test_i_discovery_006_cross_origin_a_to_b_to_a_strips_auth_permanently(
             TestServer(a_app) as a_server,
             TestClient(a_server) as test_client,
             CalDavClient(
-                session=test_client.session, auth=BearerAuth("secret-tok")
+                session=test_client.session,
+                auth=BearerAuth("secret-tok", require_tls=False),
             ) as client,
         ):
             base = str(a_server.make_url("")).rstrip("/")
@@ -1299,7 +1300,8 @@ async def test_i_discovery_006_rejects_unsafe_or_invalid_redirects(
         TestServer(app) as server,
         TestClient(server) as test_client,
         CalDavClient(
-            session=test_client.session, auth=BearerAuth("secret-tok")
+            session=test_client.session,
+            auth=BearerAuth("secret-tok", require_tls=False),
         ) as client,
     ):
         base = str(server.make_url("")).rstrip("/")
@@ -1397,7 +1399,9 @@ async def test_i_discovery_006_rejects_https_downgrade(
             aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(ssl=client_ssl)
             ) as session,
-            CalDavClient(session=session, auth=BearerAuth("secret-tok")) as client,
+            CalDavClient(
+                session=session, auth=BearerAuth("secret-tok", require_tls=False)
+            ) as client,
         ):
             http_downgrade_target = f"http://127.0.0.1:{http_server.port}/downgrade/"
             tls_redirect_target = f"https://127.0.0.1:{tls_server.port}/dav/"

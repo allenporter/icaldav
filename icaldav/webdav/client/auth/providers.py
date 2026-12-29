@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import AsyncIterable, Mapping
 from contextlib import AsyncExitStack
 from typing import Protocol, runtime_checkable
-from urllib.parse import urlsplit
 
 import aiohttp
 from yarl import URL
@@ -14,13 +13,7 @@ from yarl import URL
 from icaldav.webdav.client.auth.models import AuthProfile, AuthScheme
 from icaldav.webdav.client.auth.oauth.session import _refresh_access_token
 from icaldav.webdav.client.auth.store import AuthStore
-from icaldav.webdav.client.exceptions import WebDavAuthError
-from icaldav.webdav.client.redirects import (
-    BuildRequestKwargs,
-    send_with_safe_redirects,
-    set_header,
-)
-from icaldav.webdav.protocol import HttpHeader
+from icaldav.webdav.client.redirects import BuildRequestKwargs
 
 __all__ = [
     "AuthProvider",
@@ -33,18 +26,18 @@ __all__ = [
 
 
 class AuthProvider(Protocol):
-    """Protocol supplying per-request HTTP Authorization header values."""
+    """Protocol for async authentication providers (Basic, Bearer, OAuth 2.0, etc.)."""
 
     async def get_auth_header(
         self, session: aiohttp.ClientSession | None = None
     ) -> str | None:
-        """Return the Authorization header value for a request, or None."""
+        """Return the Authorization header value (e.g. 'Basic ...' or 'Bearer ...')."""
         ...
 
 
 @runtime_checkable
 class RequestAuthHandler(Protocol):
-    """Optional auth hook for providers needing URL checks or challenge-response flows."""
+    """Protocol for auth providers that manage request/challenge cycles (e.g. Digest)."""
 
     async def send_request(
         self,
@@ -83,45 +76,18 @@ class BasicAuth:
         """Return the pre-encoded Basic Authorization header value."""
         return self._header
 
-    async def send_request(
-        self,
-        session: aiohttp.ClientSession,
-        method: str,
-        url: str | URL,
-        *,
-        headers: Mapping[str, str] | None,
-        data: bytes | str | AsyncIterable[bytes] | None,
-        allow_redirects: bool,
-        replayable: bool,
-        build_kwargs: BuildRequestKwargs,
-    ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
-        """Enforce `require_tls` and send the request with Basic credentials."""
-        del replayable
-        if self.require_tls and urlsplit(str(url)).scheme.lower() != "https":
-            raise WebDavAuthError(
-                url=str(url),
-                status=0,
-                message="Refusing to send HTTP Basic credentials over non-HTTPS URL",
-            )
-        req_headers = dict(headers) if headers else {}
-        set_header(req_headers, HttpHeader.AUTHORIZATION, self._header)
-        return await send_with_safe_redirects(
-            session,
-            method,
-            url,
-            headers=req_headers,
-            data=data,
-            allow_redirects=allow_redirects,
-            build_kwargs=build_kwargs,
-        )
-
 
 class BearerAuth:
-    """Static OAuth 2.0 Bearer token provider (RFC 6750)."""
+    """Static OAuth 2.0 Bearer token provider (RFC 6750).
 
-    def __init__(self, token: str) -> None:
+    `require_tls` defaults to `True` so bearer tokens are refused on non-HTTPS
+    URLs; set `require_tls=False` explicitly only for local loopback tests.
+    """
+
+    def __init__(self, token: str, *, require_tls: bool = True) -> None:
         """Initialize a static Bearer token provider."""
         self._header = f"Bearer {token}"
+        self.require_tls = require_tls
 
     async def get_auth_header(
         self, session: aiohttp.ClientSession | None = None
@@ -131,17 +97,24 @@ class BearerAuth:
 
 
 class OAuthAuth:
-    """OAuth 2.0 provider with single-flight token refresh and optional AuthStore persistence."""
+    """OAuth 2.0 provider with single-flight token refresh and optional AuthStore persistence.
+
+    `require_tls` defaults to `True` so OAuth bearer tokens are refused on
+    non-HTTPS URLs; set `require_tls=False` explicitly only for local loopback tests.
+    """
 
     def __init__(
         self,
         profile: AuthProfile,
         store: AuthStore | None = None,
+        *,
+        require_tls: bool = True,
     ) -> None:
         """Initialize an OAuth provider backed by `profile` and optional `store`."""
         self.profile = profile
         self._store = store
         self._lock = asyncio.Lock()
+        self.require_tls = require_tls
 
     async def get_access_token(
         self, session: aiohttp.ClientSession | None = None
@@ -192,12 +165,13 @@ def auth_from_profile(
 ) -> AuthProvider | None:
     """Construct an AuthProvider from a stored AuthProfile, or None if no credentials.
 
-    `require_tls` applies to `BasicAuth` profiles and defaults to `True`.
+    `require_tls` applies to `BasicAuth`, `BearerAuth`, and `OAuthAuth` profiles
+    and defaults to `True`.
     """
     if profile.auth_type == AuthScheme.OAUTH:
-        return OAuthAuth(profile, store=store)
+        return OAuthAuth(profile, store=store, require_tls=require_tls)
     if profile.auth_type == AuthScheme.BEARER and profile.token:
-        return BearerAuth(profile.token)
-    if profile.username and profile.password:
+        return BearerAuth(profile.token, require_tls=require_tls)
+    if profile.username and profile.password is not None:
         return BasicAuth(profile.username, profile.password, require_tls=require_tls)
     return None

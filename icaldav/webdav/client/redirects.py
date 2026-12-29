@@ -122,6 +122,20 @@ def _prepare_redirect_hop(
     return method, next_headers, data
 
 
+def effective_request_url(session: aiohttp.ClientSession, url: str | URL) -> str | URL:
+    """Resolve `url` against `session._base_url` when `url` is relative, preserving encoding."""
+    if isinstance(url, URL):
+        if url.is_absolute():
+            return url
+    elif urlsplit(url).scheme:
+        return url
+    # aiohttp.ClientSession exposes no public base_url property; mirror _build_url().
+    base_url = session._base_url
+    if base_url is not None:
+        return urljoin(str(base_url), str(url))
+    return url
+
+
 async def send_with_safe_redirects(
     session: aiohttp.ClientSession,
     method: str,
@@ -133,7 +147,8 @@ async def send_with_safe_redirects(
     build_kwargs: BuildRequestKwargs,
 ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
     """Execute an HTTP request while enforcing sticky HTTPS and cross-origin redirect safety."""
-    cur_method, cur_url, cur_headers, cur_data = method, url, headers, data
+    cur_method, cur_headers, cur_data = method, headers, data
+    cur_url: str | URL = effective_request_url(session, url)
     cur_origin = url_origin(cur_url)
     require_https = cur_origin is not None and cur_origin[0] == "https"
     for hop in range(_MAX_REDIRECTS + 1):

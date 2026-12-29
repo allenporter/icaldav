@@ -19,14 +19,24 @@ import aiohttp
 from yarl import URL
 
 from icaldav.webdav.client.auth import AuthProvider
-from icaldav.webdav.client.auth.providers import RequestAuthHandler
+from icaldav.webdav.client.auth.providers import (
+    BasicAuth,
+    BearerAuth,
+    OAuthAuth,
+    RequestAuthHandler,
+)
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavPreconditionError,
     WebDavResponseTooLargeError,
     classify_dav_error,
 )
-from icaldav.webdav.client.redirects import send_with_safe_redirects, set_header
+from icaldav.webdav.client.redirects import (
+    effective_request_url,
+    send_with_safe_redirects,
+    set_header,
+    url_origin,
+)
 from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType, format_etag
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import parse_dav_error
@@ -395,11 +405,12 @@ class WebDavTransport:
         send_auth: bool,
         replayable: bool,
     ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
+        resolved_url = effective_request_url(session, url)
         if send_auth and isinstance(self.auth, RequestAuthHandler):
             return await self.auth.send_request(
                 session,
                 method,
-                url,
+                resolved_url,
                 headers=headers,
                 data=data,
                 allow_redirects=allow_redirects,
@@ -408,13 +419,27 @@ class WebDavTransport:
             )
         req_headers = dict(headers) if headers else {}
         if send_auth and self.auth is not None:
+            if (
+                isinstance(self.auth, (BasicAuth, BearerAuth, OAuthAuth))
+                and self.auth.require_tls
+            ):
+                origin = url_origin(resolved_url)
+                if origin is None or origin[0] != "https":
+                    raise WebDavAuthError(
+                        url=str(resolved_url),
+                        status=0,
+                        message=(
+                            f"Refusing to send {type(self.auth).__name__} credentials "
+                            "over non-HTTPS URL; pass require_tls=False for local HTTP development"
+                        ),
+                    )
             auth_header = await self.auth.get_auth_header(session=session)
             if auth_header:
                 set_header(req_headers, HttpHeader.AUTHORIZATION, auth_header)
         return await send_with_safe_redirects(
             session,
             method,
-            url,
+            resolved_url,
             headers=req_headers,
             data=data,
             allow_redirects=allow_redirects,
