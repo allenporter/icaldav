@@ -57,7 +57,7 @@ sections:
     covers: ["4.1"]
     requirements:
       - id: "REQ-5689-4-1"
-        summary: "Must support creating CalDAV calendar collections via extended MKCOL with DAV:resourcetype containing DAV:collection and CALDAV:calendar, achieving parity with MKCALENDAR (note: RFC 5689 §4.1 prose writes CALDAV:calendar-collection per IETF Errata 2117, while §4.1.1 and RFC 4791 use CALDAV:calendar)."
+        summary: "Must support creating CalDAV calendar collections via extended MKCOL with DAV:resourcetype containing DAV:collection and CALDAV:calendar, achieving parity with MKCALENDAR (RFC 5689 §4.1 prose erroneously writes CALDAV:calendar-collection, corrected to CALDAV:calendar by IETF Errata 2117, matching §4.1.1 and RFC 4791 §4.2)."
         status: "not_implemented"
         maturity: "not_implemented"
         details: "Not yet implemented. Requires wiring a CalDAV collection-creation hook into WebDavExtensions so extended MKCOL with CALDAV:calendar validates CalDAV properties and location rules identically to MKCALENDAR."
