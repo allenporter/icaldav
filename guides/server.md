@@ -29,17 +29,18 @@ To serve CalDAV under a prefix such as `/dav` inside an existing `aiohttp` appli
 ```python
 from aiohttp import web
 
-from icaldav.server import create_app
+from icaldav.server import create_app, register_well_known_redirect
 from icaldav.store import MemoryStore
 
 parent = web.Application()
 caldav_app = create_app(MemoryStore(), default_user="user", base_path="/dav")
 parent.add_subapp("/dav", caldav_app)
+register_well_known_redirect(parent, "/dav")
 ```
 
 `base_path` prefixes outbound `<DAV:href>` values and the `/.well-known/caldav` redirect target while keeping store and ACL keys canonical. `normalize_base_path` strips trailing slashes automatically. `aiohttp`'s `add_subapp` does not match prefixes containing spaces, so use a plain path-absolute prefix without spaces.
 
-Native clients (Apple Calendar, Thunderbird, DAVx⁵) probe `/.well-known/caldav` at the **domain root**. Because `add_subapp("/dav", ...)` (and ASGI `app.mount("/dav", ...)`) only receives requests under `/dav/...`, add a `301` redirect from `/.well-known/caldav` to `/dav/` in your parent application or reverse proxy if you want domain-root autodiscovery.
+Native clients (Apple Calendar, Thunderbird, DAVx⁵) probe `/.well-known/caldav` at the **domain root**. `register_well_known_redirect(parent, "/dav")` wires the domain-root `301` redirect to `/dav/` on your parent `aiohttp` app (returning `405` on non-discovery methods per RFC 6764 §5). For ASGI mounts (`app.mount("/dav", ...)`), add the equivalent `/.well-known/caldav` -> `/dav/` redirect in your host ASGI app or reverse proxy.
 
 ### Mounting in ASGI 3.0 (FastAPI / Starlette)
 

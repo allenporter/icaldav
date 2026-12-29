@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.engine.limits import CalendarLimits
+from icaldav.protocol import WELL_KNOWN_CALDAV
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
 from icaldav.server.extensions import build_caldav_extensions
@@ -84,6 +85,16 @@ def _validate_request_collection_segments(
     _check_destination_segments(request, base_path)
 
 
+_WELL_KNOWN_METHODS = frozenset(
+    {
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+        HttpMethod.OPTIONS,
+        HttpMethod.PROPFIND,
+    }
+)
+
+
 async def _handle_well_known_middleware_request(
     collection_handler: CollectionHandler,
     well_known_handler: Handler,
@@ -101,12 +112,7 @@ async def _handle_well_known_middleware_request(
         # Only /.well-known/caldav is mapped; unmapped paths return 404 rather
         # than a 405 advertising methods that are rejected (RFC 9110 §15.5.6).
         return web.Response(status=404, text="Not Found")
-    if request.method in (
-        HttpMethod.GET,
-        HttpMethod.HEAD,
-        HttpMethod.OPTIONS,
-        HttpMethod.PROPFIND,
-    ):
+    if request.method in _WELL_KNOWN_METHODS:
         return await well_known_handler(request)
     return web.Response(
         status=405,
@@ -459,3 +465,28 @@ def create_asgi_app(
         timezone_service_urls=timezone_service_urls,
         reject_unknown_timezones=reject_unknown_timezones,
     ).create_asgi_app()
+
+
+def register_well_known_redirect(app: web.Application, base_path: str) -> None:
+    """Register domain-root `/.well-known/caldav` 301 redirects on a parent `aiohttp` app.
+
+    When mounting `create_app(..., base_path="/dav")` via `parent.add_subapp("/dav", app)`,
+    call `register_well_known_redirect(parent, "/dav")` so RFC 6764 domain-root
+    autodiscovery probes (`GET`, `HEAD`, `OPTIONS`, `PROPFIND`) redirect permanently
+    to `"/dav/"` while disallowed methods receive `405 Method Not Allowed`.
+    Raises `ValueError` if `base_path` is invalid.
+    """
+    normalized = normalize_base_path(base_path)
+    target = quote(f"{normalized}/", safe="/")
+
+    async def _well_known_redirect(request: web.Request) -> web.Response:
+        if request.method in _WELL_KNOWN_METHODS:
+            return web.Response(status=301, headers={HttpHeader.LOCATION: target})
+        return web.Response(
+            status=405,
+            text="Method Not Allowed",
+            headers={HttpHeader.ALLOW: ALLOW_WELL_KNOWN},
+        )
+
+    app.router.add_route("*", WELL_KNOWN_CALDAV, _well_known_redirect)
+    app.router.add_route("*", f"{WELL_KNOWN_CALDAV}/", _well_known_redirect)

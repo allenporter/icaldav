@@ -61,6 +61,7 @@ def test_store_type_exports() -> None:
                     "CalDavRouter",
                     "create_app",
                     "create_asgi_app",
+                    "register_well_known_redirect",
                 ),
                 "icaldav.webdav.server.asgi": ("AsgiApp",),
                 "icaldav.webdav.server.observers": ("MutationObserver",),

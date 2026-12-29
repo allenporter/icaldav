@@ -13,11 +13,17 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.client import CalDavClient
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.protocol import CALDAV, CalDavProp
-from icaldav.server import CalendarLimits, MutationObserver
+from icaldav.server import (
+    CalendarLimits,
+    MutationObserver,
+    register_well_known_redirect,
+)
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
+from icaldav.server.handlers.collection import ALLOW_WELL_KNOWN
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import MemoryPrincipalStore
@@ -1712,3 +1718,59 @@ async def test_slashless_collection_content_location_header(backend: str) -> Non
     finally:
         await p_store.close()
         await store.close()
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "PROPFIND"])
+@pytest.mark.parametrize("path", ["/.well-known/caldav", "/.well-known/caldav/"])
+async def test_register_well_known_redirect_discovery_methods(
+    method: str, path: str
+) -> None:
+    """register_well_known_redirect redirects RFC 6764 discovery methods permanently."""
+    parent = web.Application()
+    register_well_known_redirect(parent, "/dav/")
+    async with TestClient(TestServer(parent)) as client:
+        resp = await client.request(method, path, allow_redirects=False)
+        assert resp.status == 301
+        assert resp.headers["Location"] == "/dav/"
+        assert await resp.read() == b""
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "MKCOL", "MKCALENDAR"])
+async def test_register_well_known_redirect_rejects_non_discovery_methods(
+    method: str,
+) -> None:
+    """register_well_known_redirect returns 405 with Allow header on non-discovery methods."""
+    parent = web.Application()
+    register_well_known_redirect(parent, "/dav")
+    async with TestClient(TestServer(parent)) as client:
+        resp = await client.request(
+            method, "/.well-known/caldav", allow_redirects=False
+        )
+        assert resp.status == 405
+        assert resp.headers["Allow"] == ALLOW_WELL_KNOWN
+
+
+async def test_register_well_known_redirect_end_to_end_discovery() -> None:
+    """CalDavClient.discover_calendars discovers calendars from domain root via /dav mount."""
+    parent = web.Application()
+    caldav_app = create_app(MemoryStore(), default_user="user", base_path="/dav")
+    parent.add_subapp("/dav", caldav_app)
+    register_well_known_redirect(parent, "/dav")
+
+    async with TestServer(parent) as server, CalDavClient() as client:
+        base_url = str(server.make_url("/")).rstrip("/")
+        await client.mkcalendar(f"{base_url}/dav/work/", displayname="Work")
+        calendars = await client.discover_calendars(base_url)
+
+    assert len(calendars) == 1
+    assert calendars[0].url == f"{base_url}/dav/work/"
+    assert calendars[0].displayname == "Work"
+
+
+@pytest.mark.parametrize("bad_base_path", ["dav", "/dav//sub", "/../dav", "/dav?x=1"])
+def test_register_well_known_redirect_rejects_invalid_base_path(
+    bad_base_path: str,
+) -> None:
+    """register_well_known_redirect fails fast on invalid base_path values."""
+    with pytest.raises(ValueError, match="base_path"):
+        register_well_known_redirect(web.Application(), bad_base_path)
