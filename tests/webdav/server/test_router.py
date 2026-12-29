@@ -162,10 +162,10 @@ async def test_router_closes_sync_principal_store_on_cleanup() -> None:
 @pytest.mark.parametrize(
     ("storage", "expected_dav"),
     [
-        (MemoryWebDavStore(), "1"),
+        (MemoryWebDavStore(), "1, extended-mkcol"),
         (
             WebDavStorage(files=MemoryWebDavStore(), locks=MemoryLockStore()),
-            "1, 2",
+            "1, 2, extended-mkcol",
         ),
     ],
 )
@@ -206,7 +206,7 @@ async def test_options_acl_enforces_read_and_advertises_access_control(
     )
     resp = await client.options("/")
     assert resp.status == 200
-    assert resp.headers["DAV"] == "1, access-control"
+    assert resp.headers["DAV"] == "1, access-control, extended-mkcol"
     assert "GET" in resp.headers["Allow"]
 
 
