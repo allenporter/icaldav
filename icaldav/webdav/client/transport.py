@@ -357,6 +357,12 @@ class WebDavTransport:
         self.retry_policy = retry_policy
         self._error_classes = dict(error_classes) if error_classes is not None else None
 
+    def resolve_url(self, url: str) -> str:
+        """Resolve a relative `url` against the configured session `base_url`, if any."""
+        if self._session is None:
+            return url
+        return str(effective_request_url(self._session, url))
+
     async def read_xml_body(self, resp: aiohttp.ClientResponse) -> bytes:
         """Read an XML response body enforcing `max_xml_response_bytes` when set."""
         if self._max_xml_response_bytes is None:

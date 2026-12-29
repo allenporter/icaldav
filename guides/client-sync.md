@@ -93,7 +93,7 @@ base_url = endpoints[0].url
 
 Real-world CalDAV servers disagree on server-side `calendar-query` filtering and recurrence expansion. `SyncedCalDavCalendar(client, collection_url, cache)` trades modest local SQLite disk space to pull raw `.ics` objects incrementally, serve `get_calendar()`, `list_*()`, and `get_*()` locally without extra network round-trips, and evaluate timelines locally in Python via `ical` (delegating sync to an internal `CalDavSyncManager`, which you can also instantiate directly for pull-only sync):
 
-- Use `SQLiteSyncCache("calendar_cache.db")` for persistent caching across restarts.
+- Use `SQLiteSyncCache("calendar_cache.db")` for persistent caching across restarts. When sharing one `SQLiteSyncCache` across multiple servers, scope each server with `cache.for_origin(url)` (or `SQLiteSyncCache("calendar_cache.db", origin=url)`) so identical remote paths like `/calendars/personal/` do not collide.
 - Use `MemorySyncCache()` (SQLite `:memory:`) for tests and short-lived processes.
 
 On each `sync()` call, `CalDavSyncManager` tries RFC 6578 `sync-collection` first (with `auto_paginate=True`). If the server rejects an expired `DAV:sync-token` (`DAV:valid-sync-token`), the manager automatically clears the stored token, retries once with an empty token, and prunes stale cached entries. If the server does not support RFC 6578, it falls back automatically to `PROPFIND` (`Depth: 1`) ETag diffing plus batched `calendar-multiget` fetches. Auth errors (`CalDavAuthError`), response-size errors, non-sync precondition errors, and `5xx` HTTP errors propagate instead of falling back; see [Server Compatibility](compatibility.md) for the exact matrix. Pass `force_full_sync=True` to bypass any stored token and force the ETag diff path.

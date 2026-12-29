@@ -2251,3 +2251,36 @@ async def test_sync_rolls_back_batch_atomically_on_write_failure(
         "/work/event1.ics"
     }
     assert await harness.local_store.get_sync_token("/work") is None
+
+
+async def test_sync_manager_enforces_origin_scoping_on_shared_cache() -> None:
+    """Sharing an unscoped or mismatched cache across origins fails fast; for_origin() works."""
+    async with CalDavClient() as client, MemorySyncCache() as cache:
+        CalDavSyncManager(client, "https://a.example/work/", cache)
+        # Same origin (different default port spelling / path) is allowed on the same unscoped cache.
+        CalDavSyncManager(client, "https://A.Example:443/personal/", cache)
+        with pytest.raises(ValueError, match="for_origin"):
+            CalDavSyncManager(client, "https://b.example/work/", cache)
+
+    async with CalDavClient() as client, MemorySyncCache() as shared:
+        scoped_a = shared.for_origin("https://a.example")
+        scoped_b = shared.for_origin("https://b.example")
+        CalDavSyncManager(client, "https://a.example/work/", scoped_a)
+        CalDavSyncManager(client, "https://b.example/work/", scoped_b)
+        with pytest.raises(ValueError, match="scoped to origin"):
+            CalDavSyncManager(client, "https://b.example/work/", scoped_a)
+
+    # Relative collection_url resolves against ClientSession(base_url=...).
+    async with (
+        aiohttp.ClientSession(base_url="https://a.example") as session_a,
+        aiohttp.ClientSession(base_url="https://b.example") as session_b,
+        CalDavClient(session=session_a) as client_a,
+        CalDavClient(session=session_b) as client_b,
+        MemorySyncCache() as cache,
+    ):
+        CalDavSyncManager(client_a, "/work/", cache)
+        with pytest.raises(ValueError, match="for_origin"):
+            CalDavSyncManager(client_b, "/work/", cache)
+        scoped_a = cache.for_origin("https://a.example")
+        with pytest.raises(ValueError, match="scoped to origin"):
+            CalDavSyncManager(client_b, "/work/", scoped_a)
