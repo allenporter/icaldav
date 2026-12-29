@@ -11,7 +11,7 @@ import pytest
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import create_app as create_caldav_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarStore, CollectionKind, PrincipalInfo
 from icaldav.webdav.protocol import DAV, DavError, DavProp, qname
@@ -708,7 +708,7 @@ async def test_quota_propfind_denied_without_auth_or_privilege(
     await store.create_collection(
         CollectionPath(path="/calendars"), kind=CollectionKind.COLLECTION
     )
-    principals = InMemoryPrincipalStore(
+    principals = MemoryPrincipalStore(
         [
             PrincipalInfo(
                 user_id="alice",
