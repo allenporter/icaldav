@@ -5,13 +5,17 @@ from __future__ import annotations
 import hashlib
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.webdav.auth import parse_www_authenticate
+from icaldav.webdav.server.auth import HttpAuthConfig
 from icaldav.webdav.server.digest_auth import (
     DigestAlgorithm,
     DigestAuthProvider,
     dict_digest_verifier,
 )
+from icaldav.webdav.server.router import create_app
+from icaldav.webdav.store.memory import MemoryWebDavStore
 
 
 def _escape_qs(value: str) -> str:
@@ -447,3 +451,193 @@ async def test_digest_eviction_watermark_does_not_poison_same_tick_nonce() -> No
         chal2, username="alice", password="secret", method="GET", uri="/", nc="00000002"
     )
     assert (await provider.authenticate("GET", "/", creds2_next)).user_id == "alice"
+
+
+def test_dict_digest_verifier_rejects_nfc_collision() -> None:
+    """Distinct keys normalizing to the same NFC username raise ValueError."""
+    with pytest.raises(ValueError, match="Duplicate Digest username"):
+        dict_digest_verifier(
+            {"j\u00e9r\u00f4me": "p1", "je\u0301ro\u0302me": "p2"},
+            realm="R",
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_username_star",
+    [
+        "ISO-8859-1''alice",
+        "UTF-8''bad%2",
+        "UTF-8''bad%ZZ",
+        "UTF-8''null%00byte",
+        "UTF-8''has%3Acolon",
+        "UTF-8''%FF%FE",
+        "UTF-8''%20%20",
+        "\"UTF-8''alice\"",
+    ],
+    ids=[
+        "non-utf8",
+        "truncated-pct",
+        "invalid-hex",
+        "nul-byte",
+        "colon",
+        "invalid-utf8",
+        "whitespace-only",
+        "quoted-username-star",
+    ],
+)
+async def test_digest_rejects_malformed_username_star(bad_username_star: str) -> None:
+    """Malformed RFC 5987 username* values are rejected."""
+    provider = DigestAuthProvider(
+        dict_digest_verifier({"alice": "secret"}, realm="R"),
+        realm="R",
+        clock=lambda: 50.0,
+    )
+    chal = provider.build_challenges()[0]
+    parsed = parse_www_authenticate([chal])[0].params
+    creds = (
+        f"username*={bad_username_star}, "
+        f'realm="R", nonce="{parsed["nonce"]}", uri="/", '
+        f'algorithm=SHA-256, qop=auth, nc=00000001, cnonce="c1", '
+        f'response="{"0" * 64}", opaque="{parsed["opaque"]}"'
+    )
+    assert (await provider.authenticate("GET", "/", creds)).user_id is None
+
+
+async def test_digest_accepts_username_star_with_language_tag() -> None:
+    """RFC 5987 username* with a non-empty language tag (UTF-8'en'...) authenticates."""
+    provider = DigestAuthProvider(
+        dict_digest_verifier({"j\u00e9r\u00f4me": "secret"}, realm="R"),
+        realm="R",
+        clock=lambda: 50.0,
+    )
+    chal = provider.build_challenges()[0]
+    base_creds = _build_auth_creds(
+        chal, username="j\u00e9r\u00f4me", password="secret", method="GET", uri="/"
+    )
+    creds = base_creds.replace(
+        'username="j\u00e9r\u00f4me"', "username*=UTF-8'fr'j%C3%A9r%C3%B4me"
+    )
+    res = await provider.authenticate("GET", "/", creds)
+    assert res.user_id == "j\u00e9r\u00f4me"
+
+
+async def test_digest_rejects_non_ascii_cnonce() -> None:
+    """Non-ASCII cnonce is rejected per RFC 7616 §3.4."""
+    provider = DigestAuthProvider(
+        dict_digest_verifier({"alice": "secret"}, realm="R"),
+        realm="R",
+        clock=lambda: 50.0,
+    )
+    chal = provider.build_challenges()[0]
+    creds = _build_auth_creds(
+        chal,
+        username="alice",
+        password="secret",
+        method="GET",
+        uri="/",
+        cnonce="c\u00e9nonce",
+    )
+    assert (await provider.authenticate("GET", "/", creds)).user_id is None
+
+
+async def test_digest_userhash_unknown_expired_never_sets_stale() -> None:
+    """Unknown hashed username with expired nonce never leaks stale=true."""
+    clock_box = [100.0]
+    provider = DigestAuthProvider(
+        dict_digest_verifier({"alice": "secret"}, realm="R"),
+        realm="R",
+        nonce_ttl_seconds=60.0,
+        clock=lambda: clock_box[0],
+    )
+    chal = provider.build_challenges()[0]
+    assert "userhash=true" in chal
+    clock_box[0] = 200.0
+    creds = (
+        _build_auth_creds(
+            chal, username="0" * 64, password="secret", method="GET", uri="/"
+        )
+        + ", userhash=true"
+    )
+    res = await provider.authenticate("GET", "/", creds)
+    assert res.user_id is None
+    assert res.stale is False
+
+
+async def test_digest_authentication_info_emitted_on_get_and_head_stream_response() -> (
+    None
+):
+    """Authentication-Info is attached to GET/HEAD StreamResponse and omitted on 404."""
+    provider = DigestAuthProvider(
+        dict_digest_verifier({"alice": "secret"}, realm="R"),
+        realm="R",
+        clock=lambda: 100.0,
+    )
+    app = create_app(
+        MemoryWebDavStore(),
+        auth=HttpAuthConfig(digest_provider=provider, realm="R"),
+    )
+    async with TestClient(TestServer(app)) as client:
+        unauth = await client.get("/hello.txt")
+        chal = unauth.headers.getall("WWW-Authenticate")[0]
+
+        put_creds = _build_auth_creds(
+            chal,
+            username="alice",
+            password="secret",
+            method="PUT",
+            uri="/hello.txt",
+            nc="00000001",
+        )
+        put_resp = await client.put(
+            "/hello.txt",
+            data=b"hello",
+            headers={"Authorization": f"Digest {put_creds}"},
+        )
+        assert put_resp.status == 201
+        assert put_resp.headers.get("Authentication-Info") is not None
+
+        get_creds = _build_auth_creds(
+            chal,
+            username="alice",
+            password="secret",
+            method="GET",
+            uri="/hello.txt",
+            nc="00000002",
+        )
+        get_resp = await client.get(
+            "/hello.txt",
+            headers={"Authorization": f"Digest {get_creds}"},
+        )
+        assert get_resp.status == 200
+        assert await get_resp.read() == b"hello"
+        assert get_resp.headers.get("Authentication-Info") is not None
+
+        head_creds = _build_auth_creds(
+            chal,
+            username="alice",
+            password="secret",
+            method="HEAD",
+            uri="/hello.txt",
+            nc="00000003",
+        )
+        head_resp = await client.head(
+            "/hello.txt",
+            headers={"Authorization": f"Digest {head_creds}"},
+        )
+        assert head_resp.status == 200
+        assert head_resp.headers.get("Authentication-Info") is not None
+
+        miss_creds = _build_auth_creds(
+            chal,
+            username="alice",
+            password="secret",
+            method="GET",
+            uri="/missing.txt",
+            nc="00000004",
+        )
+        miss_resp = await client.get(
+            "/missing.txt",
+            headers={"Authorization": f"Digest {miss_creds}"},
+        )
+        assert miss_resp.status == 404
+        assert miss_resp.headers.get("Authentication-Info") is None

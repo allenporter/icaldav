@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import unicodedata
 from collections.abc import AsyncIterable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -153,8 +154,8 @@ class DigestAuth:
             raise ValueError(
                 "Digest username must be non-empty and must not contain ':' or control characters"
             )
-        self._username = username
-        self._password = password
+        self._username = unicodedata.normalize("NFC", username)
+        self._password = unicodedata.normalize("NFC", password)
         self._lock = asyncio.Lock()
         self._challenges: dict[tuple[str, str, int], _CachedChallenge] = {}
 

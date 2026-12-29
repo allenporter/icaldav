@@ -419,6 +419,7 @@ class HttpHeader(StrEnum):
     ACCEPT = "Accept"
     ACCEPT_RANGES = "Accept-Ranges"
     ALLOW = "Allow"
+    AUTHENTICATION_INFO = "Authentication-Info"
     AUTHORIZATION = "Authorization"
     CACHE_CONTROL = "Cache-Control"
     CONNECTION = "Connection"

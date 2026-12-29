@@ -87,7 +87,10 @@ def _digest_response(
     cnonce: str,
     qop: str = "auth",
 ) -> str:
-    ha1 = _hash(algorithm, f"{username}:{realm}:{password}")
+    ha1 = _hash(
+        algorithm,
+        f"{unicodedata.normalize('NFC', username)}:{realm}:{unicodedata.normalize('NFC', password)}",
+    )
     ha2 = _hash(algorithm, f"{method}:{uri}")
     return _hash(algorithm, f"{ha1}:{nonce}:{nc}:{cnonce}:{qop}:{ha2}")
 
@@ -729,10 +732,6 @@ async def test_i_digest_002_ha1_only_lookup_and_omitted_algorithm_defaults_md5(
 
 
 @pytest.mark.spec_invariant("I-DIGEST-003")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 7616 §3.4: DigestAuthProvider._parse_header ignores username* when username is also present (Phase 4)",
-)
 async def test_i_digest_003_duplicate_username_and_username_star(
     spec_policy: PolicyConfig,
 ) -> None:
@@ -852,10 +851,6 @@ async def test_i_digest_003_uri_mismatch_rejected_control(
 
 
 @pytest.mark.spec_invariant("I-DIGEST-003")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 7616 §3.4.6: mismatched Digest uri currently returns 401 instead of 400 Bad Request (Phase 4)",
-)
 async def test_i_digest_003_uri_mismatch_returns_400(
     spec_policy: PolicyConfig,
 ) -> None:
@@ -914,10 +909,6 @@ async def test_i_digest_003_uri_mismatch_returns_400(
 
 
 @pytest.mark.spec_invariant("I-DIGEST-004")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 7616 §3.4.4: userhash=true not yet implemented (Phase 4)",
-)
 async def test_i_digest_004_userhash_challenge_and_auth(
     spec_policy: PolicyConfig,
 ) -> None:
@@ -1032,10 +1023,6 @@ async def test_i_digest_004_userhash_with_username_star_rejected(
 
 
 @pytest.mark.spec_invariant("I-DIGEST-005")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 7616 §3.5: Authentication-Info response header not yet implemented (Phase 4)",
-)
 @pytest.mark.parametrize("algorithm", ["SHA-256", "MD5"])
 async def test_i_digest_005_authentication_info_header(
     algorithm: str,
@@ -1132,10 +1119,6 @@ async def test_i_digest_006_charset_challenge(
 
 
 @pytest.mark.spec_invariant("I-DIGEST-006")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 7616 §4: RFC 5987 username* and Unicode NFC normalization not yet implemented (Phase 4)",
-)
 @pytest.mark.parametrize(
     (
         "scenario",

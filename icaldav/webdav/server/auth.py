@@ -36,6 +36,8 @@ from icaldav.webdav.server.access import USER_REQUEST_KEY, current_user
 from icaldav.webdav.server.digest_auth import (
     DigestAuthProvider,
     DigestHa1Lookup,
+    DigestUserhashLookup,
+    DigestUserhashResolver,
     dict_digest_verifier,
 )
 from icaldav.webdav.server.http import (
@@ -53,7 +55,10 @@ __all__ = [
     "DigestAlgorithm",
     "DigestAuthProvider",
     "DigestHa1Lookup",
+    "DigestUserhashLookup",
+    "DigestUserhashResolver",
     "HttpAuthConfig",
+    "attach_auth_info_header",
     "create_auth_middleware",
     "create_default_user_middleware",
     "dict_basic_verifier",
@@ -66,6 +71,23 @@ type BearerVerifier = Callable[[str], Awaitable[str | None]]
 
 _DUMMY_DIGEST = hashlib.sha256(b"").digest()
 _CURRENT_USER_PRINCIPAL_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
+AUTH_INFO_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("icaldav.auth_info", str)
+
+
+async def attach_auth_info_header(
+    request: web.Request, response: web.StreamResponse
+) -> None:
+    """`on_response_prepare` hook attaching `Authentication-Info` before headers flush."""
+    auth_info = request.get(AUTH_INFO_REQUEST_KEY)
+    if auth_info is not None and 200 <= response.status < 300:
+        response.headers[HttpHeader.AUTHENTICATION_INFO] = auth_info
+
+
+async def _attach_unprepared_auth_info(
+    request: web.Request, response: web.StreamResponse
+) -> None:
+    if not response.prepared:
+        await attach_auth_info_header(request, response)
 
 
 def _digest(value: str) -> bytes:
@@ -261,36 +283,46 @@ async def _authenticate_bearer(config: HttpAuthConfig, credentials: str) -> str 
     return user_id if user_id and user_id.strip() else None
 
 
+async def _authenticate_digest(
+    request: web.Request, config: HttpAuthConfig, credentials: str
+) -> tuple[str, str | None]:
+    """Validate RFC 7616 Digest credentials, returning `(user_id, authentication_info)` or raising 400/401."""
+    assert config.digest_provider is not None
+    result = await config.digest_provider.authenticate(
+        request.method, request.raw_path, credentials
+    )
+    if result.user_id is not None:
+        return result.user_id, result.authentication_info
+    if result.bad_request:
+        raise DavHttpError(400, "Bad Request")
+    raise _auth_error(
+        request,
+        config,
+        digest_stale=result.stale,
+        digest_stale_algorithm=result.algorithm,
+    )
+
+
 async def _authenticate_header(
     request: web.Request, config: HttpAuthConfig, header: str
-) -> str:
-    """Authenticate a single `Authorization` header, returning user_id or raising 401/403."""
+) -> tuple[str, str | None]:
+    """Authenticate a single `Authorization` header, returning `(user_id, authentication_info)` or raising 400/401/403."""
     parsed = _parse_authorization_header(header)
     if parsed is None:
         raise _auth_error(request, config)
 
     scheme, credentials = parsed
     if scheme == "digest" and config.digest_provider is not None:
-        result = await config.digest_provider.authenticate(
-            request.method, request.raw_path, credentials
-        )
-        if result.user_id is not None:
-            return result.user_id
-        raise _auth_error(
-            request,
-            config,
-            digest_stale=result.stale,
-            digest_stale_algorithm=result.algorithm,
-        )
+        return await _authenticate_digest(request, config, credentials)
     if scheme == "basic":
         user_id = await _authenticate_basic(request, config, credentials)
         if user_id is not None:
-            return user_id
+            return user_id, None
         raise _auth_error(request, config)
     if scheme == "bearer":
         user_id = await _authenticate_bearer(config, credentials)
         if user_id is not None:
-            return user_id
+            return user_id, None
         raise _auth_error(
             request,
             config,
@@ -359,12 +391,17 @@ def create_auth_middleware(
             return _auth_error(request, config).to_response()
 
         try:
-            request[USER_REQUEST_KEY] = await _authenticate_header(
+            user_id, auth_info = await _authenticate_header(
                 request, config, auth_headers[0]
             )
         except DavHttpError as err:
             return err.to_response()
-        return await handler(request)
+        request[USER_REQUEST_KEY] = user_id
+        if auth_info is not None:
+            request[AUTH_INFO_REQUEST_KEY] = auth_info
+        response = await handler(request)
+        await _attach_unprepared_auth_info(request, response)
+        return response
 
     return _auth_middleware
 

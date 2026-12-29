@@ -28,6 +28,7 @@ from icaldav.webdav.server.access import check_privileges
 from icaldav.webdav.server.asgi import AsgiApp
 from icaldav.webdav.server.auth import (
     HttpAuthConfig,
+    attach_auth_info_header,
     create_auth_middleware,
     create_default_user_middleware,
 )
@@ -544,6 +545,8 @@ class WebDavRouter:
         app = web.Application(
             client_max_size=self.client_max_size, middlewares=middlewares
         )
+        if self.auth is not None and self.auth.digest_provider is not None:
+            app.on_response_prepare.append(attach_auth_info_header)
         app.on_cleanup.append(self._close_stores)
         app.router.add_route("*", "/{tail:.*}", self._route)
         if self.base_path:
