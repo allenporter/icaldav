@@ -247,7 +247,7 @@ async def test_cli_calendar_add_from_ics_file(
 @pytest.mark.parametrize(
     ("argv", "expected_err"),
     [
-        (["calendar"], "Missing calendar action"),
+        (["calendar"], "usage: icaldav calendar"),
         (
             ["calendar", "edit-event", "http://127.0.0.1:8080/work/", "--uid", "u1"],
             "Provide at least one field to update",
@@ -255,6 +255,14 @@ async def test_cli_calendar_add_from_ics_file(
         (
             ["calendar", "edit-todo", "http://127.0.0.1:8080/work/", "--uid", "u1"],
             "Provide at least one field to update",
+        ),
+        (
+            ["calendar", "edit-journal", "http://127.0.0.1:8080/work/", "--uid", "u1"],
+            "Provide at least one field to update",
+        ),
+        (
+            ["calendar", "add-journal", "http://127.0.0.1:8080/work/"],
+            "--summary is required",
         ),
         (
             [
@@ -313,3 +321,110 @@ async def test_cli_calendar_error_paths(
     code = await main_async(argv)
     assert code == 1
     assert expected_err in capsys.readouterr().err
+
+
+async def test_cli_calendar_journal_crud_round_trip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """add-journal (flags and --file), list-journals, edit-journal, and delete-journal work end-to-end."""
+    store = MemoryStore()
+    await store.create_collection("/notes", kind=CollectionKind.CALENDAR)
+    app = create_app(store, default_user="user")
+    journal_file = tmp_path / "entry.ics"
+    journal_file.write_text(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VJOURNAL\r\nUID:jn-file\r\nDTSTART:20260722\r\n"
+        "SUMMARY:From File\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n",
+        encoding="utf-8",
+    )
+
+    async with TestServer(app) as server:
+        cal_url = str(server.make_url("/notes/"))
+
+        assert await main_async(["calendar", "list-journals", cal_url]) == 0
+        assert "(no journals)" in capsys.readouterr().out
+
+        assert (
+            await main_async(
+                [
+                    "calendar",
+                    "add-journal",
+                    cal_url,
+                    "--uid",
+                    "jn-1",
+                    "--summary",
+                    "Design Notes",
+                    "--start",
+                    "2026-07-21",
+                    "--status",
+                    "DRAFT",
+                ]
+            )
+            == 0
+        )
+        assert "Created journal jn-1" in capsys.readouterr().out
+
+        assert (
+            await main_async(
+                ["calendar", "add-journal", cal_url, "--file", str(journal_file)]
+            )
+            == 0
+        )
+        assert "Created journal jn-file" in capsys.readouterr().out
+
+        assert (
+            await main_async(
+                [
+                    "calendar",
+                    "list-journals",
+                    cal_url,
+                    "--start",
+                    "2026-07-21",
+                    "--end",
+                    "2026-07-22",
+                ]
+            )
+            == 0
+        )
+        list_out = capsys.readouterr().out
+        assert "[jn-1] Design Notes (DRAFT" in list_out
+        assert "jn-file" not in list_out
+
+        assert (
+            await main_async(
+                [
+                    "calendar",
+                    "edit-journal",
+                    cal_url,
+                    "--uid",
+                    "jn-1",
+                    "--summary",
+                    "Final Design Notes",
+                    "--status",
+                    "FINAL",
+                ]
+            )
+            == 0
+        )
+        assert "Updated journal jn-1" in capsys.readouterr().out
+
+        assert await main_async(["calendar", "list-journals", cal_url]) == 0
+        full_out = capsys.readouterr().out
+        assert "[jn-1] Final Design Notes (FINAL" in full_out
+        assert "[jn-file] From File" in full_out
+
+        assert (
+            await main_async(["calendar", "delete-journal", cal_url, "--uid", "jn-1"])
+            == 0
+        )
+        assert "Deleted journal jn-1" in capsys.readouterr().out
+        assert (
+            await main_async(
+                ["calendar", "delete-journal", cal_url, "--uid", "jn-file"]
+            )
+            == 0
+        )
+        capsys.readouterr()
+
+        assert await main_async(["calendar", "list-journals", cal_url]) == 0
+        assert "(no journals)" in capsys.readouterr().out

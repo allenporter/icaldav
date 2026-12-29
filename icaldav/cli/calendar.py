@@ -12,6 +12,7 @@ from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
+from ical.journal import Journal, JournalStatus
 from ical.todo import Todo, TodoStatus
 from ical.types.recur import Recur
 
@@ -148,6 +149,66 @@ def configure_calendar_parser(calendar_parser: argparse.ArgumentParser) -> None:
     )
     add_client_auth_flags(del_td)
 
+    list_jn = subparsers.add_parser("list-journals", help="List VJOURNAL items")
+    list_jn.add_argument("url", help="Target calendar collection URL")
+    list_jn.add_argument(
+        "--start",
+        help="Range start ISO date or timezone-aware datetime (e.g. 2026-07-21T00:00:00Z)",
+    )
+    list_jn.add_argument(
+        "--end",
+        help="Range end ISO date or timezone-aware datetime (e.g. 2026-07-22T00:00:00Z)",
+    )
+    add_client_auth_flags(list_jn)
+
+    add_jn = subparsers.add_parser(
+        "add-journal", help="Create a VJOURNAL with UID, DTSTAMP, and If-None-Match: *"
+    )
+    add_jn.add_argument("url", help="Target calendar collection URL")
+    add_jn.add_argument(
+        "--file",
+        type=Path,
+        help="Read a single VJOURNAL from a local .ics file instead of --summary",
+    )
+    add_jn.add_argument("--summary", help="Journal summary/title")
+    add_jn.add_argument("--start", help="Start ISO date (YYYY-MM-DD) or datetime")
+    add_jn.add_argument("--description", help="Journal description")
+    add_jn.add_argument(
+        "--status",
+        choices=[status.value for status in JournalStatus],
+        help="Journal status",
+    )
+    add_jn.add_argument("--uid", help="Explicit UID (defaults to generated UUID)")
+    add_client_auth_flags(add_jn)
+
+    edit_jn = subparsers.add_parser(
+        "edit-journal", help="Update an existing VJOURNAL by UID with conditional ETag"
+    )
+    edit_jn.add_argument("url", help="Target calendar collection URL")
+    edit_jn.add_argument("--uid", required=True, help="Target VJOURNAL UID")
+    edit_jn.add_argument("--summary", help="Updated journal summary")
+    edit_jn.add_argument("--start", help="Updated start ISO date or datetime")
+    edit_jn.add_argument("--description", help="Updated journal description")
+    edit_jn.add_argument(
+        "--status",
+        choices=[status.value for status in JournalStatus],
+        help="Updated journal status",
+    )
+    edit_jn.add_argument(
+        "--recurrence-id", help="RECURRENCE-ID for single-instance edit"
+    )
+    add_client_auth_flags(edit_jn)
+
+    del_jn = subparsers.add_parser(
+        "delete-journal", help="Delete a VJOURNAL (or recurrence instance) by UID"
+    )
+    del_jn.add_argument("url", help="Target calendar collection URL")
+    del_jn.add_argument("--uid", required=True, help="Target VJOURNAL UID")
+    del_jn.add_argument(
+        "--recurrence-id", help="RECURRENCE-ID to exclude a single occurrence"
+    )
+    add_client_auth_flags(del_jn)
+
 
 def _parse_date_or_datetime(raw: str) -> date | datetime:
     """Parse an ISO 8601 date (`YYYY-MM-DD` / `YYYYMMDD`) or datetime string."""
@@ -204,6 +265,19 @@ def _build_todo_fields(args: argparse.Namespace) -> dict[str, Any]:
     return fields
 
 
+def _build_journal_fields(args: argparse.Namespace) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    if args.summary is not None:
+        fields["summary"] = args.summary
+    if args.start is not None:
+        fields["dtstart"] = _parse_date_or_datetime(args.start)
+    if args.description is not None:
+        fields["description"] = args.description
+    if args.status is not None:
+        fields["status"] = JournalStatus(args.status)
+    return fields
+
+
 async def _list_events(cal: CalDavCalendar, args: argparse.Namespace) -> int:
     items = await cal.list_events(
         start=_parse_range_datetime(args.start),
@@ -225,7 +299,7 @@ async def _list_events(cal: CalDavCalendar, args: argparse.Namespace) -> int:
 def _load_single_component[T](
     file_path: Path, select: Callable[[Calendar], Sequence[T]], label: str
 ) -> T:
-    """Read a local `.ics` file and return its single `VEVENT` or `VTODO` component."""
+    """Read a local `.ics` file and return its single `VEVENT`, `VTODO`, or `VJOURNAL` component."""
     try:
         ics_content = file_path.read_text(encoding="utf-8")
     except FileNotFoundError as err:
@@ -358,6 +432,73 @@ async def _delete_todo(cal: CalDavCalendar, args: argparse.Namespace) -> int:
     return 0
 
 
+async def _list_journals(cal: CalDavCalendar, args: argparse.Namespace) -> int:
+    items = await cal.list_journals(
+        start=_parse_range_datetime(args.start),
+        end=_parse_range_datetime(args.end),
+    )
+    print(f"Journals in {cal.collection_url}:")
+    if not items:
+        print("  (no journals)")
+    for entry in items:
+        jn = entry.item
+        status = jn.status.value if jn.status is not None else "UNSET"
+        start = f", start={jn.dtstart}" if jn.dtstart is not None else ""
+        print(
+            f"  - [{jn.uid}] {_safe_one_line(jn.summary)} ({status}{start}) "
+            f"[etag: {format_etag(entry.etag)}]"
+        )
+    return 0
+
+
+async def _add_journal(cal: CalDavCalendar, args: argparse.Namespace) -> int:
+    fields = _build_journal_fields(args)
+    if args.file is not None:
+        if fields:
+            raise ValueError(
+                "--file cannot be combined with --summary, --start, --description, or --status."
+            )
+        journal = _load_single_component(args.file, lambda c: c.journal, "VJOURNAL")
+        if args.uid is not None:
+            journal = journal.model_copy(update={"uid": args.uid})
+    else:
+        if args.summary is None:
+            raise ValueError("--summary is required unless --file is provided.")
+        if args.uid is not None:
+            fields["uid"] = args.uid
+        journal = Journal(**fields)
+    created = await cal.add_journal(journal)
+    print(
+        f"Created journal {created.item.uid} at {created.href} "
+        f"(ETag: {format_etag(created.etag)})"
+    )
+    return 0
+
+
+async def _edit_journal(cal: CalDavCalendar, args: argparse.Namespace) -> int:
+    fields = _build_journal_fields(args)
+    if not fields:
+        raise ValueError(
+            "Provide at least one field to update (--summary, --start, --description, or --status)."
+        )
+    updated = await cal.edit_journal(
+        args.uid,
+        Journal(**fields),
+        recurrence_id=args.recurrence_id,
+    )
+    print(
+        f"Updated journal {updated.item.uid} at {updated.href} "
+        f"(ETag: {format_etag(updated.etag)})"
+    )
+    return 0
+
+
+async def _delete_journal(cal: CalDavCalendar, args: argparse.Namespace) -> int:
+    await cal.delete_journal(args.uid, recurrence_id=args.recurrence_id)
+    print(f"Deleted journal {args.uid}")
+    return 0
+
+
 _CALENDAR_HANDLERS: dict[
     str, Callable[[CalDavCalendar, argparse.Namespace], Awaitable[int]]
 ] = {
@@ -369,6 +510,10 @@ _CALENDAR_HANDLERS: dict[
     "add-todo": _add_todo,
     "edit-todo": _edit_todo,
     "delete-todo": _delete_todo,
+    "list-journals": _list_journals,
+    "add-journal": _add_journal,
+    "edit-journal": _edit_journal,
+    "delete-journal": _delete_journal,
 }
 
 
@@ -376,6 +521,9 @@ async def run_calendar_async(args: argparse.Namespace) -> int:
     """Async handler executing high-level `calendar` subcommands via `CalDavCalendar`."""
     handler = _CALENDAR_HANDLERS.get(args.calendar_action)
     if handler is None:
+        subparser = getattr(args, "_subparser", None)
+        if isinstance(subparser, argparse.ArgumentParser):
+            subparser.print_help(sys.stderr)
         print("Error: Missing calendar action. Use --help for usage.", file=sys.stderr)
         return 1
 

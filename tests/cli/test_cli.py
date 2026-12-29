@@ -342,9 +342,11 @@ async def test_cli_auth_subcommands(
 
 
 async def test_cli_auth_missing_action(capsys: pytest.CaptureFixture[str]) -> None:
-    """Test auth subcommand without an action exits with code 1."""
+    """Test auth subcommand without an action prints subparser help and exits with code 1."""
     assert await main_async(["auth"]) == 1
-    assert "Missing auth action" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "usage: icaldav auth" in err
+    assert "Missing auth action" in err
 
 
 @pytest.mark.parametrize(
@@ -625,7 +627,9 @@ async def test_cli_client_error_paths(
 ) -> None:
     """Test client missing action, missing file on put, and auth error handling."""
     assert await main_async(["client"]) == 1
-    assert "Missing client action" in capsys.readouterr().err
+    client_err = capsys.readouterr().err
+    assert "usage: icaldav client" in client_err
+    assert "Missing client action" in client_err
 
     missing_file = tmp_path / "does_not_exist.ics"
     code = await main_async(
