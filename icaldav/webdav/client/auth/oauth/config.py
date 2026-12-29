@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import ssl as ssl_module
 import time
 import urllib.parse
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -162,6 +164,10 @@ async def discover_oauth_config(
     client_id: str = "",
     client_secret: str = "",
     scopes: list[str] | None = None,
+    *,
+    session: aiohttp.ClientSession | None = None,
+    ssl: ssl_module.SSLContext | bool | aiohttp.Fingerprint | None = None,
+    timeout: aiohttp.ClientTimeout | None = None,
 ) -> OAuthConfig:
     """Discover OAuth endpoints via OpenID Connect Discovery.
 
@@ -176,6 +182,9 @@ async def discover_oauth_config(
         client_id: OAuth client identifier.
         client_secret: OAuth client secret.
         scopes: Optional list of OAuth scopes.
+        session: Optional caller-managed `aiohttp.ClientSession` to reuse.
+        ssl: Optional SSL context, boolean, or fingerprint forwarded to `aiohttp`.
+        timeout: Optional `aiohttp.ClientTimeout` override.
 
     Returns:
         OAuthConfig populated with discovered endpoints.
@@ -183,16 +192,26 @@ async def discover_oauth_config(
     validate_oauth_endpoint(issuer_url, "issuer_url", allow_query=False)
     require_https = urllib.parse.urlsplit(issuer_url).scheme.lower() == "https"
     discovery_url = f"{issuer_url.rstrip('/')}/.well-known/openid-configuration"
-    async with (
-        aiohttp.ClientSession(timeout=_OAUTH_HTTP_TIMEOUT) as session,
-        session.get(discovery_url, allow_redirects=False) as resp,
-    ):
-        if 300 <= resp.status < 400:
-            raise ValueError(
-                f"OIDC discovery endpoint returned disallowed redirect ({resp.status})"
+    req_kwargs: dict[str, Any] = {"allow_redirects": False}
+    if ssl is not None:
+        req_kwargs["ssl"] = ssl
+    if timeout is not None:
+        req_kwargs["timeout"] = timeout
+    async with AsyncExitStack() as stack:
+        active_session = (
+            session
+            if session is not None
+            else await stack.enter_async_context(
+                aiohttp.ClientSession(timeout=timeout or _OAUTH_HTTP_TIMEOUT)
             )
-        resp.raise_for_status()
-        doc = await read_bounded_oauth_json(resp)
+        )
+        async with active_session.get(discovery_url, **req_kwargs) as resp:
+            if 300 <= resp.status < 400:
+                raise ValueError(
+                    f"OIDC discovery endpoint returned disallowed redirect ({resp.status})"
+                )
+            resp.raise_for_status()
+            doc = await read_bounded_oauth_json(resp)
 
     if not isinstance(doc, dict):
         raise ValueError("OIDC discovery document must be a JSON object")

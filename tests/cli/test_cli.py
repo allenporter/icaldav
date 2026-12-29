@@ -475,6 +475,13 @@ async def test_cli_auth_probe(capsys: pytest.CaptureFixture[str]) -> None:
         assert await main_async(["auth", "probe", "https://caldav.example.com"]) == 1
     assert "Error probing" in capsys.readouterr().err
 
+    with patch(
+        "icaldav.cli.auth.probe_auth",
+        new=AsyncMock(return_value=[AuthMethod(scheme=AuthScheme.UNKNOWN)]),
+    ):
+        assert await main_async(["auth", "probe", "https://caldav.example.com"]) == 1
+    assert "Could not determine authentication method" in capsys.readouterr().err
+
 
 async def test_cli_auth_oauth_flow(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import ssl as ssl_module
+from contextlib import AsyncExitStack
+from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -10,6 +13,8 @@ import aiohttp
 from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.webdav.client.auth.oauth.config import discover_oauth_config
+from icaldav.webdav.client.exceptions import WebDavError
+from icaldav.webdav.client.redirects import resolve_http_location
 from icaldav.webdav.engine.paths import format_origin
 from icaldav.webdav.protocol import (
     DAV,
@@ -24,6 +29,8 @@ from icaldav.webdav.xml.propfind import build_propfind_xml
 
 _LOGGER = logging.getLogger(__name__)
 _PROBE_TIMEOUT = aiohttp.ClientTimeout(total=30.0)
+_REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 10
 
 # Known provider mapping (hostname -> OpenID issuer URL)
 KNOWN_OAUTH_ISSUERS: dict[str, str] = {
@@ -38,68 +45,166 @@ KNOWN_OAUTH_ISSUERS: dict[str, str] = {
 }
 
 
-async def probe_auth(url: str) -> list[AuthMethod]:
-    """Probe WebDAV URL with unauthenticated PROPFIND and return AuthMethods."""
-    parsed_url = urlsplit(url)
-    scheme = parsed_url.scheme.lower()
-    if scheme not in ("http", "https") or not parsed_url.hostname:
+def _validate_probe_url(url: str) -> tuple[str, str, int | None, str]:
+    """Validate probe URL scheme, host, and absence of userinfo; return `(scheme, host, port, path)`."""
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError(f"Probe URL must use http:// or https:// with a host: {url!r}")
     if (
-        parsed_url.username is not None
-        or parsed_url.password is not None
-        or "@" in parsed_url.netloc
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
     ):
         raise ValueError("Probe URL must not include userinfo credentials")
-    hostname = parsed_url.hostname.lower()
-    port = parsed_url.port
+    return scheme, parsed.hostname.lower(), parsed.port, parsed.path
+
+
+async def _send_probe_with_redirects(
+    session: aiohttp.ClientSession,
+    url: str,
+    initial_origin: tuple[str, str, int | None],
+    *,
+    body: bytes,
+    headers: dict[str, str],
+    req_kwargs: dict[str, Any],
+    allow_redirects: bool,
+) -> tuple[int, list[str], tuple[str, str, int | None]]:
+    """Execute unauthenticated PROPFIND probe, following safe redirects when enabled."""
+    cur_url = url
+    cur_origin = initial_origin
+    cur_method: str = HttpMethod.PROPFIND
+    cur_body: bytes | None = body
+    cur_headers = headers
+    require_https = initial_origin[0] == "https"
+    for hop in range(_MAX_REDIRECTS + 1):
+        async with session.request(
+            cur_method,
+            cur_url,
+            data=cur_body,
+            headers=cur_headers,
+            **req_kwargs,
+        ) as resp:
+            location = (resp.headers.get(HttpHeader.LOCATION) or "").strip()
+            if (
+                not allow_redirects
+                or resp.status not in _REDIRECT_STATUSES
+                or not location
+            ):
+                return (
+                    resp.status,
+                    list(resp.headers.getall(HttpHeader.WWW_AUTHENTICATE, [])),
+                    cur_origin,
+                )
+            if hop == _MAX_REDIRECTS:
+                raise WebDavError(f"Too many redirects (exceeded {_MAX_REDIRECTS})")
+            next_url, next_origin = resolve_http_location(
+                cur_url, location, require_https=require_https
+            )
+            if resp.status == 303:
+                cur_method = HttpMethod.GET
+                cur_body = None
+                cur_headers = {}
+            cur_url = next_url
+            cur_origin = next_origin
+            require_https = require_https or next_origin[0] == "https"
+    raise AssertionError("Unreachable redirect loop exit")
+
+
+async def probe_auth(
+    url: str,
+    *,
+    session: aiohttp.ClientSession | None = None,
+    ssl: ssl_module.SSLContext | bool | aiohttp.Fingerprint | None = None,
+    timeout: aiohttp.ClientTimeout | None = None,
+    allow_redirects: bool = True,
+) -> list[AuthMethod]:
+    """Probe a WebDAV URL with an unauthenticated PROPFIND and return `AuthMethod` entries.
+
+    Follows safe HTTP redirects (e.g. `/.well-known/caldav` or trailing-slash
+    redirects) when `allow_redirects=True`, enforcing sticky HTTPS and rejecting
+    embedded userinfo credentials. Pass `session`, `ssl`, or `timeout` to reuse
+    caller connection pools or trust custom TLS certificates.
+    """
+    scheme, hostname, port, path = _validate_probe_url(url)
     safe_origin = format_origin(scheme, hostname, port)
     body = build_propfind_xml([PropertyTag(DAV, DavProp.RESOURCETYPE)])
     headers: dict[str, str] = {
         HttpHeader.DEPTH: Depth.ZERO,
         HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
     }
+    req_kwargs: dict[str, Any] = {"allow_redirects": False}
+    if ssl is not None:
+        req_kwargs["ssl"] = ssl
+    if timeout is not None:
+        req_kwargs["timeout"] = timeout
 
     try:
-        async with (
-            aiohttp.ClientSession(timeout=_PROBE_TIMEOUT) as session,
-            session.request(
-                HttpMethod.PROPFIND,
+        async with AsyncExitStack() as stack:
+            active_session = (
+                session
+                if session is not None
+                else await stack.enter_async_context(
+                    aiohttp.ClientSession(timeout=timeout or _PROBE_TIMEOUT)
+                )
+            )
+            status, www_auth_headers, final_origin = await _send_probe_with_redirects(
+                active_session,
                 url,
-                data=body,
+                (scheme, hostname, port),
+                body=body,
                 headers=headers,
-                allow_redirects=False,
-            ) as resp,
-        ):
-            if 200 <= resp.status < 300:
+                req_kwargs=req_kwargs,
+                allow_redirects=allow_redirects,
+            )
+            if 200 <= status < 300:
                 return [AuthMethod(scheme=AuthScheme.NONE)]
-
-            if resp.status != 401:
+            if status != 401:
+                _LOGGER.debug(
+                    "Auth probe returned unexpected HTTP %d for %s", status, safe_origin
+                )
                 return [AuthMethod(scheme=AuthScheme.UNKNOWN)]
 
-            parsed_challenges = parse_www_authenticate(
-                resp.headers.getall(HttpHeader.WWW_AUTHENTICATE, [])
+            final_hostname = final_origin[1]
+            final_origin_url = format_origin(
+                final_origin[0], final_origin[1], final_origin[2]
             )
+            parsed_challenges = parse_www_authenticate(www_auth_headers)
             challenges = [
                 (challenge.scheme, challenge.params.get("realm"))
                 for challenge in parsed_challenges
             ]
-            if not challenges and hostname in KNOWN_OAUTH_ISSUERS:
+            if not challenges and final_hostname in KNOWN_OAUTH_ISSUERS:
                 challenges = [("Bearer", None)]
-
             if not challenges:
                 return [AuthMethod(scheme=AuthScheme.UNKNOWN)]
 
             return [
-                await _resolve_scheme(chal_scheme, realm, hostname, safe_origin)
+                await _resolve_scheme(
+                    chal_scheme,
+                    realm,
+                    final_hostname,
+                    final_origin_url,
+                    session=active_session,
+                    ssl=ssl,
+                    timeout=timeout,
+                )
                 for chal_scheme, realm in challenges
             ]
     except aiohttp.ClientError:
-        _LOGGER.exception("Connection error probing %s%s", safe_origin, parsed_url.path)
+        _LOGGER.exception("Connection error probing %s%s", safe_origin, path)
         raise
 
 
 async def _resolve_scheme(
-    scheme: str, realm: str | None, hostname: str, issuer_origin: str
+    scheme: str,
+    realm: str | None,
+    hostname: str,
+    issuer_origin: str,
+    *,
+    session: aiohttp.ClientSession,
+    ssl: ssl_module.SSLContext | bool | aiohttp.Fingerprint | None,
+    timeout: aiohttp.ClientTimeout | None,
 ) -> AuthMethod:
     """Resolve a challenge scheme into an AuthMethod with optional OAuth config."""
     try:
@@ -118,7 +223,9 @@ async def _resolve_scheme(
         issuer_url = issuer_origin
 
     try:
-        config = await discover_oauth_config(issuer_url)
+        config = await discover_oauth_config(
+            issuer_url, session=session, ssl=ssl, timeout=timeout
+        )
         return AuthMethod(scheme=AuthScheme.OAUTH, realm=realm, oauth_config=config)
     except Exception:
         _LOGGER.debug("OIDC discovery failed for %s", issuer_url, exc_info=True)

@@ -2,10 +2,13 @@
 
 from unittest.mock import patch
 
+import aiohttp
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from icaldav.webdav.client.auth import KNOWN_OAUTH_ISSUERS, probe_auth
+from icaldav.webdav.client.exceptions import WebDavError
 
 
 async def test_probe_no_auth_required() -> None:
@@ -252,3 +255,157 @@ async def test_probe_lowercase_and_quoted_comma_challenges() -> None:
         ("basic", 'Acme, "Inc"'),
         ("bearer", "OAuth, v2"),
     ]
+
+
+async def test_probe_follows_redirects_to_challenge() -> None:
+    """probe_auth follows safe 3xx redirects before inspecting WWW-Authenticate."""
+
+    async def well_known(_req: web.Request) -> web.Response:
+        return web.Response(status=301, headers={"Location": "/dav"})
+
+    async def dav_no_slash(_req: web.Request) -> web.Response:
+        return web.Response(status=308, headers={"Location": "/dav/"})
+
+    async def dav_root(_req: web.Request) -> web.Response:
+        return web.Response(
+            status=401,
+            headers={"WWW-Authenticate": 'Basic realm="Radicale"'},
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/.well-known/caldav", well_known)
+    app.router.add_route("PROPFIND", "/dav", dav_no_slash)
+    app.router.add_route("PROPFIND", "/dav/", dav_root)
+
+    async with TestServer(app) as server:
+        url = str(server.make_url("/.well-known/caldav"))
+        methods = await probe_auth(url)
+        assert [(m.scheme, m.realm) for m in methods] == [("basic", "Radicale")]
+
+        no_redirect = await probe_auth(url, allow_redirects=False)
+        assert [m.scheme for m in no_redirect] == ["unknown"]
+
+
+async def test_probe_rejects_redirect_loop_and_userinfo() -> None:
+    """probe_auth caps redirect hops and rejects redirects carrying userinfo."""
+
+    async def loop(_req: web.Request) -> web.Response:
+        return web.Response(status=302, headers={"Location": "/loop"})
+
+    async def userinfo(_req: web.Request) -> web.Response:
+        return web.Response(
+            status=302, headers={"Location": "http://user:pass@127.0.0.1/dav/"}
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/loop", loop)
+    app.router.add_route("PROPFIND", "/userinfo", userinfo)
+
+    async with TestServer(app) as server:
+        with pytest.raises(WebDavError, match="Too many redirects"):
+            await probe_auth(str(server.make_url("/loop")))
+        with pytest.raises(WebDavError, match="userinfo"):
+            await probe_auth(str(server.make_url("/userinfo")))
+
+
+async def test_probe_reuses_caller_session_and_timeout() -> None:
+    """probe_auth uses caller-supplied session and timeout without closing the session."""
+
+    async def handle_propfind(_req: web.Request) -> web.Response:
+        return web.Response(
+            status=401,
+            headers={"WWW-Authenticate": 'Digest realm="Baikal", qop="auth"'},
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handle_propfind)
+
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        methods = await probe_auth(
+            str(server.make_url("/dav/")),
+            session=session,
+            timeout=aiohttp.ClientTimeout(total=5.0),
+        )
+        assert not session.closed
+        assert [(m.scheme, m.realm) for m in methods] == [("digest", "Baikal")]
+
+
+async def test_probe_303_switches_to_get_without_body() -> None:
+    """303 See Other switches probe to GET without request body or Depth/Content-Type (RFC 9110 §15.4.4)."""
+    seen: list[tuple[str, bytes, str | None, str | None]] = []
+
+    async def start(_req: web.Request) -> web.Response:
+        return web.Response(status=303, headers={"Location": "/target"})
+
+    async def target(req: web.Request) -> web.Response:
+        seen.append(
+            (
+                req.method,
+                await req.read(),
+                req.headers.get("Content-Type"),
+                req.headers.get("Depth"),
+            )
+        )
+        return web.Response(
+            status=401,
+            headers={"WWW-Authenticate": 'Basic realm="Target"'},
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/start", start)
+    app.router.add_route("*", "/target", target)
+
+    async with TestServer(app) as server:
+        methods = await probe_auth(str(server.make_url("/start")))
+
+    assert [(m.scheme, m.realm) for m in methods] == [("basic", "Target")]
+    assert seen == [("GET", b"", None, None)]
+
+
+async def test_probe_rejects_https_to_http_downgrade() -> None:
+    """probe_auth refuses HTTPS-to-HTTP redirect downgrades."""
+    resp = web.Response(status=301, headers={"Location": "http://example.com/dav/"})
+
+    class _FakeRespCtx:
+        async def __aenter__(self) -> web.Response:
+            return resp
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    async with aiohttp.ClientSession() as session:
+        with (
+            patch.object(session, "request", return_value=_FakeRespCtx()),
+            pytest.raises(WebDavError, match="HTTPS-to-HTTP"),
+        ):
+            await probe_auth("https://example.com/.well-known/caldav", session=session)
+
+
+async def test_probe_oidc_discovery_reuses_caller_session() -> None:
+    """probe_auth threads caller session into discover_oauth_config without closing it."""
+
+    async def handle_discovery(_req: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "issuer": "https://auth.example.com",
+                "authorization_endpoint": "https://auth.example.com/authorize",
+                "token_endpoint": "https://auth.example.com/token",
+            }
+        )
+
+    async def handle_propfind(_req: web.Request) -> web.Response:
+        return web.Response(
+            status=401, headers={"WWW-Authenticate": 'Bearer realm="Test"'}
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handle_propfind)
+    app.router.add_get("/.well-known/openid-configuration", handle_discovery)
+
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        methods = await probe_auth(str(server.make_url("/dav/")), session=session)
+        assert not session.closed
+        assert len(methods) == 1
+        assert methods[0].scheme == "oauth"
+        assert methods[0].oauth_config is not None
+        assert methods[0].oauth_config.token_uri == "https://auth.example.com/token"
