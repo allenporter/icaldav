@@ -124,6 +124,28 @@ def resolve_single_prop(
     return None
 
 
+def _resolve_live_spec_value(
+    ctx: WebDavResourceTarget,
+    tag: PropertyTag,
+    spec: PropertySpec,
+    specs: Mapping[PropertyTag, PropertySpec],
+    *,
+    names_only: bool,
+) -> PropertyValue | None:
+    if tag == _SUPPORTED_LIVE_PROPERTY_SET_TAG:
+        return (
+            SpecialPropertyValue.NAME_ONLY
+            if names_only
+            else _compute_supported_live_property_set(ctx, specs)
+        )
+    if spec.resolver is None:
+        return None
+    val = spec.resolver(ctx)
+    if val is None:
+        return None
+    return SpecialPropertyValue.NAME_ONLY if names_only else val
+
+
 def _collect_props(
     ctx: WebDavResourceTarget,
     specs: Mapping[PropertyTag, PropertySpec],
@@ -135,13 +157,21 @@ def _collect_props(
     collected: dict[PropertyTag, PropertyValue] = {}
     granted: set[PropertyTag] | None = None
     for tag, spec in specs.items():
-        if spec.resolver is None or (not names_only and not spec.include_in_allprop):
+        if not names_only and not spec.include_in_allprop:
             continue
         allowed, granted = _is_prop_allowed(
             spec, granted, ctx, caller_known=caller_known
         )
-        if allowed and (val := spec.resolver(ctx)) is not None:
-            collected[tag] = SpecialPropertyValue.NAME_ONLY if names_only else val
+        if (
+            allowed
+            and (
+                val := _resolve_live_spec_value(
+                    ctx, tag, spec, specs, names_only=names_only
+                )
+            )
+            is not None
+        ):
+            collected[tag] = val
     for tag, custom_val in (ctx.custom_properties or {}).items():
         if tag in collected:
             continue

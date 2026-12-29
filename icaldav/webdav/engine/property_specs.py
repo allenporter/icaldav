@@ -318,9 +318,7 @@ WEBDAV_PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         protected=True,
     ),
     PropertyTag(DAV, DavProp.SUPPORTED_LIVE_PROPERTY_SET): PropertySpec(
-        # Non-None sentinel so PROPFIND/propname lists the property; actual tags
-        # are computed from the active spec map in prop_eval.resolve_single_prop.
-        resolver=lambda _ctx: [],
+        # Dynamically computed from the active spec map in prop_eval.py.
         include_in_allprop=False,
         protected=True,
     ),
