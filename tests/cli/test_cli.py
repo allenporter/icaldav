@@ -17,7 +17,12 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.cli import build_parser, main, main_async
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
-from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.auth import (
+    DigestAuthProvider,
+    HttpAuthConfig,
+    dict_basic_verifier,
+    dict_digest_verifier,
+)
 from icaldav.server.router import create_app
 from icaldav.store import MemoryPrincipalStore, default_principal
 from icaldav.store.memory import MemoryStore
@@ -1738,3 +1743,167 @@ async def test_cli_client_allow_insecure_http_sets_require_tls_false(
     for auth in captured_auths:
         assert isinstance(auth, BasicAuth)
         assert auth.require_tls is False
+
+
+async def test_cli_client_discover_and_options_live(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """client discover lists discovered calendars and client options prints DAV/Allow headers."""
+    app = create_app(MemoryStore(), default_user="user")
+    with patch.dict(
+        os.environ, {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, clear=False
+    ):
+        for key in ("ICALDAV_USERNAME", "ICALDAV_PASSWORD", "ICALDAV_TOKEN"):
+            os.environ.pop(key, None)
+        async with TestServer(app) as server:
+            base_url = str(server.make_url("/")).rstrip("/")
+            cal_url = f"{base_url}/work/"
+
+            assert await main_async(["client", "discover", base_url]) == 0
+            assert "(no calendars discovered)" in capsys.readouterr().out
+
+            assert (
+                await main_async(
+                    [
+                        "client",
+                        "mkcalendar",
+                        cal_url,
+                        "--name",
+                        "Work",
+                        "--description",
+                        "Team schedule",
+                    ]
+                )
+                == 0
+            )
+            capsys.readouterr()
+
+            assert await main_async(["client", "discover", base_url]) == 0
+            discover_out = capsys.readouterr().out
+            assert cal_url in discover_out
+            assert "[Work]" in discover_out
+            assert "Description: Team schedule" in discover_out
+
+            assert await main_async(["client", "options", base_url]) == 0
+            options_out = capsys.readouterr().out
+            assert "calendar-access" in options_out
+            assert "PROPFIND" in options_out
+
+
+async def test_cli_client_digest_auth_live(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--digest authenticates against a DigestAuthProvider server via CLI, env, and AuthStore."""
+    principal = default_principal("alice")
+    app = create_app(
+        MemoryStore(),
+        principal_store=MemoryPrincipalStore([principal]),
+        owner_href=principal.principal_path,
+        auth=HttpAuthConfig(
+            digest_provider=DigestAuthProvider(
+                realm="CalDAV",
+                ha1_lookup=dict_digest_verifier({"alice": "secret123"}, realm="CalDAV"),
+            ),
+            allow_anonymous=False,
+        ),
+    )
+
+    async with TestServer(app) as server:
+        base_url = str(server.make_url("/")).rstrip("/")
+        with patch.dict(
+            os.environ, {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, clear=False
+        ):
+            for key in ("ICALDAV_USERNAME", "ICALDAV_PASSWORD", "ICALDAV_TOKEN"):
+                os.environ.pop(key, None)
+
+            assert (
+                await main_async(
+                    [
+                        "client",
+                        "options",
+                        base_url,
+                        "-u",
+                        "alice",
+                        "-p",
+                        "secret123",
+                        "--digest",
+                    ]
+                )
+                == 0
+            )
+            assert "calendar-access" in capsys.readouterr().out
+
+            with patch.dict(
+                os.environ,
+                {"ICALDAV_USERNAME": "alice", "ICALDAV_PASSWORD": "secret123"},
+                clear=False,
+            ):
+                assert (
+                    await main_async(["client", "discover", base_url, "--digest"]) == 0
+                )
+                assert "(no calendars discovered)" in capsys.readouterr().out
+
+            AuthStore().save_profile(
+                AuthProfile(
+                    server_url=base_url,
+                    username="alice",
+                    password="secret123",
+                )
+            )
+            assert await main_async(["client", "options", base_url, "--digest"]) == 0
+
+            AuthStore().save_profile(
+                AuthProfile(
+                    server_url=base_url,
+                    token="bearer-tok",
+                    username="alice",
+                    password="stale",
+                )
+            )
+            assert await main_async(["client", "options", base_url, "--digest"]) == 1
+            assert "--digest requires" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "expected_error"),
+    [
+        (
+            [
+                "client",
+                "options",
+                "https://caldav.example.com",
+                "--token",
+                "tok",
+                "--digest",
+            ],
+            {},
+            "--digest cannot be combined with --token",
+        ),
+        (
+            ["client", "options", "https://caldav.example.com", "--digest"],
+            {"ICALDAV_TOKEN": "tok"},
+            "ICALDAV_TOKEN",
+        ),
+        (
+            ["client", "options", "https://caldav.example.com", "--digest"],
+            {},
+            "--digest requires",
+        ),
+    ],
+)
+async def test_cli_client_digest_validation_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    env: dict[str, str],
+    expected_error: str,
+) -> None:
+    """Invalid --digest combinations fail fast with clear error messages."""
+    clean_env = dict(os.environ)
+    for key in ("ICALDAV_USERNAME", "ICALDAV_PASSWORD", "ICALDAV_TOKEN"):
+        clean_env.pop(key, None)
+    clean_env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+    clean_env.update(env)
+    with patch.dict(os.environ, clean_env, clear=True):
+        assert await main_async(argv) == 1
+    assert expected_error in capsys.readouterr().err

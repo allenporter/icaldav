@@ -29,8 +29,14 @@ CLI Command Reference & Usage Examples:
 
 3. Client Query Commands (`client`):
    Executes HTTP/WebDAV operations against any CalDAV server (local or remote).
+   All subcommands accept `-u/--username`, `-p/--password`, `--digest`, `--token`,
+   and `--allow-insecure-http`.
+   - DISCOVER (RFC 6764/5397/4791 CalDAV Autodiscovery):
+     $ icaldav client discover URL [-u USER] [-p PASS] [--digest] [--token TOKEN]
+   - OPTIONS (Server DAV Capabilities & Allowed Methods):
+     $ icaldav client options URL [-u USER] [-p PASS] [--digest] [--token TOKEN]
    - PROPFIND (Collection Discovery & Stat):
-     $ icaldav client propfind URL [-u USER] [-p PASS] [--token TOKEN] [--depth {0,1}]
+     $ icaldav client propfind URL [-u USER] [-p PASS] [--digest] [--token TOKEN] [--depth {0,1}]
    - MKCALENDAR (Create Calendar Collection):
      $ icaldav client mkcalendar URL [--name NAME] [--description DESC] [--component VEVENT]
    - GET (Fetch Calendar Object Resource):
