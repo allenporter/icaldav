@@ -42,10 +42,11 @@ sections:
 
       - id: "REQ-5995-3.2.1-2"
         summary: "Servers MUST implement the DAV:supported-live-property-set property (RFC 3253 §3.1.4) and report DAV:add-member as a supported live property."
-        status: "not_implemented"
-        maturity: "not_implemented"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-ADDMEMBER-004"]
-        details: "Not yet implemented (xfail(strict=True) live compliance tests in test_webdav_add_member_compliance.py). Requires DavProp.SUPPORTED_LIVE_PROPERTY_SET, resolver, and XML serializer (Phase 4)."
+        diff_pbt_not_applicable: "HTTP wire-level PROPFIND/PROPPATCH live-property discovery; verified end-to-end by live compliance tests in test_webdav_add_member_compliance.py."
+        details: "Registered as DavProp.SUPPORTED_LIVE_PROPERTY_SET in WEBDAV_PROPERTY_SPECS (include_in_allprop=False, protected=True), computed dynamically per target in prop_eval.py, serialized per RFC 3253 §3.1.4 erratum DTD in icaldav/webdav/xml/propfind.py, and verified live by I-ADDMEMBER-004."
 
   - id: "5"
     title: "Relationship to WebDAV Access Control Protocol"

@@ -16,13 +16,14 @@ from icaldav.webdav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.webdav.engine.property_specs import evaluate_target_privileges
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
 from icaldav.webdav.store.types import PropertyTag
 
 if TYPE_CHECKING:
     from icaldav.webdav.engine.property_specs import PropertySpec, WebDavResourceTarget
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+_SUPPORTED_LIVE_PROPERTY_SET_TAG = PropertyTag(DAV, DavProp.SUPPORTED_LIVE_PROPERTY_SET)
 
 
 def required_privilege_for_prop(
@@ -92,12 +93,27 @@ def _is_prop_allowed(
     return spec.read_privilege in granted, granted
 
 
+def _compute_supported_live_property_set(
+    ctx: WebDavResourceTarget,
+    specs: Mapping[PropertyTag, PropertySpec],
+) -> list[PropertyTag]:
+    """Return live property tags supported on `ctx` (RFC 3253 §3.1.4 / RFC 5995 §3.2.1)."""
+    return [
+        prop_tag
+        for prop_tag, spec in specs.items()
+        if prop_tag == _SUPPORTED_LIVE_PROPERTY_SET_TAG
+        or (spec.resolver is not None and spec.resolver(ctx) is not None)
+    ]
+
+
 def resolve_single_prop(
     ctx: WebDavResourceTarget,
     tag: PropertyTag,
     specs: Mapping[PropertyTag, PropertySpec],
 ) -> BasePropertyValue | None:
     """Resolve one property tag against live resolvers or stored dead properties."""
+    if tag == _SUPPORTED_LIVE_PROPERTY_SET_TAG and tag in specs:
+        return _compute_supported_live_property_set(ctx, specs)
     spec = specs.get(tag)
     if spec is not None and spec.resolver is not None:
         val = spec.resolver(ctx)

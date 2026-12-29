@@ -317,6 +317,13 @@ WEBDAV_PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         resolver=_resolve_supported_report_set,
         protected=True,
     ),
+    PropertyTag(DAV, DavProp.SUPPORTED_LIVE_PROPERTY_SET): PropertySpec(
+        # Non-None sentinel so PROPFIND/propname lists the property; actual tags
+        # are computed from the active spec map in prop_eval.resolve_single_prop.
+        resolver=lambda _ctx: [],
+        include_in_allprop=False,
+        protected=True,
+    ),
     PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): PropertySpec(
         resolver=_resolve_current_user_principal,
         include_in_allprop=False,
