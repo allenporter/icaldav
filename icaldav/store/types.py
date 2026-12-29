@@ -25,6 +25,7 @@ from icaldav.webdav.store.protocols import (
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
+    ResourceMeta,
     ResourcePath,
 )
 
@@ -327,3 +328,18 @@ class SyncChanges:
     changed: list[CalendarResource]
     deleted_hrefs: list[str]
     has_more: bool = False
+
+
+__all__ = [
+    "CalDavCollectionMeta",
+    "CalendarResource",
+    "CalendarStore",
+    "CollectionKind",
+    "CollectionMeta",
+    "CollectionPath",
+    "PrincipalInfo",
+    "PrincipalStore",
+    "ResourceMeta",
+    "ResourcePath",
+    "SyncChanges",
+]

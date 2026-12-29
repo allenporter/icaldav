@@ -10,7 +10,6 @@ from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.engine.limits import CalendarLimits
-from icaldav.server.asgi import AsgiApp
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
 from icaldav.server.extensions import build_caldav_extensions
@@ -22,6 +21,7 @@ from icaldav.store.principal import MemoryPrincipalStore, default_principal
 from icaldav.store.types import CalendarStore, PrincipalStore
 from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
+from icaldav.webdav.server.asgi import AsgiApp
 from icaldav.webdav.server.http import (
     DEFAULT_MAX_XML_REQUEST_SIZE,
     DavHttpError,
@@ -417,3 +417,45 @@ def create_app(
         timezone_service_urls=timezone_service_urls,
         reject_unknown_timezones=reject_unknown_timezones,
     ).create_app()
+
+
+def create_asgi_app(
+    store: CalendarStore,
+    principal_store: PrincipalStore | None = None,
+    *,
+    max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    quota_bytes: int | None = None,
+    limits: CalendarLimits | None = None,
+    max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+    max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
+    client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
+    auth: HttpAuthConfig | None = None,
+    default_user: str | None = None,
+    owner_href: str | None = None,
+    base_path: str = "",
+    observers: Sequence[MutationObserver] = (),
+    timezone_service_urls: Sequence[str] = (),
+    reject_unknown_timezones: bool = False,
+) -> AsgiApp:
+    """Instantiate a `CalDavRouter` ASGI 3.0 adapter (`AsgiApp`) for `store`.
+
+    Accepts the same configuration as `create_app` and returns an `AsgiApp`
+    ready to mount in Starlette, FastAPI, or any ASGI 3.0 server.
+    """
+    return CalDavRouter(
+        store,
+        principal_store=principal_store,
+        max_resource_size=max_resource_size,
+        quota_bytes=quota_bytes,
+        limits=limits,
+        max_multiget_hrefs=max_multiget_hrefs,
+        max_free_busy_instances=max_free_busy_instances,
+        client_max_size=client_max_size,
+        auth=auth,
+        default_user=default_user,
+        owner_href=owner_href,
+        base_path=base_path,
+        observers=observers,
+        timezone_service_urls=timezone_service_urls,
+        reject_unknown_timezones=reject_unknown_timezones,
+    ).create_asgi_app()

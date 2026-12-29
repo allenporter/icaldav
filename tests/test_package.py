@@ -21,6 +21,14 @@ def test_import() -> None:
     assert not hasattr(icaldav, "__all__")
 
 
+def test_store_type_exports() -> None:
+    """`icaldav.store.types` exports shared metadata and path value types in `__all__`."""
+    store_types = importlib.import_module("icaldav.store.types")
+    for symbol in ("CollectionMeta", "CollectionPath", "ResourceMeta", "ResourcePath"):
+        assert symbol in store_types.__all__
+        assert hasattr(store_types, symbol)
+
+
 @pytest.mark.parametrize(
     ("package_name", "expected_sources", "expected_submodules"),
     [
@@ -49,10 +57,15 @@ def test_import() -> None:
             {
                 "icaldav.engine.limits": ("CalendarLimits",),
                 "icaldav.server.auth": ("HttpAuthConfig",),
-                "icaldav.server.router": ("CalDavRouter", "create_app"),
+                "icaldav.server.router": (
+                    "CalDavRouter",
+                    "create_app",
+                    "create_asgi_app",
+                ),
+                "icaldav.webdav.server.asgi": ("AsgiApp",),
                 "icaldav.webdav.server.observers": ("MutationObserver",),
             },
-            ("asgi", "auth", "policy"),
+            ("auth", "policy"),
             id="server",
         ),
         pytest.param(
@@ -79,6 +92,35 @@ def test_import() -> None:
             },
             ("principal", "sqlite_principal", "types"),
             id="store",
+        ),
+        pytest.param(
+            "icaldav.webdav.server",
+            {
+                "icaldav.webdav.server.asgi": ("AsgiApp",),
+                "icaldav.webdav.server.auth": (
+                    "DigestAlgorithm",
+                    "DigestAuthProvider",
+                    "DigestHa1Lookup",
+                    "HttpAuthConfig",
+                    "dict_basic_verifier",
+                    "dict_bearer_verifier",
+                    "dict_digest_verifier",
+                ),
+                "icaldav.webdav.server.http": ("DavHttpError",),
+                "icaldav.webdav.server.observers": ("MutationObserver",),
+                "icaldav.webdav.server.policy": (
+                    "DefaultWebDavPolicy",
+                    "WebDavExtensions",
+                    "WebDavPolicy",
+                ),
+                "icaldav.webdav.server.router": (
+                    "WebDavRouter",
+                    "create_app",
+                    "create_asgi_app",
+                ),
+            },
+            ("asgi",),
+            id="webdav_server",
         ),
     ],
 )

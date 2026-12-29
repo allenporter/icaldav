@@ -39,8 +39,8 @@ Cross-check every technical claim against the live codebase instead of trusting 
    - Confirm runtime dependency and Python version claims match `pyproject.toml` (`aiohttp`, `aiosqlite`, `ical`, `>=3.12`, `[dns]` -> `dnspython`).
    - Confirm CLI commands and flags in `README.md`, `llms.txt`, `guides/`, and `examples/README.md` match `icaldav/cli/`.
 3. **Sync, server, store, and RFC compliance mechanics**:
-   - Spot-check documented behavior against `icaldav/client/sync.py`, `icaldav/client/calendar.py`, `icaldav/client/discovery.py`, `icaldav/server/router.py`, `icaldav/server/asgi.py`, `icaldav/store/`, `icaldav/webdav/store/`, and `docs/rfcs/status/*.yaml`.
-   - Verify server framework, store, and auth claims against live code (`aiohttp` + ASGI 3.0 `CalDavRouter.create_asgi_app()`, `SQLiteStore`/`FilesystemStore`/`MemoryStore`, WebDAV `DirectoryStore`/`MemoryPrincipalStore`, and `BasicAuth`/`DigestAuth`/`BearerAuth`/`OAuthAuth`).
+   - Spot-check documented behavior against `icaldav/client/sync.py`, `icaldav/client/calendar.py`, `icaldav/client/discovery.py`, `icaldav/server/router.py`, `icaldav/webdav/server/asgi.py`, `icaldav/store/`, `icaldav/webdav/store/`, and `docs/rfcs/status/*.yaml`.
+   - Verify server framework, store, and auth claims against live code (`aiohttp` + ASGI 3.0 `create_asgi_app()` / `router.create_asgi_app()`, `SQLiteStore`/`FilesystemStore`/`MemoryStore`, WebDAV `DirectoryStore`/`MemoryPrincipalStore`, and `BasicAuth`/`DigestAuth`/`BearerAuth`/`OAuthAuth`).
 4. **Links, snippets, and site build**:
    - Confirm cross-guide links use relative `.md` paths (valid on both GitHub and `pdoc`) and contain zero `file://` URIs.
    - Run `uv run python script/build_doc.py` (or `python3 script/build_doc.py`) and verify it completes with no errors and leaves no temporary files in `icaldav/`.
