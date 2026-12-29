@@ -1,0 +1,187 @@
+{
+  "id": "I-PREFER-002",
+  "title": "RFC 8144 §2.2 & §2.3: Prefer: return=minimal on PROPPATCH, MKCOL, and MKCALENDAR",
+  "scope": "TRANSITION",
+  "authority": "SHOULD",
+  "citations": [
+    {
+      "rfc": 8144,
+      "section": "2.2",
+      "line_start": 233,
+      "line_end": 240,
+      "quote": "When a PROPPATCH [RFC4918] request contains a Prefer header field\n   with a preference of \"return=minimal\", and all instructions are\n   processed successfully, the server SHOULD return one of the following\n   responses rather than a 207 (Multi-Status) response:\n\n   o  204 (No Content) [RFC7231]\n\n   o  200 (OK) [RFC7231] (preferably with a zero-length message body)"
+    },
+    {
+      "rfc": 8144,
+      "section": "2.3",
+      "line_start": 252,
+      "line_end": 256,
+      "quote": "When a MKCALENDAR or an extended MKCOL request contains a Prefer\n   header field with a preference of \"return=minimal\", and the\n   collection is created with all requested properties being set\n   successfully, the server SHOULD return a 201 (Created) [RFC7231]\n   response with an empty (zero-length) message body."
+    }
+  ],
+  "statement": "Under PreferHonorMode.HONOR, a successful PROPPATCH with Prefer: return=minimal returns 204 No Content (or 200 OK per PreferReturnMinimalProppatchMode) with an empty body and Preference-Applied: return=minimal, while a failing PROPPATCH MUST still return 207 Multi-Status without claiming return=minimal. Successful MKCALENDAR or extended MKCOL with Prefer: return=minimal returns 201 Created with an empty body and Preference-Applied: return=minimal.",
+  "rationale": "Encodes RFC 8144 §2.2 and §2.3 minimal responses on PROPPATCH, MKCOL, and MKCALENDAR while preserving 207 Multi-Status on PROPPATCH failures.",
+  "check": "prefer_return_minimal_mutations",
+  "positive_examples": [
+    {
+      "name": "proppatch-success-returns-204-empty",
+      "operation": {
+        "kind": "minimal_proppatch_success"
+      },
+      "response": {
+        "status": 204,
+        "body_is_empty": true,
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "proppatch-success-returns-200-under-return-200-mode",
+      "policy_modes": {
+        "prefer_return_minimal_proppatch_mode": "RETURN_200"
+      },
+      "operation": {
+        "kind": "minimal_proppatch_success"
+      },
+      "response": {
+        "status": 200,
+        "body_is_empty": true,
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "proppatch-success-returns-200-under-either-mode",
+      "policy_modes": {
+        "prefer_return_minimal_proppatch_mode": "EITHER"
+      },
+      "operation": {
+        "kind": "minimal_proppatch_success"
+      },
+      "response": {
+        "status": 200,
+        "body_is_empty": true,
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "proppatch-success-returns-207-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "minimal_proppatch_success"
+      },
+      "response": {
+        "status": 207,
+        "body_is_empty": false,
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "proppatch-failure-retains-207-no-preference-applied",
+      "operation": {
+        "kind": "minimal_proppatch_failure"
+      },
+      "response": {
+        "status": 207,
+        "body_is_empty": false,
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "mkcol-success-returns-201-empty",
+      "operation": {
+        "kind": "minimal_mkcol_or_mkcalendar"
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": true,
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "mkcol-ignored-empty-201-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "minimal_mkcol_or_mkcalendar"
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": true,
+        "preference_applied": null
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "proppatch-success-non-empty-body",
+      "operation": {
+        "kind": "minimal_proppatch_success"
+      },
+      "response": {
+        "status": 204,
+        "body_is_empty": false,
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "proppatch-success-returns-207-under-honor",
+      "operation": {
+        "kind": "minimal_proppatch_success"
+      },
+      "response": {
+        "status": 207,
+        "body_is_empty": false,
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "proppatch-failure-returns-204",
+      "operation": {
+        "kind": "minimal_proppatch_failure"
+      },
+      "response": {
+        "status": 204,
+        "body_is_empty": true,
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "mkcol-wrong-status-200",
+      "operation": {
+        "kind": "minimal_mkcol_or_mkcalendar"
+      },
+      "response": {
+        "status": 200,
+        "body_is_empty": true,
+        "preference_applied": "return=minimal"
+      }
+    },
+    {
+      "name": "mkcol-non-empty-body-under-honor",
+      "operation": {
+        "kind": "minimal_mkcol_or_mkcalendar"
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "preference_applied": null
+      }
+    },
+    {
+      "name": "mkcol-non-empty-claims-applied-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "minimal_mkcol_or_mkcalendar"
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "preference_applied": "return=minimal"
+      }
+    }
+  ]
+}

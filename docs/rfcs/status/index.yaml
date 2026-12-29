@@ -55,16 +55,12 @@ groundtruth_rfcs:
     rfc: 7616
     title: "HTTP Digest Access Authentication"
 
-planned_rfcs:
-  - spec: "RFC 8144"
+  - file: "docs/rfcs/status/rfc8144.yaml"
+    local_txt: "docs/rfcs/rfc8144.txt"
+    rfc: 8144
     title: "Use of the Prefer Header Field in Web Distributed Authoring and Versioning (WebDAV)"
-    track: "caldav"
-    priority: "p1"
-    state: "ready"
-    spec_url: "https://datatracker.ietf.org/doc/html/rfc8144"
-    blocked_by: []
-    notes: "Prefer: return=minimal / return=representation on PROPFIND, PROPPATCH, MKCOL, MKCALENDAR, and REPORT; widely used by Apple Calendar, DAVx5, Cyrus, and Nextcloud."
 
+planned_rfcs:
   - spec: "RFC 8620"
     title: "The JSON Meta Application Protocol (JMAP)"
     track: "jmap"
