@@ -157,6 +157,7 @@ def _validate_caldav_store(store: CalendarStore) -> tuple[WebDavStore, AclStore]
 def _validate_caldav_router_args(
     *,
     max_resource_size: int | None,
+    quota_bytes: int | None,
     max_multiget_hrefs: int | None,
     max_free_busy_instances: int,
     client_max_size: int,
@@ -165,6 +166,7 @@ def _validate_caldav_router_args(
 ) -> None:
     validate_router_args(
         max_resource_size=max_resource_size,
+        quota_bytes=quota_bytes,
         client_max_size=client_max_size,
         auth=auth,
         default_user=default_user,
@@ -192,6 +194,7 @@ class CalDavRouter:
         principal_store: PrincipalStore | None = None,
         *,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+        quota_bytes: int | None = None,
         limits: CalendarLimits | None = None,
         max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
         max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
@@ -226,6 +229,7 @@ class CalDavRouter:
         """
         _validate_caldav_router_args(
             max_resource_size=max_resource_size,
+            quota_bytes=quota_bytes,
             max_multiget_hrefs=max_multiget_hrefs,
             max_free_busy_instances=max_free_busy_instances,
             client_max_size=client_max_size,
@@ -310,6 +314,7 @@ class CalDavRouter:
             policy=self.policy,
             extensions=extensions,
             max_resource_size=max_resource_size,
+            quota_bytes=quota_bytes,
             client_max_size=client_max_size,
             auth=auth,
             default_user=default_user,
@@ -371,6 +376,7 @@ def create_app(
     principal_store: PrincipalStore | None = None,
     *,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    quota_bytes: int | None = None,
     limits: CalendarLimits | None = None,
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
     max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
@@ -398,6 +404,7 @@ def create_app(
         store,
         principal_store=principal_store,
         max_resource_size=max_resource_size,
+        quota_bytes=quota_bytes,
         limits=limits,
         max_multiget_hrefs=max_multiget_hrefs,
         max_free_busy_instances=max_free_busy_instances,

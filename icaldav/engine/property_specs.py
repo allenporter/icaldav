@@ -48,7 +48,8 @@ from icaldav.webdav.engine.property_specs import (
     merge_property_specs,
     resolve_displayname,
 )
-from icaldav.webdav.protocol import DAV, DavProp, decode_plain_text_property_value
+from icaldav.webdav.protocol import DAV, DavProp
+from icaldav.webdav.protocol.infoset import decode_plain_text_property_value
 from icaldav.webdav.store.principals import WebDavPrincipal
 from icaldav.webdav.store.types import CollectionMeta, PropertyTag, ResourceMeta
 

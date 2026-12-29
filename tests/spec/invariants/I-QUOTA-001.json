@@ -1,0 +1,398 @@
+{
+  "id": "I-QUOTA-001",
+  "title": "RFC 4331 Quota Properties: Values, Infinite Limits, Discovery Modes, and Protection",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4331,
+      "section": "2",
+      "line_start": 126,
+      "line_end": 130,
+      "quote": "A <DAV:allprop> PROPFIND request SHOULD NOT return any of the properties defined by this document.  However, these property names MUST be returned in a <DAV:propname> request for a resource that supports the properties, except in the case of infinite limits, which are explained below."
+    },
+    {
+      "rfc": 4331,
+      "section": "3",
+      "line_start": 153,
+      "line_end": 155,
+      "quote": "Support for this property is REQUIRED on collections, and OPTIONAL on other resources.  A server SHOULD implement this property for each resource that has the DAV:quota-used-bytes property."
+    },
+    {
+      "rfc": 4331,
+      "section": "3",
+      "line_start": 178,
+      "line_end": 182,
+      "quote": "If a resource has no quota enforced or unlimited storage (\"infinite limits\"), the server MAY choose not to return this property (404 Not Found response in Multi-Status), although this specification RECOMMENDS that servers return some appropriate value (e.g., the amount of free disk space)."
+    },
+    {
+      "rfc": 4331,
+      "section": "3",
+      "line_start": 186,
+      "line_end": 191,
+      "quote": "The value of this property is protected (see Section 1.4.2 of [RFC3253] for the definition of protected properties).  A 403 Forbidden response is RECOMMENDED for attempts to write a protected property, and the server SHOULD include an XML error body as defined by DeltaV [RFC3253] with the <DAV:cannot-modify-protected-property/> precondition tag."
+    },
+    {
+      "rfc": 4331,
+      "section": "4",
+      "line_start": 208,
+      "line_end": 211,
+      "quote": "It MUST include the total count including usage derived from sub-resources if appropriate.  It SHOULD include metadata storage size if metadata storage is counted against the DAV:quota-available-bytes."
+    },
+    {
+      "rfc": 4331,
+      "section": "4",
+      "line_start": 220,
+      "line_end": 222,
+      "quote": "Support for this property is REQUIRED on collections, and OPTIONAL on other resources.  A server SHOULD implement this property for each resource that has the DAV:quota-available-bytes property."
+    },
+    {
+      "rfc": 4331,
+      "section": "4",
+      "line_start": 231,
+      "line_end": 236,
+      "quote": "This value of this property is computed (see Section 1.4.3 of [RFC3253] for the definition of computed property).  A 403 Forbidden response is RECOMMENDED for attempts to write a protected property, and the server SHOULD include an XML error body as defined by DeltaV [RFC3253] with the <DAV:cannot-modify-protected-property/> precondition tag."
+    },
+    {
+      "rfc": 4331,
+      "section": "9",
+      "line_start": 408,
+      "line_end": 409,
+      "quote": "Quota is counted in Arabic numerals expressed in strings.  There are no internationalization considerations."
+    }
+  ],
+  "statement": "Collections with a configured quota MUST expose DAV:quota-available-bytes and DAV:quota-used-bytes as #PCDATA base-10 non-negative integers accounting for sub-resources, MUST include them in DAV:propname and DAV:allprop+DAV:include while following QuotaAllpropMode for bare DAV:allprop, MUST follow QuotaInfiniteLimitMode when no quota is enforced, and MUST reject PROPPATCH modifications with 403 <DAV:cannot-modify-protected-property/>.",
+  "rationale": "WebDAV clients rely on DAV:quota-available-bytes and DAV:quota-used-bytes to inspect available storage before uploads and expect protected live properties to be excluded from bare allprop and immutable via PROPPATCH.",
+  "check": "quota_properties",
+  "positive_examples": [
+    {
+      "name": "configured-quota-reports-arabic-numerals-with-sub-resources",
+      "operation": {
+        "kind": "quota_values",
+        "quota_limit_bytes": 1000,
+        "min_used_bytes": 250
+      },
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "750",
+        "available_has_child_elements": false,
+        "used_status": 200,
+        "used_text": "250",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "unlimited-collection-omits-quota-under-omit-404-mode",
+      "policy_modes": {"quota_infinite_limit_mode": "OMIT_404"},
+      "operation": {"kind": "quota_unlimited"},
+      "response": {
+        "status": 207,
+        "available_status": 404,
+        "used_status": 404
+      }
+    },
+    {
+      "name": "unlimited-collection-may-report-404-under-may-report-value-mode",
+      "policy_modes": {"quota_infinite_limit_mode": "MAY_REPORT_VALUE"},
+      "operation": {"kind": "quota_unlimited"},
+      "response": {
+        "status": 207,
+        "available_status": 404,
+        "used_status": 404
+      }
+    },
+    {
+      "name": "unlimited-collection-may-report-values-under-may-report-value-mode",
+      "policy_modes": {"quota_infinite_limit_mode": "MAY_REPORT_VALUE"},
+      "operation": {"kind": "quota_unlimited"},
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "999999999",
+        "available_has_child_elements": false,
+        "used_status": 200,
+        "used_text": "0",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "bare-allprop-omits-quota-under-exclude-mode",
+      "policy_modes": {"quota_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "quota_discovery_modes", "mode": "allprop"},
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "bare-allprop-may-include-quota-under-may-include-mode",
+      "policy_modes": {"quota_allprop_mode": "MAY_INCLUDE"},
+      "operation": {"kind": "quota_discovery_modes", "mode": "allprop"},
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{DAV:}quota-available-bytes",
+          "{DAV:}quota-used-bytes"
+        ]
+      }
+    },
+    {
+      "name": "allprop-include-returns-quota-properties",
+      "policy_modes": {"quota_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "quota_discovery_modes", "mode": "allprop_include"},
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{DAV:}quota-available-bytes",
+          "{DAV:}quota-used-bytes"
+        ]
+      }
+    },
+    {
+      "name": "propname-returns-quota-properties-on-quota-enabled-collection",
+      "operation": {"kind": "quota_discovery_modes", "mode": "propname"},
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{DAV:}quota-available-bytes",
+          "{DAV:}quota-used-bytes"
+        ]
+      }
+    },
+    {
+      "name": "proppatch-on-protected-quota-property-rejected-403",
+      "operation": {"kind": "quota_protected"},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "values-wrong-http-status",
+      "operation": {"kind": "quota_values", "quota_limit_bytes": 1000, "min_used_bytes": 250},
+      "response": {
+        "status": 200,
+        "available_status": 200,
+        "available_text": "750",
+        "available_has_child_elements": false,
+        "used_status": 200,
+        "used_text": "250",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "values-available-missing-404",
+      "operation": {"kind": "quota_values", "quota_limit_bytes": 1000, "min_used_bytes": 250},
+      "response": {
+        "status": 207,
+        "available_status": 404,
+        "available_text": "750",
+        "available_has_child_elements": false,
+        "used_status": 200,
+        "used_text": "250",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "values-used-missing-404",
+      "operation": {"kind": "quota_values", "quota_limit_bytes": 1000, "min_used_bytes": 250},
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "750",
+        "available_has_child_elements": false,
+        "used_status": 404,
+        "used_text": "250",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "values-available-has-child-elements",
+      "operation": {"kind": "quota_values", "quota_limit_bytes": 1000, "min_used_bytes": 250},
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "750",
+        "available_has_child_elements": true,
+        "used_status": 200,
+        "used_text": "250",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "values-used-non-numeric",
+      "operation": {"kind": "quota_values", "quota_limit_bytes": 1000, "min_used_bytes": 250},
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "750",
+        "available_has_child_elements": false,
+        "used_status": 200,
+        "used_text": "-10",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "values-used-below-subresource-minimum",
+      "operation": {"kind": "quota_values", "quota_limit_bytes": 1000, "min_used_bytes": 250},
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "900",
+        "available_has_child_elements": false,
+        "used_status": 200,
+        "used_text": "100",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "values-available-mismatch-limit-minus-used",
+      "operation": {"kind": "quota_values", "quota_limit_bytes": 1000, "min_used_bytes": 250},
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "500",
+        "available_has_child_elements": false,
+        "used_status": 200,
+        "used_text": "250",
+        "used_has_child_elements": false
+      }
+    },
+    {
+      "name": "unlimited-wrong-http-status",
+      "policy_modes": {"quota_infinite_limit_mode": "OMIT_404"},
+      "operation": {"kind": "quota_unlimited"},
+      "response": {
+        "status": 200,
+        "available_status": 404,
+        "used_status": 404
+      }
+    },
+    {
+      "name": "unlimited-returns-200-under-omit-404-mode",
+      "policy_modes": {"quota_infinite_limit_mode": "OMIT_404"},
+      "operation": {"kind": "quota_unlimited"},
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "999",
+        "available_has_child_elements": false,
+        "used_status": 404
+      }
+    },
+    {
+      "name": "unlimited-returns-500-under-may-report-value-mode",
+      "policy_modes": {"quota_infinite_limit_mode": "MAY_REPORT_VALUE"},
+      "operation": {"kind": "quota_unlimited"},
+      "response": {
+        "status": 207,
+        "available_status": 500,
+        "used_status": 404
+      }
+    },
+    {
+      "name": "unlimited-returns-non-numeric-under-may-report-value-mode",
+      "policy_modes": {"quota_infinite_limit_mode": "MAY_REPORT_VALUE"},
+      "operation": {"kind": "quota_unlimited"},
+      "response": {
+        "status": 207,
+        "available_status": 200,
+        "available_text": "unlimited",
+        "available_has_child_elements": false,
+        "used_status": 404
+      }
+    },
+    {
+      "name": "discovery-wrong-http-status",
+      "policy_modes": {"quota_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "quota_discovery_modes", "mode": "allprop"},
+      "response": {
+        "status": 200,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    },
+    {
+      "name": "bare-allprop-leaks-quota-available-under-exclude-mode",
+      "policy_modes": {"quota_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "quota_discovery_modes", "mode": "allprop"},
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}quota-available-bytes"]
+      }
+    },
+    {
+      "name": "bare-allprop-leaks-quota-used-under-exclude-mode",
+      "policy_modes": {"quota_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "quota_discovery_modes", "mode": "allprop"},
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}quota-used-bytes"]
+      }
+    },
+    {
+      "name": "propname-omits-quota-used",
+      "operation": {"kind": "quota_discovery_modes", "mode": "propname"},
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}quota-available-bytes"]
+      }
+    },
+    {
+      "name": "allprop-include-omits-quota-available",
+      "policy_modes": {"quota_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "quota_discovery_modes", "mode": "allprop_include"},
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}quota-used-bytes"]
+      }
+    },
+    {
+      "name": "protected-wrong-http-status",
+      "operation": {"kind": "quota_protected"},
+      "response": {
+        "status": 403,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "protected-wrong-prop-status",
+      "operation": {"kind": "quota_protected"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "protected-missing-precondition",
+      "operation": {"kind": "quota_protected"},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": []
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "protected-mutates-state",
+      "operation": {"kind": "quota_protected"},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": false}
+    }
+  ]
+}

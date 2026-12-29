@@ -11,21 +11,24 @@ import pytest
 
 import icaldav.protocol as protocol
 import icaldav.webdav.protocol as webdav_protocol
+import icaldav.webdav.protocol.infoset as webdav_infoset
 from icaldav.protocol import CALDAV, CalDavProp, decode_supported_calendar_component_set
 from icaldav.webdav.protocol import (
     DAV,
-    XML_INFOSET_PREFIX,
     DavProp,
+    format_etag,
+    format_http_date,
+    qname,
+    strip_ns,
+    unquote_etag,
+)
+from icaldav.webdav.protocol.infoset import (
+    XML_INFOSET_PREFIX,
     InfosetCodec,
     decode_infoset_hrefs,
     decode_plain_text_property_value,
-    format_etag,
-    format_http_date,
     is_infoset_value,
-    qname,
     strip_infoset_prefix,
-    strip_ns,
-    unquote_etag,
 )
 
 
@@ -62,7 +65,11 @@ def test_caldav_protocol_module_only_imports_webdav_protocol() -> None:
         if mod == "ical"
         or mod.startswith(("ical.", "xml", "defusedxml", "aiohttp", "yarl"))
     ]
-    assert internal == ["icaldav.webdav.protocol"]
+    assert internal
+    assert all(
+        mod == "icaldav.webdav.protocol" or mod.startswith("icaldav.webdav.protocol.")
+        for mod in internal
+    )
     assert forbidden == []
 
 
@@ -106,7 +113,7 @@ def test_infoset_helpers_fail_closed_when_unregistered() -> None:
     """Infoset payloads raise ValueError when WebDAV or CalDAV decoders are unregistered."""
     payload = f"{XML_INFOSET_PREFIX}<x/>"
     with (
-        patch.object(webdav_protocol, "_registered_infoset_codec", None),
+        patch.object(webdav_infoset, "_registered_infoset_codec", None),
         patch.object(protocol, "_registered_component_set_decoder", None),
     ):
         with pytest.raises(ValueError, match="not registered"):

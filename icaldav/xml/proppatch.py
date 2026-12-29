@@ -6,7 +6,8 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 
 from icaldav.protocol import CALDAV, CalDavAttr, CalDavDataTag, CalDavProp, CalDavTag
-from icaldav.webdav.protocol import DAV, DavTag, is_infoset_value
+from icaldav.webdav.protocol import DAV, DavTag
+from icaldav.webdav.protocol.infoset import is_infoset_value
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     decode_infoset,

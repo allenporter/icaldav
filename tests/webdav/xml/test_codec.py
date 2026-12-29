@@ -11,11 +11,13 @@ from icaldav.webdav.protocol import (
     DAV,
     format_etag,
     format_http_date,
-    is_infoset_value,
     qname,
-    strip_infoset_prefix,
     strip_ns,
     unquote_etag,
+)
+from icaldav.webdav.protocol.infoset import (
+    is_infoset_value,
+    strip_infoset_prefix,
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml import codec as webdav_codec

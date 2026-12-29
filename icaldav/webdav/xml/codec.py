@@ -11,14 +11,16 @@ from typing import Literal, NoReturn, overload
 
 from icaldav.webdav.engine.paths import prefix_wire_href
 from icaldav.webdav.protocol import (
+    encode_wire_href,
+    qname,
+    strip_ns,
+)
+from icaldav.webdav.protocol.infoset import (
     XML_INFOSET_PREFIX,
     InfosetCodec,
-    encode_wire_href,
     is_infoset_value,
-    qname,
     register_infoset_codec,
     strip_infoset_prefix,
-    strip_ns,
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import (

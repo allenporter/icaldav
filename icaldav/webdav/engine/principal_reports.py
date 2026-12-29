@@ -48,8 +48,8 @@ from icaldav.webdav.protocol import (
     DavPrivilege,
     DavProp,
     encode_wire_href,
-    is_infoset_value,
 )
+from icaldav.webdav.protocol.infoset import is_infoset_value
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,

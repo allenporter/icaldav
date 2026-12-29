@@ -72,8 +72,8 @@ from icaldav.webdav.protocol import (
     DavPrivilege,
     DavProp,
     Depth,
-    decode_plain_text_property_value,
 )
+from icaldav.webdav.protocol.infoset import decode_plain_text_property_value
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 
 _GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)

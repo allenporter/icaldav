@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Mapping
 
 from aiohttp import web
@@ -9,6 +10,8 @@ from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.webdav.engine.paths import prefix_wire_href, strip_base_path_segments
 from icaldav.webdav.protocol import (
+    DAV,
+    DavError,
     HttpHeader,
     HttpMethod,
     decode_wire_path_segments,
@@ -19,6 +22,7 @@ from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
     DomainErrorMapper,
+    dav_error_response,
 )
 
 # RFC 4918 §9.2/§9.3/§9.8-§9.11 and RFC 4791 §5.3.1: responses MUST NOT be cached.
@@ -69,6 +73,24 @@ def _maybe_set_content_location(
         )
 
 
+_EDQUOT: int | None = getattr(errno, "EDQUOT", None)
+
+
+def _map_exception(
+    err: Exception,
+    mappers: Mapping[type[Exception], DomainErrorMapper],
+    base_path: str,
+) -> web.StreamResponse:
+    if isinstance(err, OSError):
+        if err.errno == errno.ENOSPC:
+            return dav_error_response(DAV, DavError.SUFFICIENT_DISK_SPACE, status=507)
+        if _EDQUOT is not None and err.errno == _EDQUOT:
+            return dav_error_response(DAV, DavError.QUOTA_NOT_EXCEEDED, status=507)
+    if (mapper := _find_error_mapper(mappers, type(err))) is not None:
+        return mapper(err, base_path)
+    raise err
+
+
 def create_error_middleware(
     *,
     base_path: str = "",
@@ -91,9 +113,7 @@ def create_error_middleware(
                 err.headers.setdefault(HttpHeader.CACHE_CONTROL, cache_control)
             raise
         except Exception as err:
-            if (mapper := _find_error_mapper(mappers, type(err))) is None:
-                raise
-            response = mapper(err, base_path)
+            response = _map_exception(err, mappers, base_path)
         if cache_control is not None:
             response.headers.setdefault(HttpHeader.CACHE_CONTROL, cache_control)
         _maybe_set_content_location(request, response, base_path)

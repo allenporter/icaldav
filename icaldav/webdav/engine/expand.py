@@ -50,6 +50,8 @@ from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
     DavProp,
+)
+from icaldav.webdav.protocol.infoset import (
     decode_infoset_hrefs,
     is_infoset_value,
 )

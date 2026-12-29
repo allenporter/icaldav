@@ -9,8 +9,6 @@ RFC References:
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from enum import StrEnum
@@ -18,9 +16,6 @@ from urllib.parse import quote, unquote
 
 DAV = "DAV:"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
-
-XML_INFOSET_PREFIX = "\x00xml:"
-"""Internal sentinel prefix for stored XML Infoset dead-property payloads (U+0000 is illegal in XML 1.0 text)."""
 
 
 class DavProp(StrEnum):
@@ -101,7 +96,14 @@ class DavProp(StrEnum):
     LOCKDISCOVERY = "lockdiscovery"
     """Listing of active locks covering the resource. RFC 4918 §15.8."""
 
-    ADD_MEMBER = "add-member"  # RFC 5995 §3.2.1.
+    ADD_MEMBER = "add-member"
+    """Collection member-creation target URI for POST requests. RFC 5995 §3.2.1."""
+
+    QUOTA_AVAILABLE_BYTES = "quota-available-bytes"
+    """Maximum additional storage in octets available to be allocated. RFC 4331 §3."""
+
+    QUOTA_USED_BYTES = "quota-used-bytes"
+    """Storage in octets currently counted against the quota. RFC 4331 §4."""
 
 
 class DavReport(StrEnum):
@@ -306,6 +308,12 @@ class DavError(StrEnum):
 
     NUMBER_OF_MATCHES_WITHIN_LIMITS = "number-of-matches-within-limits"
     """Result set exceeded server or client limit. RFC 3253 §3.8, RFC 6578 §3.7."""
+
+    QUOTA_NOT_EXCEEDED = "quota-not-exceeded"
+    """Request would cause the allocated storage quota to be exceeded. RFC 4331 §6."""
+
+    SUFFICIENT_DISK_SPACE = "sufficient-disk-space"
+    """Insufficient physical disk space to execute the request. RFC 4331 §6."""
 
     RESOURCE_MUST_BE_NULL = "resource-must-be-null"
     """MKCOL/MKCALENDAR target URI already maps to a resource. RFC 4791 §5.3.1, RFC 5689 §3.1."""
@@ -587,62 +595,3 @@ def unquote_etag(etag: str) -> str:
     if is_quoted_strong_etag(value):
         return value[1:-1]
     return value
-
-
-def is_infoset_value(val: object) -> bool:
-    """Return True if `val` is an encoded XML Infoset dead-property payload."""
-    return isinstance(val, str) and val.startswith(XML_INFOSET_PREFIX)
-
-
-def strip_infoset_prefix(stored_value: str) -> str:
-    """Strip the internal XML Infoset prefix from a stored dead-property string."""
-    return stored_value.removeprefix(XML_INFOSET_PREFIX)
-
-
-@dataclass(frozen=True)
-class InfosetCodec:
-    """Dependency-injected decoders for XML Infoset dead-property payloads."""
-
-    extract_plain_text: Callable[[str], str]
-    extract_hrefs: Callable[[str], list[str]]
-
-
-_registered_infoset_codec: InfosetCodec | None = None
-
-
-def register_infoset_codec(codec: InfosetCodec) -> None:
-    """Register the XML Infoset decoder implementation provided by `icaldav.webdav.xml.codec`."""
-    global _registered_infoset_codec
-    _registered_infoset_codec = codec
-
-
-def _resolve_infoset_codec(codec: InfosetCodec | None) -> InfosetCodec:
-    """Return `codec` if given, or the registered InfosetCodec, failing closed if absent."""
-    active = codec if codec is not None else _registered_infoset_codec
-    if active is None:
-        raise ValueError(
-            "XML Infoset codec is not registered; import icaldav.webdav.xml.codec or pass codec"
-        )
-    return active
-
-
-def decode_plain_text_property_value(
-    stored_value: str,
-    *,
-    codec: InfosetCodec | None = None,
-) -> str:
-    """Extract plain PCDATA text from a stored property value, unwrapping XML Infoset if needed."""
-    if not is_infoset_value(stored_value):
-        return stored_value
-    return _resolve_infoset_codec(codec).extract_plain_text(stored_value)
-
-
-def decode_infoset_hrefs(
-    stored_value: str,
-    *,
-    codec: InfosetCodec | None = None,
-) -> list[str]:
-    """Extract unique leaf `<DAV:href>` URIs from an XML Infoset dead-property payload."""
-    if not is_infoset_value(stored_value):
-        return []
-    return _resolve_infoset_codec(codec).extract_hrefs(stored_value)

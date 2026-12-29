@@ -35,6 +35,10 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
+from icaldav.webdav.server.quota import (
+    check_collection_copy_quota,
+    check_resource_copy_quota,
+)
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -327,6 +331,10 @@ async def handle_resource_copymove(
             )
         ):
             return _multistatus_error_response(ctx, desc_errors)
+        if not is_move:
+            await check_resource_copy_quota(
+                ctx.store, ctx.quota_bytes, src_res, dst_meta
+            )
         overwritten = await execute_resource_copymove(
             ctx,
             src_path,
@@ -543,6 +551,10 @@ async def handle_collection_copymove(
             await append_copy_read_errors(ctx, request, src_coll, desc_errors)
         if desc_errors:
             return _multistatus_error_response(ctx, desc_errors)
+        if not is_move:
+            await check_collection_copy_quota(
+                ctx.store, ctx.quota_bytes, src_coll, dst_meta, depth=depth
+            )
         overwritten = await execute_collection_copymove(
             ctx,
             src_coll,

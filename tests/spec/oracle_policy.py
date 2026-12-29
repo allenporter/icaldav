@@ -43,23 +43,21 @@ from .oracle_policy_propfind import (
 from .oracle_policy_propfind import (
     PropnameRestrictedPropMode as PropnameRestrictedPropMode,
 )
+from .oracle_policy_propfind import (
+    QuotaAllpropMode as QuotaAllpropMode,
+)
+from .oracle_policy_propfind import (
+    QuotaInfiniteLimitMode as QuotaInfiniteLimitMode,
+)
 from .oracle_policy_validators import (
     IdenticalPutEtagMode as IdenticalPutEtagMode,
 )
 from .oracle_policy_validators import (
     IdenticalPutLastModifiedMode as IdenticalPutLastModifiedMode,
 )
-
-
-class PutEtagMode(StrEnum):
-    """RFC 4791 §5.3.4 (SHOULD): whether octet-equal PUT must return a strong ETag.
-
-    Under `OMIT_ALLOWED`, both an omitted ETag (`None`) and a weak ETag (`W/"..."`)
-    are permitted on an octet-equal PUT.
-    """
-
-    RETURN_STRONG = "RETURN_STRONG"
-    OMIT_ALLOWED = "OMIT_ALLOWED"
+from .oracle_policy_validators import (
+    PutEtagMode as PutEtagMode,
+)
 
 
 class FailedMutationSyncTokenMode(StrEnum):
@@ -766,6 +764,8 @@ class PolicyConfig:
         IdenticalPutLastModifiedMode.STABLE
     )
     collection_put_mode: CollectionPutMode = CollectionPutMode.REJECT_405
+    quota_infinite_limit_mode: QuotaInfiniteLimitMode = QuotaInfiniteLimitMode.OMIT_404
+    quota_allprop_mode: QuotaAllpropMode = QuotaAllpropMode.EXCLUDE
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 

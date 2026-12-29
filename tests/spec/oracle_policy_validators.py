@@ -17,3 +17,14 @@ class IdenticalPutLastModifiedMode(StrEnum):
 
     STABLE = "STABLE"
     MAY_ADVANCE = "MAY_ADVANCE"
+
+
+class PutEtagMode(StrEnum):
+    """RFC 4791 §5.3.4 (SHOULD): whether octet-equal PUT must return a strong ETag.
+
+    Under `OMIT_ALLOWED`, both an omitted ETag (`None`) and a weak ETag (`W/"..."`)
+    are permitted on an octet-equal PUT.
+    """
+
+    RETURN_STRONG = "RETURN_STRONG"
+    OMIT_ALLOWED = "OMIT_ALLOWED"

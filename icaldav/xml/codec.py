@@ -10,7 +10,8 @@ from icaldav.protocol import (
     CalDavDataTag,
     CalDavProp,
 )
-from icaldav.webdav.protocol import DAV, is_infoset_value, qname
+from icaldav.webdav.protocol import DAV, qname
+from icaldav.webdav.protocol.infoset import is_infoset_value
 from icaldav.webdav.xml.codec import (
     assert_empty_reserved_element,
     decode_infoset,
