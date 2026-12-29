@@ -7,9 +7,9 @@
     {
       "rfc": 7616,
       "section": "3.4.4",
-      "line_start": 644,
+      "line_start": 640,
       "line_end": 651,
-      "quote": "If the client supports the userhash parameter, and the userhash\n   parameter value in the WWW-Authentication header field is set to\n   \"true\", then the client MUST calculate a hash of the username after\n   any other hash calculation and include the userhash parameter with\n   the value of \"true\" in the Authorization header field.  If the client\n   does not provide the username as a hash value or the userhash\n   parameter with the value of \"true\", the server MAY reject the\n   request."
+      "quote": "To protect the transport of the username from the client to the\n   server, the server SHOULD set the userhash parameter with the value\n   of \"true\" in the WWW-Authentication header field.\n\n   If the client supports the userhash parameter, and the userhash\n   parameter value in the WWW-Authentication header field is set to\n   \"true\", then the client MUST calculate a hash of the username after\n   any other hash calculation and include the userhash parameter with\n   the value of \"true\" in the Authorization header field.  If the client\n   does not provide the username as a hash value or the userhash\n   parameter with the value of \"true\", the server MAY reject the\n   request."
     }
   ],
   "statement": "Under DigestUserhashMode.ADVERTISE_AND_ACCEPT, WWW-Authenticate: Digest challenges MUST advertise userhash=true and accept Authorization requests whose username is H(unq(username) ':' unq(realm)) with userhash=true (computing A1 over the cleartext NFC UTF-8 username). Under MAY_OMIT_USERHASH, advertising userhash=true still requires accepting hashed auth while omitting it rejects hashed auth with 401. Combining userhash=true with username* MUST be rejected with 4xx.",

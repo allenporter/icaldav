@@ -12,7 +12,12 @@ from .common import STRICT_CONFIG, CheckObservationSchema, schema
 @with_config(STRICT_CONFIG)
 class _Digest001Op(TypedDict, total=False):
     kind: Literal["challenge_syntax_and_order", "stale_flag_semantics"]
-    scenario: Literal["expired_nonce_valid_creds", "replayed_nc", "wrong_password"]
+    scenario: Literal[
+        "expired_nonce_valid_creds",
+        "replayed_nc",
+        "unknown_user",
+        "wrong_password",
+    ]
 
 
 @with_config(STRICT_CONFIG)

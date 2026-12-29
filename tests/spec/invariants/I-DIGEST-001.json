@@ -26,7 +26,7 @@
       "quote": "If\n   the server responds with multiple challenges, then each one of these\n   challenges MUST use a different digest algorithm.  The server MUST\n   add these challenges to the response in order of preference, starting\n   with the most preferred algorithm, followed by the less preferred\n   algorithm."
     }
   ],
-  "statement": "A 401 Unauthorized WWW-Authenticate: Digest response MUST include non-empty realm, nonce, and qop (offering 'auth' or 'auth-int'), MUST quote realm/domain/nonce/opaque/qop, MUST NOT quote stale or algorithm, MUST offer mandatory SHA-256, and when emitting multiple challenges MUST use distinct algorithms (with omitted algorithm defaulting to MD5) ordered most-preferred first (MD5/MD5-sess MUST NOT precede SHA-256/SHA-512-256). On rejection, stale=true is set only for an invalid/expired nonce with valid credentials, never on wrong password or replayed nc.",
+  "statement": "A 401 Unauthorized WWW-Authenticate: Digest response MUST include non-empty realm, nonce, and qop (offering 'auth' or 'auth-int'), MUST quote realm/domain/nonce/opaque/qop, MUST NOT quote stale or algorithm, MUST offer mandatory SHA-256, and when emitting multiple challenges MUST use distinct algorithms (with omitted algorithm defaulting to MD5) ordered most-preferred first (MD5/MD5-sess MUST NOT precede SHA-256/SHA-512-256). On rejection, stale=true is set only for an invalid/expired nonce with valid credentials, never on wrong password, unknown user, or replayed nc.",
   "rationale": "Enforces RFC 7616 §3.3 and §3.7 wire challenge syntax, algorithm negotiation, and stale-nonce semantics.",
   "check": "digest_challenge_syntax_and_negotiation",
   "positive_examples": [
@@ -61,6 +61,19 @@
       "operation": {
         "kind": "stale_flag_semantics",
         "scenario": "wrong_password"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n2\", opaque=\"o1\", qop=\"auth\", algorithm=SHA-256"
+        ]
+      }
+    },
+    {
+      "name": "no-stale-on-unknown-user",
+      "operation": {
+        "kind": "stale_flag_semantics",
+        "scenario": "unknown_user"
       },
       "response": {
         "status": 401,

@@ -24,7 +24,7 @@ sections:
         details: "Implemented in DigestAuthProvider.build_challenges (icaldav/webdav/server/digest_auth.py) and client parser in icaldav/webdav/client/auth/digest.py."
 
       - id: "REQ-7616-3.3-2"
-        summary: "Server SHOULD only set stale=true (unquoted) when credentials are valid but the nonce is invalid or expired, and MUST NOT set stale=true on wrong password, unknown user, or replayed nc."
+        summary: "Server SHOULD only set stale=true (unquoted) when credentials are valid but the nonce is invalid or expired, omitting stale=true on wrong password, unknown user, or replayed nc."
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DIGEST-001"]
@@ -73,7 +73,7 @@ sections:
     title: "The Authentication-Info and Proxy-Authentication-Info Header Fields"
     requirements:
       - id: "REQ-7616-3.5-1"
-        summary: "Authenticated 2xx responses emit Authentication-Info (without 'Digest ' prefix) carrying qop, matching cnonce and 8-hex-digit nc, and a valid rspauth computed with A2=':' request-uri and the request nonce, quoting nextnonce/rspauth/cnonce and leaving qop/nc unquoted."
+        summary: "Server MAY emit Authentication-Info on authenticated 2xx responses; when emitted (required under EMIT_AUTH_INFO), it MUST be a direct auth-param list (no 'Digest ' prefix) carrying qop, matching cnonce and 8-hex-digit nc, and a valid rspauth computed with A2=':' request-uri and the request nonce, quoting nextnonce/rspauth/cnonce and leaving qop/nc unquoted."
         status: "not_implemented"
         maturity: "not_implemented"
         invariants: ["I-DIGEST-005"]
