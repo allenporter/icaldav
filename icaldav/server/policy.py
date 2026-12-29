@@ -25,6 +25,7 @@ from icaldav.protocol import (
     CALENDAR_CONTENT_TYPE,
     CalDavError,
     CalDavProp,
+    CalDavTag,
 )
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
 from icaldav.server.http import (
@@ -36,9 +37,13 @@ from icaldav.webdav.engine.property_specs import (
     PropertySpec,
     validate_webdav_proppatch,
 )
-from icaldav.webdav.protocol import Depth, HttpHeader
+from icaldav.webdav.protocol import DAV, DavProp, DavTag, Depth, HttpHeader, qname
 from icaldav.webdav.server.http import DavHttpError
-from icaldav.webdav.server.policy import ProppatchResult, WebDavPolicy
+from icaldav.webdav.server.policy import (
+    ExtendedMkcolPlan,
+    ProppatchResult,
+    WebDavPolicy,
+)
 from icaldav.webdav.server.streams import maybe_aclose
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import (
@@ -50,9 +55,14 @@ from icaldav.webdav.store.types import (
     parent_collection,
 )
 from icaldav.xml.codec import parse_supported_calendar_component_set
+from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
+_DAV_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
+_CALENDAR_RESOURCETYPES: frozenset[str] = frozenset(
+    {qname(DAV, DavTag.COLLECTION), qname(CALDAV, CalDavTag.CALENDAR)}
 )
 
 
@@ -235,6 +245,64 @@ class CalDavPolicy(WebDavPolicy):
             raise DavHttpError(
                 403, "Forbidden: Parent collection cannot accept collection members"
             )
+
+    async def validate_extended_mkcol(
+        self,
+        request: web.Request,
+        path: CollectionPath,
+        *,
+        resourcetypes: tuple[str, ...] | None,
+        set_props: Mapping[PropertyTag, str],
+        property_specs: Mapping[PropertyTag, PropertySpec],
+    ) -> ExtendedMkcolPlan:
+        """Validate RFC 5689 extended `MKCOL`, supporting `CALDAV:calendar` collections."""
+        if resourcetypes is None or set(resourcetypes) != _CALENDAR_RESOURCETYPES:
+            return await super().validate_extended_mkcol(
+                request,
+                path,
+                resourcetypes=resourcetypes,
+                set_props=set_props,
+                property_specs=property_specs,
+            )
+        ok_props, failed_props, error_conditions = validate_calendar_collection_props(
+            set_props, [], is_mkcalendar=True, property_specs=property_specs
+        )
+        ok_props = [_DAV_RESOURCETYPE_TAG, *ok_props]
+        if failed_props:
+            return ExtendedMkcolPlan(
+                collection_kind=CollectionKind.CALENDAR,
+                ok_props=ok_props,
+                failed_props=failed_props,
+                error_conditions=error_conditions,
+            )
+        normalized = dict(set_props)
+        if _SUPPORTED_COMPONENT_SET_TAG in normalized:
+            comps = parse_supported_calendar_component_set(
+                normalized[_SUPPORTED_COMPONENT_SET_TAG]
+            )
+            normalized[_SUPPORTED_COMPONENT_SET_TAG] = (
+                encode_supported_calendar_component_set(comps)
+            )
+        normalized, _ = normalize_calendar_timezone_props(normalized, [])
+        return ExtendedMkcolPlan(
+            collection_kind=CollectionKind.CALENDAR,
+            ok_props=ok_props,
+            normalized_props=normalized,
+        )
+
+    async def create_collection(
+        self,
+        store: WebDavStore,
+        path: CollectionPath,
+        *,
+        collection_kind: str | None = None,
+    ) -> CollectionMeta:
+        """Create an ordinary or `CALDAV:calendar` collection in `self._store`."""
+        if collection_kind == CollectionKind.CALENDAR:
+            return await self._store.create_collection(
+                path, kind=CollectionKind.CALENDAR
+            )
+        return await store.create_collection(path)
 
     def _location_error(
         self, src_kind: CollectionKind | None, message: str
@@ -472,7 +540,7 @@ class CalDavPolicy(WebDavPolicy):
         del request
         if is_collection and isinstance(path, CollectionPath):
             coll_kind = await self._store.get_collection_kind(path)
-            if coll_kind != CollectionKind.COLLECTION:
+            if coll_kind == CollectionKind.CALENDAR:
                 return validate_calendar_collection_props(
                     set_props, remove_props, property_specs=property_specs
                 )

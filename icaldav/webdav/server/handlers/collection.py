@@ -13,7 +13,14 @@ from aiohttp import web
 
 from icaldav.webdav.engine.paths import collection_href, segments_path
 from icaldav.webdav.engine.principals import principal_collection_exists
-from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, HttpHeader, HttpMethod
+from icaldav.webdav.protocol import (
+    DAV,
+    DavPrivilege,
+    Depth,
+    HttpHeader,
+    HttpMethod,
+    MediaType,
+)
 from icaldav.webdav.server.access import (
     check_bind_on_parent,
     check_privileges,
@@ -34,22 +41,34 @@ from icaldav.webdav.server.http import (
     get_request_segments,
     get_request_target,
     parse_depth_header,
+    xml_response,
 )
 from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
-from icaldav.webdav.server.streams import has_request_body
+from icaldav.webdav.server.streams import has_request_body, read_xml_request_body
 from icaldav.webdav.store.types import (
     CollectionPath,
     PropertyTag,
     ResourcePath,
     parent_collection,
 )
+from icaldav.webdav.xml.proppatch import build_mkcol_response_xml, parse_mkcol_request
 
 _DEPTH_INFINITY_ONLY: frozenset[Depth] = frozenset({Depth.INFINITY})
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
+
+
+def _is_xml_content_type(request: web.Request) -> bool:
+    headers = request.headers.getall(HttpHeader.CONTENT_TYPE, [])
+    if len(headers) != 1:
+        return False
+    media = headers[0].split(";", 1)[0].strip().lower()
+    return media in (MediaType.XML, "text/xml") or (
+        "/" in media and media.endswith("+xml")
+    )
 
 
 async def reject_reserved_collection_create(
@@ -136,8 +155,60 @@ class CollectionHandler:
             raise DavHttpError(409, "Conflict: Parent collection does not exist")
         await enforce_locks_for_paths(request, self.ctx, (parent.canonical,), parsed_if)
 
+    async def _handle_extended_mkcol(
+        self,
+        request: web.Request,
+        coll: CollectionPath,
+        parent: CollectionPath,
+        *,
+        body_bytes: bytes,
+    ) -> web.Response:
+        try:
+            set_props, resourcetypes = parse_mkcol_request(body_bytes)
+        except ValueError as err:
+            raise DavHttpError(400, str(err)) from err
+
+        async with self.ctx.locked_mutation() as mutations:
+            await self._check_mkcol_state(request, coll, parent)
+            plan = await self.ctx.policy.validate_extended_mkcol(
+                request,
+                coll,
+                resourcetypes=resourcetypes,
+                set_props=set_props,
+                property_specs=self.ctx.property_specs,
+            )
+            if plan.failed_props:
+                outer_status = (
+                    403
+                    if 403 in plan.failed_props.values()
+                    else next(iter(plan.failed_props.values()))
+                )
+                return xml_response(
+                    build_mkcol_response_xml(
+                        plan.ok_props, plan.failed_props, plan.error_conditions
+                    ),
+                    status=outer_status,
+                )
+            if plan.normalized_props and self.ctx.property_store is None:
+                failed = {tag: 403 for tag in plan.normalized_props}
+                remaining_ok = [tag for tag in plan.ok_props if tag not in failed]
+                return xml_response(
+                    build_mkcol_response_xml(remaining_ok, failed),
+                    status=403,
+                )
+            created_meta = await self.ctx.policy.create_collection(
+                self.ctx.store, coll, collection_kind=plan.collection_kind
+            )
+            if plan.normalized_props and self.ctx.property_store is not None:
+                await self.ctx.property_store.set_properties(
+                    coll, plan.normalized_props, []
+                )
+            await self.ctx.sync_init_collection(coll)
+            mutations.collection_created(coll, created_meta)
+        return web.Response(status=201)
+
     async def handle_mkcol(self, request: web.Request) -> web.Response:
-        """Handle `MKCOL` (RFC 4918 §9.3), rejecting non-empty request bodies with `415`."""
+        """Handle `MKCOL` (RFC 4918 §9.3) and extended `MKCOL` (RFC 5689)."""
         segments = get_request_segments(request)
         if not segments or (
             self.ctx.principal_store is not None and segments[0] == "principals"
@@ -159,11 +230,17 @@ class CollectionHandler:
         coll = CollectionPath(path=segments_path(segments))
         parent = parent_collection(coll)
         await self._check_mkcol_state(request, coll, parent)
-        if await has_request_body(request):
+        if _is_xml_content_type(request):
+            body_bytes = await read_xml_request_body(request)
+            if body_bytes:
+                return await self._handle_extended_mkcol(
+                    request, coll, parent, body_bytes=body_bytes
+                )
+        elif await has_request_body(request):
             async with self.ctx.locked_transaction(write=False):
                 await self._check_mkcol_state(request, coll, parent)
                 raise DavHttpError(
-                    415, "Unsupported Media Type: MKCOL body not supported"
+                    415, "Unsupported Media Type: MKCOL body must be XML"
                 )
         async with self.ctx.locked_mutation() as mutations:
             await self._check_mkcol_state(request, coll, parent)

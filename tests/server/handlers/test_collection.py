@@ -503,16 +503,24 @@ async def test_mkcol_rejects_malformed_raw_paths(
 async def test_mkcol_rejects_nonempty_body_with_415(
     make_client: ClientFactory,
 ) -> None:
-    """MKCOL returns 415 on non-empty/oversized bodies while keeping the session usable."""
+    """MKCOL returns 415 on non-XML/oversized bodies while keeping the session usable."""
     client = await make_client(client_max_size=64)
     for body, headers in (
         (b" ", {}),
-        (b'<D:mkcol xmlns:D="DAV:"/>', {"Content-Type": "application/xml"}),
         (b"x" * 128, {"Content-Type": "text/plain"}),
     ):
         resp = await client.request("MKCOL", "/body-rej", headers=headers, data=body)
         assert resp.status == 415
         assert resp.headers.get("Cache-Control") == "no-store"
+
+    empty_xml = await client.request(
+        "MKCOL",
+        "/body-rej",
+        headers={"Content-Type": "application/xml"},
+        data=b'<D:mkcol xmlns:D="DAV:"/>',
+    )
+    assert empty_xml.status == 400
+    assert empty_xml.headers.get("Cache-Control") == "no-store"
 
     assert (await client.request("MKCOL", "/after-415")).status == 201
 

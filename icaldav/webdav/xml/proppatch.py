@@ -5,13 +5,16 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
-from icaldav.webdav.protocol import DAV, DavError, DavTag
+from icaldav.webdav.protocol import DAV, DavError, DavProp, DavTag
+from icaldav.webdav.protocol.infoset import is_infoset_value
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
+    XML_WHITESPACE,
     append_prop_elements,
     append_propstat,
     assert_element_only,
     assert_empty_element,
+    decode_infoset,
     effective_xml_lang,
     parse_clark_tag,
     parse_property_tag,
@@ -92,9 +95,13 @@ def parse_property_update(
     allow_remove: bool,
     allow_null_namespace: bool,
     reserved_namespaces: tuple[str, ...],
+    max_sets: int | None = 1,
+    allow_empty_body: bool = True,
 ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
     """Parse property set/remove instructions from an XML body in document order."""
-    root = parse_xml(xml_bytes, expected_root=expected_root, allow_empty=True)
+    root = parse_xml(
+        xml_bytes, expected_root=expected_root, allow_empty=allow_empty_body
+    )
     if root is None:
         return {}, []
     set_tag, remove_tag = _D(DavTag.SET), _D(DavTag.REMOVE)
@@ -106,8 +113,10 @@ def parse_property_update(
     if not actions:
         desc = "DAV:set or DAV:remove" if allow_remove else "DAV:set"
         raise ValueError(f"{expected_root} must contain at least one {desc}")
-    if not allow_remove and len(actions) != 1:
-        raise ValueError(f"{expected_root} must contain exactly one DAV:set element")
+    if not allow_remove and max_sets is not None and len(actions) > max_sets:
+        raise ValueError(
+            f"{expected_root} must contain at most {max_sets} DAV:set element(s)"
+        )
 
     root_lang = effective_xml_lang(root, None)
     set_props: dict[PropertyTag, str] = {}
@@ -146,6 +155,76 @@ def parse_proppatch_request(
     )
 
 
+_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
+
+
+def _extract_resourcetype_tags(raw_value: str) -> tuple[str, ...]:
+    """Extract unique empty child Clark tags from a stored `DAV:resourcetype` Infoset value."""
+    if not is_infoset_value(raw_value):
+        return ()
+    elem = decode_infoset(raw_value)
+    if (elem.text and elem.text.strip(XML_WHITESPACE)) or any(
+        child.tail and child.tail.strip(XML_WHITESPACE) for child in elem
+    ):
+        return ()
+    tags: list[str] = []
+    for child in elem:
+        if len(child) != 0 or (child.text and child.text.strip(XML_WHITESPACE)):
+            return ()
+        tags.append(child.tag)
+    if len(tags) != len(set(tags)):
+        return ()
+    return tuple(tags)
+
+
+def parse_mkcol_request(
+    xml_bytes: bytes,
+) -> tuple[dict[PropertyTag, str], tuple[str, ...] | None]:
+    """Parse an extended `MKCOL` `<DAV:mkcol>` XML request body (RFC 5689 §3, §5.1).
+
+    Returns `(set_props, resourcetypes)` where `DAV:resourcetype` (when present)
+    is popped from `set_props` and returned as a tuple of child Clark tags (or
+    `None` when `DAV:resourcetype` was omitted).
+    """
+    set_props, _ = parse_property_update(
+        xml_bytes,
+        expected_root=_D(DavTag.MKCOL),
+        allow_remove=False,
+        allow_null_namespace=True,
+        reserved_namespaces=(DAV,),
+        max_sets=None,
+        allow_empty_body=False,
+    )
+    resourcetypes: tuple[str, ...] | None = None
+    if _RESOURCETYPE_TAG in set_props:
+        resourcetypes = _extract_resourcetype_tags(set_props.pop(_RESOURCETYPE_TAG))
+    return set_props, resourcetypes
+
+
+def _append_propstat_results(
+    container: ET.Element,
+    ok_props: Sequence[PropertyTag],
+    failed_props: dict[PropertyTag, int] | None,
+    error_conditions: dict[PropertyTag, tuple[str, str]] | None,
+) -> None:
+    if failed_props:
+        for tag, status_code in failed_props.items():
+            err_cond = (
+                (error_conditions or {}).get(
+                    tag, (DAV, DavError.CANNOT_MODIFY_PROTECTED_PROPERTY)
+                )
+                if status_code == 403
+                else (error_conditions or {}).get(tag)
+            )
+            append_propstat(
+                container, [el(qname_tag(tag))], status_code, error_condition=err_cond
+            )
+        if ok_props:
+            append_propstat(container, [el(qname_tag(t)) for t in ok_props], 424)
+    elif ok_props:
+        append_propstat(container, [el(qname_tag(t)) for t in ok_props], 200)
+
+
 def build_proppatch_response_xml(
     href: str,
     ok_props: Sequence[PropertyTag],
@@ -156,23 +235,19 @@ def build_proppatch_response_xml(
 ) -> bytes:
     """Build a <DAV:multistatus> 207 response XML for a PROPPATCH request (RFC 4918 §9.2.1)."""
     response = build_response_element(href, base_path=base_path)
-    if failed_props:
-        for tag, status_code in failed_props.items():
-            err_cond = (
-                (error_conditions or {}).get(
-                    tag, (DAV, DavError.CANNOT_MODIFY_PROTECTED_PROPERTY)
-                )
-                if status_code == 403
-                else None
-            )
-            append_propstat(
-                response, [el(qname_tag(tag))], status_code, error_condition=err_cond
-            )
-        if ok_props:
-            append_propstat(response, [el(qname_tag(t)) for t in ok_props], 424)
-    elif ok_props:
-        append_propstat(response, [el(qname_tag(t)) for t in ok_props], 200)
+    _append_propstat_results(response, ok_props, failed_props, error_conditions)
     return build_multistatus_xml([response])
+
+
+def build_mkcol_response_xml(
+    ok_props: Sequence[PropertyTag],
+    failed_props: dict[PropertyTag, int] | None = None,
+    error_conditions: dict[PropertyTag, tuple[str, str]] | None = None,
+) -> bytes:
+    """Build a `<DAV:mkcol-response>` XML body for extended `MKCOL` (RFC 5689 §3, §5.2)."""
+    root = el(_D(DavTag.MKCOL_RESPONSE))
+    _append_propstat_results(root, ok_props, failed_props, error_conditions)
+    return serialize_xml(root)
 
 
 def parse_proppatch_response(xml_bytes: bytes) -> dict[PropertyTag, int]:

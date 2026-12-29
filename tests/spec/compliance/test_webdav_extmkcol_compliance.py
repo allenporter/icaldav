@@ -15,8 +15,8 @@ from icaldav.store.types import CalendarStore, CollectionKind, PrincipalInfo
 from icaldav.webdav.protocol import DAV, DavProp, qname
 from icaldav.webdav.server.auth import dict_basic_verifier
 from icaldav.webdav.server.router import create_app as create_webdav_app
+from icaldav.webdav.store import MemoryPropertyStore, WebDavStorage
 from icaldav.webdav.store.memory import MemoryWebDavStore
-from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.sqlite import SQLiteStore as WebDavSQLiteStore
 from icaldav.webdav.store.types import CollectionPath
 
@@ -40,11 +40,6 @@ _DAV_STATUS_TAG = "{DAV:}status"
 _DAV_ERROR_TAG = "{DAV:}error"
 _CALDAV_DESC_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-description"
 
-_XFAIL_UNIMPLEMENTED = pytest.mark.xfail(
-    strict=True,
-    reason="RFC 5689 extended MKCOL is not yet implemented",
-)
-
 _ORDINARY_MKCOL_BODY = (
     b'<?xml version="1.0" encoding="utf-8"?>'
     b'<D:mkcol xmlns:D="DAV:" xmlns:X="http://example.com/ext/">'
@@ -56,9 +51,12 @@ _ORDINARY_MKCOL_BODY = (
 )
 
 
-def _make_webdav_store(backend: StoreBackend) -> WebDavStore:
+def _make_webdav_storage(backend: StoreBackend) -> WebDavStorage | WebDavSQLiteStore:
     if backend == "memory":
-        return MemoryWebDavStore()
+        return WebDavStorage(
+            files=MemoryWebDavStore(),
+            properties=MemoryPropertyStore(),
+        )
     return WebDavSQLiteStore(":memory:")
 
 
@@ -145,13 +143,12 @@ def _success_response_obs(resp: WireResponse) -> dict[str, object]:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@_XFAIL_UNIMPLEMENTED
 @pytest.mark.spec_invariant("I-EXTMKCOL-001")
 async def test_options_advertises_extended_mkcol(
     backend: StoreBackend, spec_policy: PolicyConfig
 ) -> None:
     """RFC 5689 §3.1: OPTIONS DAV header includes 'extended-mkcol'."""
-    store = _make_webdav_store(backend)
+    store = _make_webdav_storage(backend)
     app = create_webdav_app(store)
 
     async with CalDavWireBridge(app=app) as bridge:
@@ -190,7 +187,7 @@ async def test_reject_unsupported_mkcol_body_controls(
     spec_policy: PolicyConfig,
 ) -> None:
     """RFC 5689 §3 (passing control): non-XML and non-DAV:mkcol bodies are rejected without creating a collection."""
-    store = _make_webdav_store(backend)
+    store = _make_webdav_storage(backend)
     app = create_webdav_app(store)
 
     async with CalDavWireBridge(app=app) as bridge:
@@ -221,7 +218,6 @@ async def test_reject_unsupported_mkcol_body_controls(
         ("empty_mkcol", b'<?xml version="1.0"?><D:mkcol xmlns:D="DAV:"/>'),
     ],
 )
-@_XFAIL_UNIMPLEMENTED
 @pytest.mark.spec_invariant("I-EXTMKCOL-001")
 async def test_reject_malformed_or_empty_mkcol_xml(
     backend: StoreBackend,
@@ -230,7 +226,7 @@ async def test_reject_malformed_or_empty_mkcol_xml(
     spec_policy: PolicyConfig,
 ) -> None:
     """RFC 5689 §3/§5.1: malformed XML or empty DAV:mkcol returns 400 (or 422 for empty_mkcol)."""
-    store = _make_webdav_store(backend)
+    store = _make_webdav_storage(backend)
     app = create_webdav_app(store)
 
     async with CalDavWireBridge(app=app) as bridge:
@@ -269,9 +265,10 @@ async def test_standard_mkcol_status_codes_controls(
     spec_policy: PolicyConfig,
 ) -> None:
     """RFC 5689 §3.2 (passing control): mapped URI returns 405 and missing parent returns 409."""
-    store = _make_webdav_store(backend)
-    await store.create_collection(CollectionPath(path="/existing"))
-    app = create_webdav_app(store)
+    storage = _make_webdav_storage(backend)
+    files = storage.files if isinstance(storage, WebDavStorage) else storage
+    await files.create_collection(CollectionPath(path="/existing"))
+    app = create_webdav_app(storage)
 
     async with CalDavWireBridge(app=app) as bridge:
         resp = await bridge.request(
@@ -301,13 +298,12 @@ async def test_standard_mkcol_status_codes_controls(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@_XFAIL_UNIMPLEMENTED
 @pytest.mark.spec_invariant("I-EXTMKCOL-002")
 async def test_create_collection_with_props(
     backend: StoreBackend, spec_policy: PolicyConfig
 ) -> None:
     """RFC 5689 §3: extended MKCOL creates collection, persists props, and ignores unknown XML extensions."""
-    store = _make_webdav_store(backend)
+    store = _make_webdav_storage(backend)
     app = create_webdav_app(store)
 
     async with CalDavWireBridge(app=app) as bridge:
@@ -335,13 +331,12 @@ async def test_create_collection_with_props(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@_XFAIL_UNIMPLEMENTED
 @pytest.mark.spec_invariant("I-EXTMKCOL-002")
 async def test_create_collection_omitted_resourcetype(
     backend: StoreBackend, spec_policy: PolicyConfig
 ) -> None:
     """RFC 5689 §3: extended MKCOL omitting DAV:resourcetype follows ExtendedMkcolOmittedResourcetypeMode."""
-    store = _make_webdav_store(backend)
+    store = _make_webdav_storage(backend)
     app = create_webdav_app(store)
     body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -371,13 +366,12 @@ async def test_create_collection_omitted_resourcetype(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@_XFAIL_UNIMPLEMENTED
 @pytest.mark.spec_invariant("I-EXTMKCOL-002")
 async def test_multiple_set_document_order(
     backend: StoreBackend, spec_policy: PolicyConfig
 ) -> None:
     """RFC 5689 §3: multiple DAV:set instructions execute in document order (last value wins)."""
-    store = _make_webdav_store(backend)
+    store = _make_webdav_storage(backend)
     app = create_webdav_app(store)
     body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -413,13 +407,12 @@ async def test_multiple_set_document_order(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@_XFAIL_UNIMPLEMENTED
 @pytest.mark.spec_invariant("I-EXTMKCOL-003")
 async def test_property_failure_atomic_rollback(
     backend: StoreBackend, spec_policy: PolicyConfig
 ) -> None:
     """RFC 5689 §3/§5.2: protected property failure rolls back atomically with DAV:mkcol-response."""
-    store = _make_webdav_store(backend)
+    store = _make_webdav_storage(backend)
     app = create_webdav_app(store)
     body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -470,7 +463,6 @@ async def test_property_failure_atomic_rollback(
         b"<C:calendar/>",
     ],
 )
-@_XFAIL_UNIMPLEMENTED
 @pytest.mark.spec_invariant("I-EXTMKCOL-003")
 async def test_invalid_resourcetype_precondition(
     backend: StoreBackend,
@@ -478,7 +470,7 @@ async def test_invalid_resourcetype_precondition(
     spec_policy: PolicyConfig,
 ) -> None:
     """RFC 5689 §3.3: unsupported or non-collection DAV:resourcetype fails with <DAV:valid-resourcetype/>."""
-    store = _make_webdav_store(backend)
+    store = _make_webdav_storage(backend)
     app = create_webdav_app(store)
     body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -519,7 +511,6 @@ async def test_invalid_resourcetype_precondition(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@_XFAIL_UNIMPLEMENTED
 @pytest.mark.spec_invariant("I-EXTMKCOL-004")
 async def test_create_calendar_collection_via_extended_mkcol(
     backend: StoreBackend, spec_policy: PolicyConfig
