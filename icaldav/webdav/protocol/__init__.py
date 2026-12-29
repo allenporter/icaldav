@@ -275,6 +275,12 @@ class DavTag(StrEnum):
     INHERITED = "inherited"
     """Indicates the ancestor URL from which an ACE is inherited. RFC 3744 §5.5.4."""
 
+    MKCOL = "mkcol"
+    """Extended MKCOL request root element. RFC 5689 §5.1."""
+
+    MKCOL_RESPONSE = "mkcol-response"
+    """Extended MKCOL response root element. RFC 5689 §5.2."""
+
 
 class DavError(StrEnum):
     """Standard WebDAV precondition/postcondition error element names (RFC 4918 §16, RFC 3253, RFC 3744, RFC 6578)."""
@@ -316,7 +322,10 @@ class DavError(StrEnum):
     """Insufficient physical disk space to execute the request. RFC 4331 §6."""
 
     RESOURCE_MUST_BE_NULL = "resource-must-be-null"
-    """MKCOL/MKCALENDAR target URI already maps to a resource. RFC 4791 §5.3.1, RFC 5689 §3.1."""
+    """MKCALENDAR target URI already maps to a resource. RFC 4791 §5.3.1."""
+
+    VALID_RESOURCETYPE = "valid-resourcetype"
+    """Extended MKCOL requested an unsupported DAV:resourcetype value. RFC 5689 §3.3."""
 
 
 class DavAttr(StrEnum):
@@ -369,11 +378,12 @@ LOCK_TIMEOUT_SECOND_PREFIX = "Second-"
 
 
 class DavCompliance(StrEnum):
-    """WebDAV DAV response header compliance class tokens (RFC 4918 §18.1–§18.2, RFC 3744 §7.2)."""
+    """WebDAV DAV response header compliance class tokens (RFC 4918 §18.1–§18.2, RFC 3744 §7.2, RFC 5689 §3.1)."""
 
     CLASS_1 = "1"
     CLASS_2 = "2"
     ACCESS_CONTROL = "access-control"
+    EXTENDED_MKCOL = "extended-mkcol"
 
 
 class HttpMethod(StrEnum):

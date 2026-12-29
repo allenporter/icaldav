@@ -22,8 +22,17 @@ from icaldav.webdav.engine.propfind_targets import (
     CollectionKindClassifier,
     SupportedReportsResolver,
 )
-from icaldav.webdav.protocol import Depth, HttpHeader
+from icaldav.webdav.protocol import (
+    DAV,
+    DavError,
+    DavProp,
+    DavTag,
+    Depth,
+    HttpHeader,
+    qname,
+)
 from icaldav.webdav.server.http import DavHttpError, DomainErrorMapper
+from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -45,6 +54,20 @@ type ProppatchResult = tuple[
     dict[PropertyTag, int],
     dict[PropertyTag, tuple[str, str]],
 ]
+
+_DAV_COLLECTION_CLARK = qname(DAV, DavTag.COLLECTION)
+_DAV_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
+
+
+@dataclass(frozen=True)
+class ExtendedMkcolPlan:
+    """Validated collection creation plan for RFC 5689 extended `MKCOL`."""
+
+    collection_kind: str | None = None
+    ok_props: list[PropertyTag] = field(default_factory=list)
+    failed_props: dict[PropertyTag, int] = field(default_factory=dict)
+    error_conditions: dict[PropertyTag, tuple[str, str]] = field(default_factory=dict)
+    normalized_props: dict[PropertyTag, str] = field(default_factory=dict)
 
 
 class WebDavPolicy:
@@ -107,6 +130,54 @@ class WebDavPolicy:
         parent_exists: bool,
     ) -> None:
         """Validate whether `MKCOL` may create a collection at `path`."""
+
+    async def validate_extended_mkcol(
+        self,
+        request: web.Request,
+        path: CollectionPath,
+        *,
+        resourcetypes: tuple[str, ...] | None,
+        set_props: Mapping[PropertyTag, str],
+        property_specs: Mapping[PropertyTag, PropertySpec],
+    ) -> ExtendedMkcolPlan:
+        """Validate RFC 5689 extended `MKCOL` resourcetype and property assignments."""
+        if resourcetypes is not None and set(resourcetypes) != {_DAV_COLLECTION_CLARK}:
+            return ExtendedMkcolPlan(
+                ok_props=list(set_props.keys()),
+                failed_props={_DAV_RESOURCETYPE_TAG: 403},
+                error_conditions={
+                    _DAV_RESOURCETYPE_TAG: (DAV, DavError.VALID_RESOURCETYPE)
+                },
+            )
+        ok_props, failed_props, error_conditions = await self.validate_proppatch(
+            request,
+            path,
+            set_props,
+            [],
+            property_specs,
+            is_collection=True,
+        )
+        if resourcetypes is not None:
+            ok_props = [_DAV_RESOURCETYPE_TAG, *ok_props]
+        if failed_props:
+            return ExtendedMkcolPlan(
+                ok_props=ok_props,
+                failed_props=failed_props,
+                error_conditions=error_conditions,
+            )
+        normalized, _ = self.normalize_proppatch_props(set_props, [])
+        return ExtendedMkcolPlan(ok_props=ok_props, normalized_props=normalized)
+
+    async def create_collection(
+        self,
+        store: WebDavStore,
+        path: CollectionPath,
+        *,
+        collection_kind: str | None = None,
+    ) -> CollectionMeta:
+        """Create a collection in `store` for `MKCOL` (overridden by extensions for typed collections)."""
+        del collection_kind
+        return await store.create_collection(path)
 
     async def check_delete(
         self,
