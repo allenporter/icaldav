@@ -47,6 +47,7 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
+from icaldav.webdav.server.prefer import minimal_applied_headers
 from icaldav.webdav.server.streams import has_request_body, read_xml_request_body
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -205,7 +206,9 @@ class CollectionHandler:
                 )
             await self.ctx.sync_init_collection(coll)
             mutations.collection_created(coll, created_meta)
-        return web.Response(status=201)
+        return web.Response(
+            status=201, headers=minimal_applied_headers(request) or None
+        )
 
     async def handle_mkcol(self, request: web.Request) -> web.Response:
         """Handle `MKCOL` (RFC 4918 §9.3) and extended `MKCOL` (RFC 5689)."""
@@ -247,7 +250,9 @@ class CollectionHandler:
             created_meta = await self.ctx.store.create_collection(coll)
             await self.ctx.sync_init_collection(coll)
             mutations.collection_created(coll, created_meta)
-        return web.Response(status=201)
+        return web.Response(
+            status=201, headers=minimal_applied_headers(request) or None
+        )
 
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle `PROPPATCH` (RFC 4918 §9.2) on a collection."""

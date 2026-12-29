@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from aiohttp import web
 
 from icaldav.engine.calendar_data import (
@@ -24,9 +26,17 @@ def calendar_location_not_ok_error() -> DavHttpError:
     )
 
 
-def multistatus_response(ms: WebDavMultiStatus, *, base_path: str = "") -> web.Response:
+def multistatus_response(
+    ms: WebDavMultiStatus,
+    *,
+    base_path: str = "",
+    headers: Mapping[str, str] | None = None,
+) -> web.Response:
     """Serialize a `WebDavMultiStatus` including CalDAV properties into a 207 XML response."""
-    return xml_response(build_propfind_response_xml(ms, base_path=base_path))
+    return xml_response(
+        build_propfind_response_xml(ms, base_path=base_path),
+        headers=headers,
+    )
 
 
 def parse_caldav_timezones_header(request: web.Request) -> bool | None:

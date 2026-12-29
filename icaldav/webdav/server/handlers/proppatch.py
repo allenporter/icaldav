@@ -18,6 +18,7 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
+from icaldav.webdav.server.prefer import minimal_applied_headers
 from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.proppatch import (
@@ -108,6 +109,8 @@ async def apply_proppatch(
         set_props, remove_props
     )
     await ctx.property_store.set_properties(target, persisted_set, persisted_remove)
+    if minimal_headers := minimal_applied_headers(request):
+        return web.Response(status=204, headers={**_NO_CACHE, **minimal_headers})
     return xml_response(
         build_proppatch_response_xml(href, ok_props, base_path=ctx.base_path),
         headers=_NO_CACHE,

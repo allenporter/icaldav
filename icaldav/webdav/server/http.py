@@ -58,7 +58,7 @@ class DavHttpError(Exception):
         *,
         body: bytes | None = None,
         content_type: str = MediaType.TEXT_PLAIN,
-        charset: str = "utf-8",
+        charset: str | None = "utf-8",
         headers: Mapping[str, str] | MultiMapping[str] | None = None,
         _dav_error: tuple[str, str, str | None] | None = None,
     ) -> None:
@@ -69,7 +69,7 @@ class DavHttpError(Exception):
         self.text = text
         self.body = body
         self.content_type = content_type
-        self.charset = charset
+        self.charset: str | None = charset
         self.headers: CIMultiDict[str] = (
             CIMultiDict(headers) if headers else CIMultiDict()
         )
@@ -145,6 +145,7 @@ def multistatus_response(
     extra_property_builder: PropertyBuilder | None = None,
     extra_resource_types: Mapping[str, str] | None = None,
     base_path: str = "",
+    headers: Mapping[str, str] | None = None,
 ) -> web.Response:
     """Serialize a `WebDavMultiStatus` into a 207 `application/xml` response."""
     return xml_response(
@@ -153,7 +154,8 @@ def multistatus_response(
             extra_property_builder=extra_property_builder,
             extra_resource_types=extra_resource_types,
             base_path=base_path,
-        )
+        ),
+        headers=headers,
     )
 
 

@@ -56,6 +56,7 @@ from icaldav.webdav.server.http import (
     xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.prefer import apply_multistatus_prefer
 from icaldav.webdav.server.quota import resolve_expand_quota
 from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import (
@@ -121,12 +122,23 @@ class ReportHandler:
             DAV_PRINCIPAL_SEARCH_PROPERTY_SET: self._handle_principal_search_property_set,
         }
 
-    def _multistatus(self, ms: WebDavMultiStatus) -> web.Response:
+    def _multistatus(
+        self,
+        ms: WebDavMultiStatus,
+        request: web.Request,
+        *,
+        root_href: str | None = None,
+        depth: int = 0,
+    ) -> web.Response:
+        ms, prefer_headers = apply_multistatus_prefer(
+            ms, request, root_href=root_href, depth=depth
+        )
         return multistatus_response(
             ms,
             extra_property_builder=self.ctx.extensions.property_builder,
             extra_resource_types=self.ctx.extensions.extra_resource_types or None,
             base_path=self.ctx.base_path,
+            headers=prefer_headers or None,
         )
 
     async def handle_report(self, request: web.Request) -> web.Response:
@@ -258,7 +270,8 @@ class ReportHandler:
         )
         responses = await self._build_sync_responses(request, delta, query, target_href)
         return self._multistatus(
-            WebDavMultiStatus(responses=responses, sync_token=delta.sync_token)
+            WebDavMultiStatus(responses=responses, sync_token=delta.sync_token),
+            request,
         )
 
     def _require_principal_store(self) -> None:
@@ -315,7 +328,9 @@ class ReportHandler:
             )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
-        return self._multistatus(result)
+        return self._multistatus(
+            result, request, root_href=target_href, depth=query.depth
+        )
 
     async def _prepare_principal_report(
         self,
@@ -341,14 +356,14 @@ class ReportHandler:
         return target_href, parsed, build_propfind_deps(self.ctx, owner_href)
 
     async def _run_principal_report(
-        self, coro: Awaitable[WebDavMultiStatus]
+        self, request: web.Request, coro: Awaitable[WebDavMultiStatus]
     ) -> web.Response:
         """Await a principal REPORT evaluator, mapping missing target to 404."""
         try:
             result = await coro
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
-        return self._multistatus(result)
+        return self._multistatus(result, request)
 
     async def _handle_acl_principal_prop_set(
         self, request: web.Request, body_bytes: bytes
@@ -363,13 +378,14 @@ class ReportHandler:
             href=target_href, props=props, user_id=current_user(request)
         )
         return await self._run_principal_report(
+            request,
             evaluate_acl_principal_prop_set(
                 deps,
                 query,
                 origin=request_origin(request),
                 base_path=self.ctx.base_path,
                 config=self.ctx.extensions.principal_report_config,
-            )
+            ),
         )
 
     async def _handle_principal_match(
@@ -386,13 +402,14 @@ class ReportHandler:
             user_id=current_user(request),
         )
         return await self._run_principal_report(
+            request,
             evaluate_principal_match(
                 deps,
                 query,
                 origin=request_origin(request),
                 base_path=self.ctx.base_path,
                 config=self.ctx.extensions.principal_report_config,
-            )
+            ),
         )
 
     async def _handle_principal_property_search(
@@ -409,12 +426,13 @@ class ReportHandler:
             apply_to_principal_collection_set=parsed.apply_to_principal_collection_set,
         )
         return await self._run_principal_report(
+            request,
             evaluate_principal_search(
                 deps,
                 query,
                 origin=request_origin(request),
                 config=self.ctx.extensions.principal_report_config,
-            )
+            ),
         )
 
     async def _handle_principal_search_property_set(

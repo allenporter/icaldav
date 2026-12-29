@@ -51,6 +51,7 @@ from icaldav.webdav.server.http import (
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.prefer import apply_multistatus_prefer
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.xml.report import parse_calendar_query, parse_sync_collection
 
@@ -190,7 +191,15 @@ class ReportHandler:
             caller_known=caller_known,
             include_timezones=include_timezones,
         )
-        return multistatus_response(result, base_path=self.ctx.base_path)
+        result, prefer_headers = apply_multistatus_prefer(
+            result,
+            request,
+            root_href=target_href,
+            depth=0 if (is_leaf or effective_depth == Depth.ZERO) else 1,
+        )
+        return multistatus_response(
+            result, base_path=self.ctx.base_path, headers=prefer_headers or None
+        )
 
     async def handle_sync_collection(
         self, webdav_ctx: WebDavContext, request: web.Request, body_bytes: bytes
@@ -263,4 +272,7 @@ class ReportHandler:
             caller_known=caller_known,
             include_timezones=include_timezones,
         )
-        return multistatus_response(result, base_path=self.ctx.base_path)
+        result, prefer_headers = apply_multistatus_prefer(result, request)
+        return multistatus_response(
+            result, base_path=self.ctx.base_path, headers=prefer_headers or None
+        )

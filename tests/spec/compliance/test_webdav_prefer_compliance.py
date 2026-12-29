@@ -61,6 +61,13 @@ _REPORT_FREEBUSY = (
     b'<C:time-range start="20260715T000000Z" end="20260716T000000Z"/>'
     b"</C:free-busy-query>"
 )
+_REPORT_CALENDAR_QUERY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+    b"<D:prop><D:getetag/></D:prop>"
+    b'<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+    b"</C:calendar-query>"
+)
 _REPORT_EXPAND_PROPERTY = (
     b'<?xml version="1.0" encoding="utf-8"?>'
     b'<D:expand-property xmlns:D="DAV:">'
@@ -190,9 +197,6 @@ def _extract_depth_noroot_obs(resp: WireResponse) -> dict[str, Any]:
 
 
 @pytest.mark.spec_invariant("I-PREFER-001")
-@pytest.mark.xfail(
-    strict=True, reason="RFC 8144 §2.1 Prefer: return=minimal not yet implemented"
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     "prefer_value",
@@ -229,10 +233,6 @@ async def test_prefer_001_propfind_return_minimal_omits_404(
 
 
 @pytest.mark.spec_invariant("I-PREFER-001")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §2.1 zero-propstat 200 substitution not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_001_propfind_all_404_zero_propstat_substitution(
     backend: StoreBackend,
@@ -260,10 +260,6 @@ async def test_prefer_001_propfind_all_404_zero_propstat_substitution(
 
 
 @pytest.mark.spec_invariant("I-PREFER-001")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §2.1 return=minimal preserving 403 propstat not yet implemented",
-)
 async def test_prefer_001_propfind_return_minimal_preserves_403_propstat(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -330,10 +326,6 @@ async def test_prefer_001_propfind_return_minimal_preserves_403_propstat(
 
 
 @pytest.mark.spec_invariant("I-PREFER-001")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §2.1 return=minimal on 207 REPORT not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_001_calendar_multiget_preserves_resource_level_404(
     backend: StoreBackend,
@@ -438,10 +430,6 @@ async def test_prefer_001_unknown_preference_ignored_control(
 
 
 @pytest.mark.spec_invariant("I-PREFER-002")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §2.2 PROPPATCH return=minimal not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_002_proppatch_success_return_minimal(
     backend: StoreBackend,
@@ -496,10 +484,6 @@ async def test_prefer_002_proppatch_failure_preserves_207_control(
 
 
 @pytest.mark.spec_invariant("I-PREFER-002")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §2.3 MKCOL/MKCALENDAR Prefer handling not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("method", "path", "body"),
@@ -559,10 +543,6 @@ async def test_prefer_002_mkcol_failure_preserves_error_body_control(
 
 
 @pytest.mark.spec_invariant("I-PREFER-003")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §3.1 PUT create return=representation not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_003_put_create_return_representation(
     backend: StoreBackend,
@@ -598,10 +578,6 @@ async def test_prefer_003_put_create_return_representation(
 
 
 @pytest.mark.spec_invariant("I-PREFER-003")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §3.1 PUT update return=representation not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_003_put_update_return_representation(
     backend: StoreBackend,
@@ -641,10 +617,6 @@ async def test_prefer_003_put_update_return_representation(
 
 
 @pytest.mark.spec_invariant("I-PREFER-003")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §3.1 POST Add-Member return=representation not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_003_post_add_member_return_representation(
     backend: StoreBackend,
@@ -682,10 +654,6 @@ async def test_prefer_003_post_add_member_return_representation(
 
 
 @pytest.mark.spec_invariant("I-PREFER-003")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §3.1 COPY/MOVE return=representation not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 async def test_prefer_003_copy_and_move_return_representation(
@@ -731,10 +699,6 @@ async def test_prefer_003_copy_and_move_return_representation(
 
 
 @pytest.mark.spec_invariant("I-PREFER-003")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §3.1 COPY/MOVE overwrite return=representation not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 async def test_prefer_003_copy_and_move_overwrite_return_representation(
@@ -787,10 +751,6 @@ async def test_prefer_003_copy_and_move_overwrite_return_representation(
 
 
 @pytest.mark.spec_invariant("I-PREFER-003")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §3.2 412 return=representation not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("cond_header", "cond_value"),
@@ -912,13 +872,128 @@ async def test_prefer_003_acl_denied_412_no_leak_control(
     assert _preference_applied(resp) is None
 
 
+@pytest.mark.spec_invariant("I-PREFER-003")
+async def test_prefer_003_acl_write_or_unbind_without_read_no_leak_control(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """Passing control: write-only/unbind-only caller without DAV:read never leaks entity on 412."""
+    alice = user_headers("alice")
+    bob = user_headers("bob")
+    secret_payload = make_ics("u-secret-noread", "Top Secret Body")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/cal/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/cal/secret.ics",
+            headers={**alice, **ICS_HEADERS},
+            body=secret_payload,
+        )
+    ).status == 201
+    alice_ace = (
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+    )
+    bob_unbind_cal = (
+        b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:">'
+        + alice_ace
+        + b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:unbind/></D:privilege></D:grant></D:ace></D:acl>"
+    )
+    bob_write_only_res = (
+        b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:">'
+        + alice_ace
+        + b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:write-content/></D:privilege></D:grant></D:ace></D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/cal/",
+            headers=user_headers("alice", xml=True),
+            body=bob_unbind_cal,
+        )
+    ).status == 200
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/cal/secret.ics",
+            headers=user_headers("alice", xml=True),
+            body=bob_write_only_res,
+        )
+    ).status == 200
+
+    put_412 = await multi_user_bridge.request(
+        "PUT",
+        "/cal/secret.ics",
+        headers={
+            **bob,
+            **ICS_HEADERS,
+            "If-Match": '"stale-etag"',
+            "Prefer": "return=representation",
+        },
+        body=make_ics("u-secret-noread", "Overwrite Attempt"),
+    )
+    assert put_412.status == 412
+    assert b"Top Secret Body" not in put_412.body
+    assert put_412.header("ETag") is None
+    assert _preference_applied(put_412) is None
+
+    del_412 = await multi_user_bridge.request(
+        "DELETE",
+        "/cal/secret.ics",
+        headers={
+            **bob,
+            "If-Match": '"stale-etag"',
+            "Prefer": "return=representation",
+        },
+    )
+    assert del_412.status == 412
+    assert b"Top Secret Body" not in del_412.body
+    assert del_412.header("ETag") is None
+    assert _preference_applied(del_412) is None
+
+
+@pytest.mark.spec_invariant("I-PREFER-003")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_prefer_003_binary_412_preserves_content_type_without_charset(
+    backend: StoreBackend,
+) -> None:
+    """Conditional 412 return=representation on binary resource omits '; charset=utf-8'."""
+    raw_bytes = b"\x00\x01\x02binary-payload"
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCOL", "/files/")).status == 201
+        assert (
+            await bridge.request(
+                "PUT",
+                "/files/blob.bin",
+                headers={"Content-Type": "application/octet-stream"},
+                body=raw_bytes,
+            )
+        ).status == 201
+        resp = await bridge.request(
+            "PUT",
+            "/files/blob.bin",
+            headers={
+                "Content-Type": "application/octet-stream",
+                "If-Match": '"stale"',
+                "Prefer": "return=representation",
+            },
+            body=b"new",
+        )
+        assert resp.status == 412
+        assert resp.body == raw_bytes
+        assert resp.header("Content-Type") == "application/octet-stream"
+        assert _preference_applied(resp) == "return=representation"
+
+
 # ---------------------------------------------------------------------------
 # I-PREFER-004: RFC 8144 §4 depth-noroot
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.spec_invariant("I-PREFER-004")
-@pytest.mark.xfail(strict=True, reason="RFC 8144 §4 depth-noroot not yet implemented")
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_004_propfind_depth1_excludes_root(
     backend: StoreBackend,
@@ -951,10 +1026,6 @@ async def test_prefer_004_propfind_depth1_excludes_root(
 
 
 @pytest.mark.spec_invariant("I-PREFER-004")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §4 depth-noroot on empty collection not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_004_propfind_depth1_empty_collection_returns_empty_multistatus(
     backend: StoreBackend,
@@ -982,10 +1053,6 @@ async def test_prefer_004_propfind_depth1_empty_collection_returns_empty_multist
 
 
 @pytest.mark.spec_invariant("I-PREFER-004")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §4 depth-noroot on REPORT Depth: 1 not yet implemented",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_prefer_004_report_depth1_excludes_root(
     backend: StoreBackend,
@@ -1070,10 +1137,40 @@ async def test_prefer_004_report_default_depth0_ignores_depth_noroot_control(
 
 
 @pytest.mark.spec_invariant("I-PREFER-004")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 8144 §4 combined depth-noroot + return=minimal not yet implemented",
-)
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_prefer_004_leaf_calendar_query_ignores_depth_noroot_control(
+    backend: StoreBackend,
+) -> None:
+    """Passing control: calendar-query on a leaf resource retains the leaf and omits Preference-Applied."""
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+        assert (
+            await bridge.request(
+                "PUT",
+                "/cal/e1.ics",
+                headers=ICS_HEADERS,
+                body=make_ics("u-leaf", "Leaf"),
+            )
+        ).status == 201
+        resp = await bridge.request(
+            "REPORT",
+            "/cal/e1.ics",
+            headers={**XML_HEADERS, "Prefer": "depth-noroot"},
+            body=_REPORT_CALENDAR_QUERY,
+        )
+        violations = evaluate_raw(
+            "prefer_depth_noroot",
+            policy=PolicyConfig(),
+            operation={
+                "kind": "depth_noroot_depth0_ignored",
+                "root_href": "/cal/e1.ics",
+            },
+            response=_extract_depth_noroot_obs(resp),
+        )
+        assert not violations, f"I-PREFER-004 control violations: {violations}"
+
+
+@pytest.mark.spec_invariant("I-PREFER-004")
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     "prefer_headers",
