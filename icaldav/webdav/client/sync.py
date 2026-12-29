@@ -54,6 +54,6 @@ async def paginate_sync_collection(
         seen_tokens.add(next_token)
         current_token = next_token
 
-    raise WebDavError(
+    raise WebDavResponseTooLargeError(
         f"sync-collection pagination exceeded max pages ({MAX_SYNC_PAGES})"
     )

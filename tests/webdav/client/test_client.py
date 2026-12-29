@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -29,6 +30,7 @@ from icaldav.client.exceptions import (
     CalDavPreconditionError,
     CalDavPropfindDepthError,
     CalDavProtectedPropertyError,
+    CalDavRedirectError,
     CalDavResponseTooLargeError,
     CalDavSyncTokenError,
     CalDavUnsupportedReportError,
@@ -46,6 +48,7 @@ from icaldav.webdav.client.exceptions import (
     WebDavPreconditionError,
     WebDavPropfindDepthError,
     WebDavProtectedPropertyError,
+    WebDavRedirectError,
     WebDavResponseTooLargeError,
     WebDavSyncTokenError,
     WebDavUnsupportedReportError,
@@ -139,6 +142,7 @@ def test_caldav_exception_aliases_match_webdav() -> None:
     assert CalDavPreconditionError is WebDavPreconditionError
     assert CalDavPropfindDepthError is WebDavPropfindDepthError
     assert CalDavProtectedPropertyError is WebDavProtectedPropertyError
+    assert CalDavRedirectError is WebDavRedirectError
     assert CalDavResponseTooLargeError is WebDavResponseTooLargeError
     assert CalDavSyncTokenError is WebDavSyncTokenError
     assert CalDavUnsupportedReportError is WebDavUnsupportedReportError
@@ -1961,3 +1965,68 @@ async def test_webdav_client_add_member_accepts_omitted_etag() -> None:
         result = await client.add_member(url, b"x")
         assert result.location.endswith("/c/item-1")
         assert result.etag == ""
+
+
+async def test_webdav_stream_response_read_and_limit() -> None:
+    """WebDavStreamResponse.read consumes chunked/empty streams and enforces byte limits."""
+
+    async def handle_get(request: web.Request) -> web.StreamResponse:
+        if request.path == "/empty":
+            return web.Response(status=204)
+        resp = web.StreamResponse(status=200, headers={"Content-Type": "text/plain"})
+        await resp.prepare(request)
+        await resp.write(b"hello ")
+        await resp.write(b"world")
+        await resp.write_eof()
+        return resp
+
+    app = web.Application()
+    app.router.add_get("/f.txt", handle_get)
+    app.router.add_get("/empty", handle_get)
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        WebDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/f.txt"))
+        empty_url = str(server.make_url("/empty"))
+        async with client.open_get(url) as resp:
+            assert resp.content_length is None
+            assert await resp.read() == b"hello world"
+        async with client.open_get(url) as resp:
+            assert await resp.read(limit=11) == b"hello world"
+        async with client.open_get(url) as resp:
+            with pytest.raises(WebDavResponseTooLargeError):
+                await resp.read(limit=5)
+        async with client.open_get(url) as resp:
+            with pytest.raises(WebDavResponseTooLargeError):
+                await resp.read(limit=0)
+        async with client.open_get(empty_url) as resp:
+            assert await resp.read(limit=0) == b""
+        async with client.open_get(url) as resp:
+            with pytest.raises(ValueError, match="non-negative"):
+                await resp.read(limit=-1)
+
+
+async def test_webdav_client_proppatch_accepts_mapping() -> None:
+    """WebDavClient.proppatch accepts any read-only Mapping for set_props."""
+
+    async def handle_proppatch(_request: web.Request) -> web.Response:
+        xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<D:multistatus xmlns:D="DAV:"><D:response><D:href>/f.txt</D:href>'
+            "<D:propstat><D:prop><D:displayname/></D:prop>"
+            "<D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+            "</D:response></D:multistatus>"
+        )
+        return web.Response(status=207, text=xml, content_type="application/xml")
+
+    async with _webdav_client(handle_proppatch, method="PROPPATCH", path="/f.txt") as (
+        client,
+        url,
+        _session,
+    ):
+        statuses = await client.proppatch(
+            url, set_props=MappingProxyType({PropertyTag(DAV, "displayname"): "Note"})
+        )
+        assert statuses == {PropertyTag(DAV, "displayname"): 200}

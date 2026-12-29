@@ -21,7 +21,11 @@ from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from icaldav.webdav.client.exceptions import WebDavError, WebDavMultiStatusError
+from icaldav.webdav.client.exceptions import (
+    WebDavError,
+    WebDavMultiStatusError,
+    WebDavResponseTooLargeError,
+)
 from icaldav.webdav.client.lock import (
     LockResult,
     lock_resource,
@@ -137,6 +141,21 @@ class WebDavStreamResponse:
     charset: str | None
     stream: AsyncIterator[bytes]
 
+    async def read(self, limit: int | None = None) -> bytes:
+        """Consume `stream` into `bytes`, optionally enforcing a maximum byte `limit`."""
+        if limit is not None and limit < 0:
+            raise ValueError(f"limit must be non-negative, got {limit}")
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in self.stream:
+            total += len(chunk)
+            if limit is not None and total > limit:
+                raise WebDavResponseTooLargeError(
+                    f"Response body exceeds maximum allowed size of {limit} bytes"
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
+
 
 def _format_range_header(byte_range: tuple[int, int | None]) -> str | None:
     """Validate a half-open `[start, end)` byte range and format an HTTP `Range` header.
@@ -206,7 +225,7 @@ class WebDavClient(WebDavTransport):
     async def proppatch(
         self,
         url: str,
-        set_props: dict[PropertyTag, str] | None = None,
+        set_props: Mapping[PropertyTag, str] | None = None,
         remove_props: Sequence[PropertyTag] | None = None,
         etag: str | None = None,
         *,

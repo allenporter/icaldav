@@ -13,7 +13,7 @@ import aiohttp
 from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.webdav.client.auth.oauth.config import discover_oauth_config
-from icaldav.webdav.client.exceptions import WebDavError
+from icaldav.webdav.client.exceptions import WebDavRedirectError
 from icaldav.webdav.client.redirects import resolve_http_location
 from icaldav.webdav.engine.paths import format_origin
 from icaldav.webdav.protocol import (
@@ -97,7 +97,9 @@ async def _send_probe_with_redirects(
                     cur_origin,
                 )
             if hop == _MAX_REDIRECTS:
-                raise WebDavError(f"Too many redirects (exceeded {_MAX_REDIRECTS})")
+                raise WebDavRedirectError(
+                    f"Too many redirects (exceeded {_MAX_REDIRECTS})"
+                )
             next_url, next_origin = resolve_http_location(
                 cur_url, location, require_https=require_https
             )
