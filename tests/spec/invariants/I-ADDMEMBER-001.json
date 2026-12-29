@@ -1,0 +1,309 @@
+{
+  "id": "I-ADDMEMBER-001",
+  "title": "RFC 5995 §3.1: Same-Server Add-Member URI and POST Member Creation",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 5995,
+      "section": "3.1",
+      "line_start": 237,
+      "line_end": 243,
+      "quote": "The \"Add-Member\" URI of a WebDAV collection is a URI that will accept\n   HTTP POST requests, and will interpret these as requests to store the\n   enclosed entity as a new internal member of the collection (see\n   Section 3 of [RFC4918] for the definition of \"internal member\").  It\n   MUST identify a resource on the same server as the WebDAV collection\n   (the host and port components ([RFC2616], Section 3.2.2) of the URIs\n   must match)."
+    },
+    {
+      "rfc": 5995,
+      "section": "3.1",
+      "line_start": 250,
+      "line_end": 251,
+      "quote": "The URI of the newly created resource is returned in the HTTP\n   Location response header field ([RFC2616], Section 14.30)."
+    }
+  ],
+  "statement": "A collection's Add-Member URI MUST resolve to the same server (scheme, host, and normalized port) as the WebDAV collection (relative paths, query-bearing service URIs such as /post-service?path=/collection/, and explicit default ports are valid; cross-host, cross-port, scheme-relative cross-origin //evil/, and fragment URIs are invalid) and advertise POST in Allow. POSTing an entity to the Add-Member URI stores it as a new direct internal member of the collection, returning 201 Created with the member's URI in Location (under the collection URI, not the Add-Member URI when separate) such that GET on Location returns 200 with the stored body.",
+  "rationale": "Encodes RFC 5995 §3.1's same-server host+port constraint (preventing cross-origin POST redirection attacks described in §7) and neutral support for both self-URI and separate same-server Add-Member URIs.",
+  "check": "add_member_uri_and_post_creation",
+  "positive_examples": [
+    {
+      "name": "self-uri-path-absolute-valid",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/"
+      },
+      "response": {
+        "allow_header": "OPTIONS, GET, POST, PROPFIND, DELETE"
+      }
+    },
+    {
+      "name": "separate-query-service-uri-valid",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "https://example.com/docs/collection/",
+        "add_member_href": "/post-service?path=/docs/collection/"
+      },
+      "response": {
+        "allow_header": "OPTIONS, POST"
+      }
+    },
+    {
+      "name": "explicit-default-port-matches-implicit",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "http://EXAMPLE.COM:80/cal;post"
+      },
+      "response": {
+        "allow_header": "OPTIONS, POST"
+      }
+    },
+    {
+      "name": "post-create-via-self-uri-201",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/",
+        "expected_body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20260715T000000Z\r\nDTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nSUMMARY:Test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/created-1.ics"
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20260715T000000Z\r\nDTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nSUMMARY:Test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "post-create-via-separate-uri-location-in-collection",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "https://example.com:8443/collection/",
+        "add_member_href": "https://example.com:8443/collection;add-member/",
+        "expected_body": "Sample text."
+      },
+      "response": {
+        "status": 201,
+        "location": "https://example.com:8443/collection/a1b2c3.txt"
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "Sample text."
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "add-member-cross-host-rejected",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "http://evil.example/cal/"
+      },
+      "response": {
+        "allow_header": "OPTIONS, POST"
+      }
+    },
+    {
+      "name": "add-member-cross-port-rejected",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "http://example.com:8080/cal/"
+      },
+      "response": {
+        "allow_header": "OPTIONS, POST"
+      }
+    },
+    {
+      "name": "add-member-scheme-relative-cross-host-rejected",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "https://example.com/cal/",
+        "add_member_href": "//evil.example/cal/"
+      },
+      "response": {
+        "allow_header": "OPTIONS, POST"
+      }
+    },
+    {
+      "name": "add-member-cross-scheme-rejected",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "https://example.com/cal/",
+        "add_member_href": "http://example.com/cal/"
+      },
+      "response": {
+        "allow_header": "OPTIONS, POST"
+      }
+    },
+    {
+      "name": "add-member-fragment-rejected",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/#frag"
+      },
+      "response": {
+        "allow_header": "OPTIONS, POST"
+      }
+    },
+    {
+      "name": "add-member-whitespace-rejected",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/ bad"
+      },
+      "response": {
+        "allow_header": "OPTIONS, POST"
+      }
+    },
+    {
+      "name": "add-member-allow-missing-post",
+      "operation": {
+        "kind": "validate_add_member_uri",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/"
+      },
+      "response": {
+        "allow_header": "OPTIONS, GET, PUT"
+      }
+    },
+    {
+      "name": "post-create-wrong-status-200",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/",
+        "expected_body": "BODY"
+      },
+      "response": {
+        "status": 200,
+        "location": "/cal/m1"
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY"
+      }
+    },
+    {
+      "name": "post-create-location-under-add-member-not-collection",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/collection/",
+        "add_member_href": "/collection;add-member/",
+        "expected_body": "BODY"
+      },
+      "response": {
+        "status": 201,
+        "location": "/collection;add-member/m1"
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY"
+      }
+    },
+    {
+      "name": "post-create-location-cross-origin",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/",
+        "expected_body": "BODY"
+      },
+      "response": {
+        "status": 201,
+        "location": "http://evil.example/cal/m1"
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY"
+      }
+    },
+    {
+      "name": "post-create-location-has-query",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/",
+        "expected_body": "BODY"
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1?foo=bar"
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY"
+      }
+    },
+    {
+      "name": "post-create-location-dot-segment",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/",
+        "expected_body": "BODY"
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/.."
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY"
+      }
+    },
+    {
+      "name": "post-create-location-nested-grandchild",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/",
+        "expected_body": "BODY"
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/sub/m1"
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "BODY"
+      }
+    },
+    {
+      "name": "post-create-get-status-404",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/",
+        "expected_body": "BODY"
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1"
+      },
+      "after": {
+        "get_status": 404,
+        "get_body": "BODY"
+      }
+    },
+    {
+      "name": "post-create-get-body-mismatch",
+      "operation": {
+        "kind": "post_add_member_create",
+        "collection_uri": "http://example.com/cal/",
+        "add_member_href": "/cal/",
+        "expected_body": "BODY"
+      },
+      "response": {
+        "status": 201,
+        "location": "/cal/m1"
+      },
+      "after": {
+        "get_status": 200,
+        "get_body": "CORRUPTED"
+      }
+    }
+  ]
+}

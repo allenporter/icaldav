@@ -45,6 +45,11 @@ groundtruth_rfcs:
     rfc: 5689
     title: "Extended MKCOL for Web Distributed Authoring and Versioning (WebDAV)"
 
+  - file: "docs/rfcs/status/rfc5995.yaml"
+    local_txt: "docs/rfcs/rfc5995.txt"
+    rfc: 5995
+    title: "Using POST to Add Members to Web Distributed Authoring and Versioning (WebDAV) Collections"
+
 planned_rfcs:
   - spec: "RFC 8144"
     title: "Use of the Prefer Header Field in Web Distributed Authoring and Versioning (WebDAV)"
@@ -54,15 +59,6 @@ planned_rfcs:
     spec_url: "https://datatracker.ietf.org/doc/html/rfc8144"
     blocked_by: []
     notes: "Prefer: return=minimal / return=representation on PROPFIND, PROPPATCH, MKCOL, MKCALENDAR, and REPORT; widely used by Apple Calendar, DAVx5, Cyrus, and Nextcloud."
-
-  - spec: "RFC 5995"
-    title: "Using POST to Add Members to Web Distributed Authoring and Versioning (WebDAV) Collections"
-    track: "caldav"
-    priority: "p1"
-    state: "ready"
-    spec_url: "https://datatracker.ietf.org/doc/html/rfc5995"
-    blocked_by: []
-    notes: "Server-side POST member creation and DAV:add-member property (client post_resource and DavProp.ADD_MEMBER already exist; closes RFC 4918 §9.5)."
 
   - spec: "RFC 7616"
     title: "HTTP Digest Access Authentication"

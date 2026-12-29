@@ -1,0 +1,59 @@
+---
+rfc: 5995
+title: "Using POST to Add Members to Web Distributed Authoring and Versioning (WebDAV) Collections"
+spec_url: "https://datatracker.ietf.org/doc/html/rfc5995"
+non_applicable_sections:
+  - id: "2"
+    reason: "RFC 2119 and XML DTD notational conventions boilerplate."
+  - id: "3.3"
+    reason: "AtomPub Slug header is an optional, non-normative hint that servers are explicitly free to ignore."
+  - id: "4.1"
+    reason: "DAV:allow-client-defined-URI precondition (and optional add-member DTD element) only applies to collections that reject client-defined URIs on PUT/MKCOL/COPY/MOVE/LOCK; icaldav collections permit client-defined URIs."
+sections:
+  - id: "3.1"
+    title: "Definition of \"Add-Member\" URI"
+    requirements:
+      - id: "REQ-5995-3.1-1"
+        summary: "POST to a collection's Add-Member URI stores the entity as a new internal member returning 201 Created with the member URI in Location, and the Add-Member URI MUST identify a resource on the same server (host and port) as the collection."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ADDMEMBER-001"]
+        diff_pbt_not_applicable: "HTTP wire-level Add-Member URI same-origin validation and POST member creation; verified end-to-end by live compliance tests in test_webdav_add_member_compliance.py."
+        details: "Implemented in ResourceHandler.handle_post (icaldav/webdav/server/handlers/resource.py) returning 201 Created with canonical base_path-prefixed Location and ETag; DAV:add-member returns the collection's own same-server URI. Client parity in WebDavClient.add_member and CalDavClient.add_member."
+
+      - id: "REQ-5995-3.1-2"
+        summary: "All PUT creation preconditions for a collection (locks, quota, collection conditionals, and CalDAV payload preconditions) apply identically to POST on its Add-Member URI, returning the same status and <DAV:error> body."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ADDMEMBER-003"]
+        diff_pbt_not_applicable: "Differential HTTP wire parity between PUT and POST preconditions; verified end-to-end by live compliance tests in test_webdav_add_member_compliance.py."
+        details: "Enforced in ResourceHandler.handle_post (policy.check_put, check_quota_for_delta, collection preconditions, locks, and CalDAV stream validation) and verified differentially against PUT by I-ADDMEMBER-003."
+
+  - id: "3.2.1"
+    title: "DAV:add-member Property (Protected)"
+    requirements:
+      - id: "REQ-5995-3.2.1-1"
+        summary: "Collections expose the protected live property DAV:add-member (<!ELEMENT add-member (href)>), SHOULD NOT return it in bare PROPFIND/allprop, MUST reject PROPPATCH with 403 <DAV:cannot-modify-protected-property/>, and omit it on non-collections and virtual principal areas."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ADDMEMBER-002"]
+        diff_pbt_not_applicable: "HTTP wire-level PROPFIND/PROPPATCH live-property semantics; verified end-to-end by live compliance tests in test_webdav_add_member_compliance.py."
+        details: "Registered in WEBDAV_PROPERTY_SPECS (_resolve_add_member) with include_in_allprop=False and protected=True; omitted on non-collections and /principals/*; parsed by PropfindItem.add_member and verified live by I-ADDMEMBER-002."
+
+      - id: "REQ-5995-3.2.1-2"
+        summary: "Servers MUST implement the DAV:supported-live-property-set property (RFC 3253 §3.1.4) and report DAV:add-member as a supported live property."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        invariants: ["I-ADDMEMBER-004"]
+        details: "Not yet implemented (xfail(strict=True) live compliance tests in test_webdav_add_member_compliance.py). Requires DavProp.SUPPORTED_LIVE_PROPERTY_SET, resolver, and XML serializer (Phase 4)."
+
+  - id: "5"
+    title: "Relationship to WebDAV Access Control Protocol"
+    requirements:
+      - id: "REQ-5995-5-1"
+        summary: "Server MUST reject POST to a collection's Add-Member URI unless the executing principal has DAV:bind privilege on the associated WebDAV collection."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-POST-001"]
+        diff_pbt_not_applicable: "HTTP wire-level ACL authorization on POST; verified end-to-end by live compliance tests in test_caldav_post_compliance.py."
+        details: "Enforced via _check_post_collection_bind in icaldav/webdav/server/handlers/resource.py with ACL-before-existence and slashless non-leak guarantees; verified live by I-POST-001."

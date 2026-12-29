@@ -1,0 +1,355 @@
+{
+  "id": "I-ADDMEMBER-002",
+  "title": "RFC 5995 §3.2.1: DAV:add-member DTD, PROPFIND Matrix, Protection, and Non-Collection Omission",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 5995,
+      "section": "3.2.1",
+      "line_start": 295,
+      "line_end": 303,
+      "quote": "DAV:add-member is a protected property (see [RFC4918], Section 15)\n   defined on WebDAV collections, and contains the \"Add-Member\" URI for\n   that collection (embedded inside a DAV:href element).\n\n   <!ELEMENT add-member (href)>\n   <!-- href: defined in [RFC4918], Section 14.7 -->\n\n   A PROPFIND/allprop request SHOULD NOT return this property (see\n   [RFC4918], Section 9.1)."
+    }
+  ],
+  "statement": "On WebDAV collections supporting RFC 5995, DAV:add-member is a protected live property conforming to <!ELEMENT add-member (href)> (allowing foreign-namespace extensions per §2) whose DAV:href resolves to the same server as the collection. Bare PROPFIND/allprop omits it under AddMemberAllpropMode.EXCLUDE (and may include it under MAY_INCLUDE), PROPFIND allprop+include returns 200, PROPFIND/propname lists it, and PROPPATCH set/remove MUST fail with 403 <DAV:cannot-modify-protected-property/>. On non-collection resources and virtual principal areas, DAV:add-member MUST return 404 in explicit PROPFIND/prop and be omitted from allprop and propname.",
+  "rationale": "Verifies the exact XML DTD shape, full PROPFIND matrix (prop, allprop, allprop+include, propname), protected-property enforcement on both set and remove, and non-collection/principal omission required by RFC 5995 §3.2.1.",
+  "check": "add_member_property_semantics",
+  "positive_examples": [
+    {
+      "name": "collection-add-member-valid-exclude-allprop",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-add-member-foreign-extension-allowed",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "https://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\" xmlns:X=\"http://example.com/ns\" X:hint=\"1\"><D:href>/post?c=cal</D:href><X:extra/></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-add-member-included-under-may-include-policy",
+      "policy_modes": {
+        "add_member_allprop_mode": "MAY_INCLUDE"
+      },
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": true,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "leaf-resource-omits-add-member",
+      "operation": {
+        "kind": "non_collection_add_member_omitted",
+        "resource_kind": "leaf_resource"
+      },
+      "response": {
+        "propfind_prop_status": 404,
+        "in_allprop": false,
+        "in_propname": false
+      }
+    },
+    {
+      "name": "principal-omits-add-member",
+      "operation": {
+        "kind": "non_collection_add_member_omitted",
+        "resource_kind": "principal"
+      },
+      "response": {
+        "propfind_prop_status": 404,
+        "in_allprop": false,
+        "in_propname": false
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "collection-propfind-status-404",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 404,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-empty-add-member-element",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"/>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-multiple-href-children",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href><D:href>/other/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-bare-text-outside-href",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\">/cal/<D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-empty-href-text",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>   </D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-cross-origin-href-in-xml",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>http://evil.example/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-leaked-in-allprop-under-exclude",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": true,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-allprop-include-404",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 404,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-missing-from-propname",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": false,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-proppatch-set-allowed",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 200,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-proppatch-remove-allowed",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>",
+        "proppatch_remove_status": 200,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-proppatch-missing-error-tag",
+      "operation": {
+        "kind": "collection_add_member_prop",
+        "collection_uri": "http://example.com/cal/"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:add-member xmlns:D=\"DAV:\"><D:href>/cal/</D:href></D:add-member>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_set_status": 403,
+        "proppatch_set_error_xml": "<D:error xmlns:D=\"DAV:\"/>",
+        "proppatch_remove_status": 403,
+        "proppatch_remove_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "leaf-resource-exposes-add-member-200",
+      "operation": {
+        "kind": "non_collection_add_member_omitted",
+        "resource_kind": "leaf_resource"
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "in_allprop": false,
+        "in_propname": false
+      }
+    },
+    {
+      "name": "leaf-resource-leaks-add-member-in-allprop",
+      "operation": {
+        "kind": "non_collection_add_member_omitted",
+        "resource_kind": "leaf_resource"
+      },
+      "response": {
+        "propfind_prop_status": 404,
+        "in_allprop": true,
+        "in_propname": false
+      }
+    },
+    {
+      "name": "principal-leaks-add-member-in-propname",
+      "operation": {
+        "kind": "non_collection_add_member_omitted",
+        "resource_kind": "principal"
+      },
+      "response": {
+        "propfind_prop_status": 404,
+        "in_allprop": false,
+        "in_propname": true
+      }
+    }
+  ]
+}

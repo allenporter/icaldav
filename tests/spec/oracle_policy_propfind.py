@@ -81,3 +81,42 @@ class QuotaAllpropMode(StrEnum):
 
     EXCLUDE = "EXCLUDE"
     MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class AclAllpropMode(StrEnum):
+    """RFC 3744 §5 (SHOULD NOT): whether PROPFIND DAV:allprop omits ACL live properties.
+
+    RFC 3744 §5 states that PROPFIND allprop SHOULD NOT return the names and
+    values of the access control properties defined in Section 5.
+    - `EXCLUDE`: PROPFIND DAV:allprop MUST omit Section 5 ACL properties.
+    - `MAY_INCLUDE`: PROPFIND DAV:allprop may include Section 5 ACL properties.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class AddMemberAllpropMode(StrEnum):
+    """RFC 5995 §3.2.1 (SHOULD NOT): `DAV:add-member` in bare `DAV:allprop` requests.
+
+    RFC 5995 §3.2.1 states that a `PROPFIND/allprop` request SHOULD NOT return
+    `DAV:add-member`.
+    - `EXCLUDE`: Bare `DAV:allprop` MUST omit `DAV:add-member`.
+    - `MAY_INCLUDE`: Bare `DAV:allprop` may omit or include `DAV:add-member`.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class SupportedLivePropertySetAllpropMode(StrEnum):
+    """RFC 3253 §3.11 / RFC 4918 §9.1 (SHOULD NOT): `DAV:supported-live-property-set` in bare `DAV:allprop`.
+
+    DeltaV live properties such as `DAV:supported-live-property-set` SHOULD NOT
+    be returned in bare `PROPFIND/allprop` requests.
+    - `EXCLUDE`: Bare `DAV:allprop` MUST omit `DAV:supported-live-property-set`.
+    - `MAY_INCLUDE`: Bare `DAV:allprop` may omit or include `DAV:supported-live-property-set`.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
