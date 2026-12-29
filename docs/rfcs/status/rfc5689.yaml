@@ -1,0 +1,63 @@
+---
+rfc: 5689
+title: "Extended MKCOL for Web Distributed Authoring and Versioning (WebDAV)"
+spec_url: "https://datatracker.ietf.org/doc/html/rfc5689"
+non_applicable_sections:
+  - id: "2"
+    reason: "RFC 2119 and XML DTD notational conventions boilerplate."
+sections:
+  - id: "3"
+    title: "WebDAV Extended MKCOL"
+    covers: ["3.2", "5.1", "5.2"]
+    requirements:
+      - id: "REQ-5689-3-1"
+        summary: "Must accept an XML MKCOL request body with a single DAV:mkcol root element (<!ELEMENT mkcol (set+)>) and XML Content-Type, while rejecting non-XML bodies or unsupported root elements."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Not yet implemented. WebDAV CollectionHandler.handle_mkcol currently rejects all non-empty bodies with 415."
+
+      - id: "REQ-5689-3-2"
+        summary: "Must process DAV:set property assignments during collection creation, requiring DAV:resourcetype (when creating a typed collection) to include DAV:collection alongside any extension resource types."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Not yet implemented. Requires parsing DAV:mkcol/DAV:set/DAV:prop elements and resolving DAV:resourcetype."
+
+      - id: "REQ-5689-3-3"
+        summary: "Must process DAV:set instructions in document order and atomically: if any property fails to be set, all executed instructions must be undone and the collection must not be created."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Not yet implemented. Requires validating all properties and creating the collection + setting properties atomically inside locked_mutation."
+
+      - id: "REQ-5689-3-4"
+        summary: "On property-setting failure, must return an XML DAV:mkcol-response (<!ELEMENT mkcol-response (propstat+)>) with per-property DAV:propstat statuses (including 424 Failed Dependency for unaffected properties); on 201 Created success, may return an empty body or DAV:mkcol-response; inherits all standard RFC 4918 §9.3.1 MKCOL status codes."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Not yet implemented. Requires DAV:mkcol-response XML serialization and ExtendedMkcolSuccessBodyMode policy modeling in Phase 2."
+
+  - id: "3.1"
+    title: "Extended MKCOL Support"
+    requirements:
+      - id: "REQ-5689-3.1-1"
+        summary: "Must include 'extended-mkcol' in the DAV response header on OPTIONS for any URI supporting extended MKCOL."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Not yet implemented. Requires DavCompliance.EXTENDED_MKCOL and advertising it in build_dav_header."
+
+  - id: "3.3"
+    title: "Additional Precondition for Extended MKCOL"
+    requirements:
+      - id: "REQ-5689-3.3-1"
+        summary: "Must enforce the DAV:valid-resourcetype precondition, rejecting unsupported DAV:resourcetype values with 403 Forbidden and a DAV:mkcol-response propstat carrying <DAV:error><DAV:valid-resourcetype/></DAV:error> without creating the collection."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Not yet implemented. Requires DavError.VALID_RESOURCETYPE and validating requested resourcetype elements against supported collection types."
+
+  - id: "4"
+    title: "Using Extended MKCOL as an Alternative for MKxxx Methods"
+    covers: ["4.1"]
+    requirements:
+      - id: "REQ-5689-4-1"
+        summary: "Must support creating CalDAV calendar collections via extended MKCOL with DAV:resourcetype containing DAV:collection and CALDAV:calendar, achieving parity with MKCALENDAR (RFC 5689 §4.1 prose erroneously writes CALDAV:calendar-collection, corrected to CALDAV:calendar by IETF Errata 2117, matching §4.1.1 and RFC 4791 §4.2)."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Not yet implemented. Requires wiring a CalDAV collection-creation hook into WebDavExtensions so extended MKCOL with CALDAV:calendar validates CalDAV properties and location rules identically to MKCALENDAR."

@@ -40,6 +40,11 @@ groundtruth_rfcs:
     rfc: 4331
     title: "Quota and Size Properties for Distributed Authoring and Versioning (DAV) Collections"
 
+  - file: "docs/rfcs/status/rfc5689.yaml"
+    local_txt: "docs/rfcs/rfc5689.txt"
+    rfc: 5689
+    title: "Extended MKCOL for Web Distributed Authoring and Versioning (WebDAV)"
+
 planned_rfcs:
   - spec: "RFC 8144"
     title: "Use of the Prefer Header Field in Web Distributed Authoring and Versioning (WebDAV)"
@@ -49,15 +54,6 @@ planned_rfcs:
     spec_url: "https://datatracker.ietf.org/doc/html/rfc8144"
     blocked_by: []
     notes: "Prefer: return=minimal / return=representation on PROPFIND, PROPPATCH, MKCOL, MKCALENDAR, and REPORT; widely used by Apple Calendar, DAVx5, Cyrus, and Nextcloud."
-
-  - spec: "RFC 5689"
-    title: "Extended MKCOL for Web Distributed Authoring and Versioning (WebDAV)"
-    track: "caldav"
-    priority: "p1"
-    state: "ready"
-    spec_url: "https://datatracker.ietf.org/doc/html/rfc5689"
-    blocked_by: []
-    notes: "Allows creating calendar collections and setting initial properties atomically via MKCOL with an XML body (OPTIONS DAV: extended-mkcol)."
 
   - spec: "RFC 5995"
     title: "Using POST to Add Members to Web Distributed Authoring and Versioning (WebDAV) Collections"
