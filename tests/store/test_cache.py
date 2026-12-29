@@ -260,43 +260,6 @@ async def test_sqlite_sync_cache_for_origin_isolates_identical_paths(
         assert fetched.etag == "eb"
 
 
-async def test_sqlite_sync_cache_migrates_legacy_schema(tmp_path: Path) -> None:
-    """Opening a pre-origin sync cache DB preserves existing rows under origin=''."""
-    db_file = tmp_path / "legacy.db"
-    with contextlib.closing(sqlite3.connect(db_file)) as conn:
-        conn.executescript(
-            """
-            CREATE TABLE sync_tokens (
-                collection_path TEXT PRIMARY KEY,
-                sync_token TEXT NOT NULL
-            );
-            CREATE TABLE cached_resources (
-                path TEXT PRIMARY KEY,
-                collection_path TEXT NOT NULL,
-                etag TEXT NOT NULL,
-                ics_data TEXT NOT NULL,
-                uid TEXT
-            );
-            INSERT INTO sync_tokens VALUES ('/work', 'legacy-tok');
-            INSERT INTO cached_resources VALUES ('/work/e1.ics', '/work', 'e1', 'ICS', 'uid-1');
-            """
-        )
-        conn.commit()
-
-    async with SQLiteSyncCache(db_file) as cache:
-        assert await cache.get_sync_token("/work") == "legacy-tok"
-        legacy_res = await cache.get_resource("/work/e1.ics")
-        assert legacy_res is not None
-        assert legacy_res.etag == "e1"
-
-        scoped = cache.for_origin("https://server-a.example")
-        work = CollectionPath("/work")
-        assert await scoped.get_sync_token(work) is None
-        await scoped.set_sync_token(work, "scoped-tok")
-        assert await cache.get_sync_token("/work") == "legacy-tok"
-        assert await scoped.get_sync_token(work) == "scoped-tok"
-
-
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

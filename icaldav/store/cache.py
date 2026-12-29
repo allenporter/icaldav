@@ -16,55 +16,34 @@ import aiosqlite
 
 from icaldav.store.sqlite_base import row_to_resource
 from icaldav.store.types import CalendarResource
-from icaldav.webdav.store.sqlite_base import SQLiteBase, transaction_scope
+from icaldav.webdav.store.sqlite_base import SQLiteBase
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 __all__ = ["MemorySyncCache", "SQLiteSyncCache", "SyncCache"]
 
 _DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 
-_SCHEMA_STATEMENTS: tuple[str, ...] = (
-    """
-    CREATE TABLE IF NOT EXISTS sync_tokens (
-        origin TEXT NOT NULL DEFAULT '',
-        collection_path TEXT NOT NULL,
-        sync_token TEXT NOT NULL,
-        PRIMARY KEY (origin, collection_path)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS cached_resources (
-        origin TEXT NOT NULL DEFAULT '',
-        path TEXT NOT NULL,
-        collection_path TEXT NOT NULL,
-        etag TEXT NOT NULL,
-        ics_data TEXT NOT NULL,
-        uid TEXT,
-        PRIMARY KEY (origin, path)
-    )
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_cached_resources_origin_collection
-        ON cached_resources(origin, collection_path)
-    """,
-)
+_CACHE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sync_tokens (
+    origin TEXT NOT NULL DEFAULT '',
+    collection_path TEXT NOT NULL,
+    sync_token TEXT NOT NULL,
+    PRIMARY KEY (origin, collection_path)
+);
 
-_MIGRATE_LEGACY_STATEMENTS: tuple[str, ...] = (
-    "ALTER TABLE sync_tokens RENAME TO _legacy_sync_tokens",
-    "ALTER TABLE cached_resources RENAME TO _legacy_cached_resources",
-    "DROP INDEX IF EXISTS idx_cached_resources_collection",
-    *_SCHEMA_STATEMENTS,
-    """
-    INSERT INTO sync_tokens (origin, collection_path, sync_token)
-    SELECT '', collection_path, sync_token FROM _legacy_sync_tokens
-    """,
-    """
-    INSERT INTO cached_resources (origin, path, collection_path, etag, ics_data, uid)
-    SELECT '', path, collection_path, etag, ics_data, uid FROM _legacy_cached_resources
-    """,
-    "DROP TABLE _legacy_sync_tokens",
-    "DROP TABLE _legacy_cached_resources",
-)
+CREATE TABLE IF NOT EXISTS cached_resources (
+    origin TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL,
+    collection_path TEXT NOT NULL,
+    etag TEXT NOT NULL,
+    ics_data TEXT NOT NULL,
+    uid TEXT,
+    PRIMARY KEY (origin, path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cached_resources_origin_collection
+    ON cached_resources(origin, collection_path);
+"""
 
 
 def normalize_cache_origin(url_or_origin: str) -> str:
@@ -169,18 +148,7 @@ class SQLiteSyncCache(SQLiteBase):
         return _ScopedSyncCache(self, normalize_cache_origin(url_or_origin))
 
     async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
-        # Run DDL/migration inside a single IMMEDIATE transaction so concurrent
-        # openers cannot race and partial migrations roll back atomically.
-        async with transaction_scope(conn, immediate=True):
-            async with conn.execute("PRAGMA table_info(sync_tokens)") as cursor:
-                columns = {str(row["name"]) for row in await cursor.fetchall()}
-            statements = (
-                _MIGRATE_LEGACY_STATEMENTS
-                if columns and "origin" not in columns
-                else _SCHEMA_STATEMENTS
-            )
-            for stmt in statements:
-                await conn.execute(stmt)
+        await conn.executescript(_CACHE_SCHEMA)
 
     async def _get_sync_token_for(
         self, origin: str, collection: CollectionPath | str
