@@ -42,7 +42,7 @@ Import client, server, and store types from their subpackages (`icaldav.client`,
 ```python
 import asyncio
 
-from icaldav.client import CalDavCalendar, CalDavClient
+from icaldav.client import CalDavClient, SyncedCalDavCalendar
 from icaldav.store import SQLiteSyncCache
 from icaldav.webdav.client.auth import BasicAuth
 
@@ -52,10 +52,10 @@ async def main() -> None:
         SQLiteSyncCache("calendar_cache.db") as cache,
         CalDavClient(auth=BasicAuth("user", "password")) as client,
     ):
-        cal = CalDavCalendar(
+        cal = SyncedCalDavCalendar(
             client,
             "https://caldav.example.com/calendars/user/work/",
-            store=cache,
+            cache,
         )
         result = await cal.sync()
         print(
@@ -72,7 +72,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Use `cal.add_event(...)`, `cal.edit_event(...)`, and `cal.delete_event(...)` (plus `*_todo` / `*_journal`) for conflict-safe write-through updates (strong `If-Match` ETags raise `CalDavPreconditionError` on HTTP `412`), `client.discover_calendars(url)` to locate calendar URLs automatically, or `CalDavClient` directly for raw `.ics` operations. See [Client & Local-First Sync](guides/client-sync.md) for OAuth/Digest auth, `412` conflict recovery, and stateless `store=None` usage.
+Use `cal.add_event(...)`, `cal.edit_event(...)`, and `cal.delete_event(...)` (plus `*_todo` / `*_journal`) for conflict-safe write-through updates (strong `If-Match` ETags raise `CalDavPreconditionError` on HTTP `412`), `client.discover_calendars(url)` to locate calendar URLs automatically, or `CalDavCalendar` / `CalDavClient` for stateless live requests. See [Client & Local-First Sync](guides/client-sync.md) for OAuth/Digest auth, `412` conflict recovery, and stateless usage.
 
 ### Embed a CalDAV server in `aiohttp`
 

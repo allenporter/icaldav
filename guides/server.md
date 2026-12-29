@@ -174,7 +174,7 @@ For multi-user sharing, configure per-collection access via the WebDAV `ACL` HTT
 ```python
 from aiohttp.test_utils import TestServer
 
-from icaldav.client import CalDavCalendar, CalDavClient
+from icaldav.client import CalDavClient, SyncedCalDavCalendar
 from icaldav.server import create_app
 from icaldav.store import MemoryStore, MemorySyncCache
 
@@ -188,7 +188,7 @@ async def test_calendar_sync() -> None:
     ):
         cal_url = str(server.make_url("/work/"))
         await client.mkcalendar(cal_url, displayname="Work")
-        cal = CalDavCalendar(client, cal_url, store=cache)
+        cal = SyncedCalDavCalendar(client, cal_url, cache)
         result = await cal.sync()
         assert result.errors == ()
 ```

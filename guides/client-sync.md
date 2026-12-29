@@ -1,6 +1,6 @@
 # Client & Local-First Sync
 
-Use `icaldav.client` to discover remote calendars, authenticate with Basic, Digest, Bearer, or OAuth 2.0 credentials, sync collections into a local SQLite cache, and perform typed write-through edits with `CalDavCalendar` (or low-level requests with `CalDavClient`).
+Use `icaldav.client` to discover remote calendars, authenticate with Basic, Digest, Bearer, or OAuth 2.0 credentials, sync collections into a local SQLite cache with `SyncedCalDavCalendar`, or issue stateless live requests with `CalDavCalendar` and `CalDavClient`.
 
 For server-specific auth quirks and RFC 6578 fallback triggers, see [Server Compatibility](compatibility.md). For layer boundaries and storage schemas, see [Architecture](../ARCHITECTURE.md).
 
@@ -89,9 +89,9 @@ endpoints = await discover_srv_endpoints("example.com")
 base_url = endpoints[0].url
 ```
 
-## Local-First Sync with `CalDavCalendar` & `CalDavSyncManager`
+## Local-First Sync with `SyncedCalDavCalendar` & `CalDavSyncManager`
 
-Real-world CalDAV servers disagree on server-side `calendar-query` filtering and recurrence expansion. `CalDavCalendar(client, collection_url, store=cache)` trades modest local SQLite disk space to pull raw `.ics` objects incrementally and evaluate timelines locally in Python via `ical` (delegating to an internal `CalDavSyncManager`, which you can also instantiate directly for pull-only sync):
+Real-world CalDAV servers disagree on server-side `calendar-query` filtering and recurrence expansion. `SyncedCalDavCalendar(client, collection_url, cache)` trades modest local SQLite disk space to pull raw `.ics` objects incrementally, serve `get_calendar()`, `list_*()`, and `get_*()` locally without extra network round-trips, and evaluate timelines locally in Python via `ical` (delegating sync to an internal `CalDavSyncManager`, which you can also instantiate directly for pull-only sync):
 
 - Use `SQLiteSyncCache("calendar_cache.db")` for persistent caching across restarts.
 - Use `MemorySyncCache()` (SQLite `:memory:`) for tests and short-lived processes.
@@ -101,7 +101,7 @@ On each `sync()` call, `CalDavSyncManager` tries RFC 6578 `sync-collection` firs
 ```python
 import asyncio
 
-from icaldav.client import CalDavCalendar, CalDavClient
+from icaldav.client import CalDavClient, SyncedCalDavCalendar
 from icaldav.store import SQLiteSyncCache
 from icaldav.webdav.client.auth import BasicAuth
 
@@ -111,10 +111,10 @@ async def main() -> None:
         SQLiteSyncCache("calendar_cache.db") as cache,
         CalDavClient(auth=BasicAuth("alice", "secret")) as client,
     ):
-        cal = CalDavCalendar(
+        cal = SyncedCalDavCalendar(
             client,
             "https://caldav.example.com/calendars/alice/work/",
-            store=cache,
+            cache,
         )
         result = await cal.sync()
         print(
@@ -159,9 +159,9 @@ Non-recurring `VEVENT`s missing `DTSTART` remain on `calendar.events` and are om
 
 ## Writing Resources
 
-Use `CalDavCalendar` for typed write-through mutations backed by `ical` `Event`, `Todo`, and `Journal` models. `add_*`, `edit_*`, `get_*`, and `list_*` return `CalendarItem(href, etag, item)`.
+Use `SyncedCalDavCalendar` for typed write-through mutations backed by `ical` `Event`, `Todo`, and `Journal` models. `add_*`, `edit_*`, `get_*`, and `list_*` return `CalendarItem(href, etag, item)`.
 
-When initialized with `store=cache`, `add_*`, `edit_*`, and `delete_*` read baselines from `cache` (call `sync()` first so existing items are cached; editing or deleting an uncached UID raises `CalDavError`), enforce strong ETags (issuing a follow-up `GET` when a server omits or returns a weak ETag on `PUT` per RFC 4791 §5.3.4), translate bare HTTP `412` responses into `CalDavPreconditionError`, and persist updates write-through to `cache`. `edit_*` takes a minimal patch model rather than a full replacement, and accepts `recurrence_id` / `recurrence_range=Range.THIS_AND_FUTURE` (from `ical.types`) for recurring series:
+`add_*`, `edit_*`, and `delete_*` read baselines from `cache` (call `sync()` first so existing items are cached; editing or deleting an uncached UID raises `CalDavError`), enforce strong ETags (issuing a follow-up `GET` when a server omits or returns a weak ETag on `PUT` per RFC 4791 §5.3.4), raise `CalDavPreconditionError` on HTTP `412`, and persist updates write-through to `cache`. `edit_*` takes a minimal patch model rather than a full replacement, and accepts `recurrence_id` / `recurrence_range=Range.THIS_AND_FUTURE` (from `ical.types`) for recurring series:
 
 ```python
 from datetime import UTC, datetime
@@ -191,7 +191,7 @@ Invalid payloads or server precondition rejections raise `CalDavInvalidDataError
 
 ### Handling Concurrent Edit Conflicts (`CalDavPreconditionError`)
 
-When another client modifies an event between your last sync and your edit, the server rejects the conditional `If-Match` write with HTTP `412`. `CalDavCalendar` raises `CalDavPreconditionError` without mutating the local cache; sync to pull the latest remote version before retrying or surfacing the conflict (`get_event` returns `None` if another client deleted the event):
+When another client modifies an event between your last sync and your edit, the server rejects the conditional `If-Match` write with HTTP `412`. `SyncedCalDavCalendar` raises `CalDavPreconditionError` without mutating the local cache; sync to pull the latest remote version before retrying or surfacing the conflict (`get_event` returns `None` if another client deleted the event):
 
 ```python
 from ical.event import Event
@@ -201,16 +201,13 @@ try:
     await cal.edit_event(uid, Event(summary="Updated Summary"))
 except CalDavPreconditionError:
     await cal.sync()
-    latest = await cal.get_event(uid)  # Live server lookup; None if deleted remotely.
+    latest = await cal.get_event(uid)  # Reads synced cache; None if deleted remotely.
     # Inspect `latest` and either retry or report the conflict to the caller.
 ```
 
-### Stateless Mode (`store=None`) and Low-Level `CalDavClient`
+### Stateless Mode (`CalDavCalendar`) and Low-Level `CalDavClient`
 
-Note that `list_*` and `get_*` on `CalDavCalendar` **always** issue live `calendar-query` requests to the server (only `get_calendar()` reads locally from `store`). For one-off scripts or stateless services that do not need a local cache, omit `store` (`store=None`):
-
-- `add_*`, `edit_*`, and `delete_*` operate directly against the server without a local cache (still translating HTTP `412` conflicts into `CalDavPreconditionError`).
-- Calling `cal.sync()` or `cal.get_calendar()` raises `ValueError`.
+For one-off scripts or stateless services that do not need a local cache, use `CalDavCalendar(client, collection_url)` instead of `SyncedCalDavCalendar`. Every `list_*`, `get_*`, `add_*`, `edit_*`, and `delete_*` call operates directly against the remote server (still translating HTTP `412` conflicts into `CalDavPreconditionError`):
 
 ```python
 from datetime import UTC, datetime
