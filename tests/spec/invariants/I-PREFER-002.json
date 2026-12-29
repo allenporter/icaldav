@@ -97,6 +97,20 @@
         "body_is_empty": true,
         "preference_applied": "return=minimal"
       }
+    },
+    {
+      "name": "mkcol-ignored-empty-201-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "minimal_mkcol_or_mkcalendar"
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": true,
+        "preference_applied": null
+      }
     }
   ],
   "negative_examples": [
@@ -153,6 +167,20 @@
         "status": 201,
         "body_is_empty": false,
         "preference_applied": null
+      }
+    },
+    {
+      "name": "mkcol-non-empty-claims-applied-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "minimal_mkcol_or_mkcalendar"
+      },
+      "response": {
+        "status": 201,
+        "body_is_empty": false,
+        "preference_applied": "return=minimal"
       }
     }
   ]

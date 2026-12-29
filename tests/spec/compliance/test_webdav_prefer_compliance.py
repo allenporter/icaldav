@@ -89,6 +89,15 @@ _MKCOL_EXTENDED = (
     b"</D:prop></D:set>"
     b"</D:mkcol>"
 )
+_MKCOL_EXTENDED_PROTECTED_FAIL = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:mkcol xmlns:D="DAV:">'
+    b"<D:set><D:prop>"
+    b"<D:resourcetype><D:collection/></D:resourcetype>"
+    b"<D:getetag>forbidden</D:getetag>"
+    b"</D:prop></D:set>"
+    b"</D:mkcol>"
+)
 _MKCALENDAR_BODY = (
     b'<?xml version="1.0" encoding="utf-8"?>'
     b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
@@ -524,6 +533,24 @@ async def test_prefer_002_mkcol_and_mkcalendar_return_minimal(
         assert not violations, f"I-PREFER-002 violations: {violations}"
 
 
+@pytest.mark.spec_invariant("I-PREFER-002")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_prefer_002_mkcol_failure_preserves_error_body_control(
+    backend: StoreBackend,
+) -> None:
+    """Passing control: failing extended MKCOL with return=minimal preserves error body and omits Preference-Applied."""
+    async with CalDavWireBridge(backend=backend) as bridge:
+        resp = await bridge.request(
+            "MKCOL",
+            "/col-fail/",
+            headers={**XML_HEADERS, "Prefer": "return=minimal"},
+            body=_MKCOL_EXTENDED_PROTECTED_FAIL,
+        )
+        assert resp.status == 403
+        assert len(resp.body) > 0
+        assert _preference_applied(resp) is None
+
+
 # ---------------------------------------------------------------------------
 # I-PREFER-003: RFC 8144 §3.1 success & §3.2 conditional 412 return=representation
 # ---------------------------------------------------------------------------
@@ -846,6 +873,41 @@ async def test_prefer_003_conditional_412_missing_control(
             },
         )
         assert not violations, f"I-PREFER-003 control violations: {violations}"
+
+
+@pytest.mark.spec_invariant("I-PREFER-003")
+async def test_prefer_003_acl_denied_412_no_leak_control(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """Passing control: ACL-denied conditional PUT with return=representation returns 403 without leaking entity."""
+    alice = user_headers("alice")
+    secret_payload = make_ics("u-secret-412", "Secret Event")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/cal/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/cal/secret.ics",
+            headers={**alice, **ICS_HEADERS},
+            body=secret_payload,
+        )
+    ).status == 201
+    resp = await multi_user_bridge.request(
+        "PUT",
+        "/cal/secret.ics",
+        headers={
+            **user_headers("bob"),
+            **ICS_HEADERS,
+            "If-Match": '"stale-etag"',
+            "Prefer": "return=representation",
+        },
+        body=make_ics("u-secret-412", "Attempted Overwrite"),
+    )
+    assert resp.status == 403
+    assert b"Secret Event" not in resp.body
+    assert resp.header("ETag") is None
+    assert _preference_applied(resp) is None
 
 
 # ---------------------------------------------------------------------------

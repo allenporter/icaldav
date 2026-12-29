@@ -67,6 +67,22 @@
         "has_404_propstat": false,
         "preference_applied": "depth-noroot, return=minimal"
       }
+    },
+    {
+      "name": "depth1-ignored-under-may-ignore",
+      "policy_modes": {
+        "prefer_honor_mode": "MAY_IGNORE"
+      },
+      "operation": {
+        "kind": "depth_noroot_depth1",
+        "root_href": "/cal/",
+        "expected_child_hrefs": ["/cal/e1.ics"]
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": ["/cal/", "/cal/e1.ics"],
+        "preference_applied": null
+      }
     }
   ],
   "negative_examples": [
@@ -93,6 +109,18 @@
         "status": 207,
         "response_hrefs": [],
         "preference_applied": null
+      }
+    },
+    {
+      "name": "depth0-falsely-claims-preference-applied",
+      "operation": {
+        "kind": "depth_noroot_depth0_ignored",
+        "root_href": "/cal/"
+      },
+      "response": {
+        "status": 207,
+        "response_hrefs": ["/cal/"],
+        "preference_applied": "depth-noroot"
       }
     },
     {

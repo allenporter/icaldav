@@ -187,6 +187,41 @@ def _check_minimal_proppatch_success(
     ]
 
 
+def _check_minimal_mkcol_or_mkcalendar(
+    resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 201:
+        violations.append(
+            f"MKCOL/MKCALENDAR with return=minimal must return 201, got {resp.get('status')!r}"
+        )
+    body_is_empty = resp.get("body_is_empty") is True
+    if not body_is_empty:
+        if policy.prefer_honor_mode == PreferHonorMode.HONOR:
+            violations.append(
+                "Successful MKCOL/MKCALENDAR with return=minimal must have empty body under HONOR policy"
+            )
+        violations.extend(
+            _check_preference_applied(
+                resp.get("preference_applied"),
+                "return=minimal",
+                honored=False,
+                policy=policy,
+            )
+        )
+        return violations
+    if policy.prefer_honor_mode == PreferHonorMode.HONOR:
+        violations.extend(
+            _check_preference_applied(
+                resp.get("preference_applied"),
+                "return=minimal",
+                honored=True,
+                policy=policy,
+            )
+        )
+    return violations
+
+
 def _check_prefer_return_minimal_mutations(
     ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
@@ -212,25 +247,7 @@ def _check_prefer_return_minimal_mutations(
         )
         return violations
     if kind == "minimal_mkcol_or_mkcalendar":
-        violations = []
-        if resp.get("status") != 201:
-            violations.append(
-                f"MKCOL/MKCALENDAR with return=minimal must return 201, got {resp.get('status')!r}"
-            )
-        honored = resp.get("body_is_empty") is True
-        if policy.prefer_honor_mode == PreferHonorMode.HONOR and not honored:
-            violations.append(
-                "Successful MKCOL/MKCALENDAR with return=minimal must have empty body under HONOR policy"
-            )
-        violations.extend(
-            _check_preference_applied(
-                resp.get("preference_applied"),
-                "return=minimal",
-                honored=honored,
-                policy=policy,
-            )
-        )
-        return violations
+        return _check_minimal_mkcol_or_mkcalendar(resp, policy)
     raise ValueError(f"Unknown I-PREFER-002 operation kind: {kind!r}")
 
 
