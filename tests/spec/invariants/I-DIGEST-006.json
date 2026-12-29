@@ -1,0 +1,135 @@
+{
+  "id": "I-DIGEST-006",
+  "title": "RFC 7616 §4: UTF-8 Charset Advertisement, RFC 5987 username*, and Unicode NFC Normalization",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7616,
+      "section": "4",
+      "line_start": 1127,
+      "line_end": 1132,
+      "quote": "For the username, recipients MUST support all characters defined in\n   the \"UsernameCasePreserved\" profile defined in Section 3.3 of\n   [RFC7613], with the exception of the colon (\":\") character.\n\n   For the password, recipients MUST support all characters defined in\n   the \"OpaqueString\" profile defined in Section 4.2 of [RFC7613]."
+    }
+  ],
+  "statement": "Under DigestCharsetChallengeMode.REQUIRE_UTF8, WWW-Authenticate: Digest challenges MUST advertise charset=UTF-8 (case-insensitive; whenever charset is present under any mode, only UTF-8 is allowed). Recipients MUST support RFC 7613 UsernameCasePreserved (excluding ':') and OpaqueString characters encoded as NFC UTF-8, including RFC 5987 username*=UTF-8'<lang>'<pct-encoded> and NFD-to-NFC equivalence.",
+  "rationale": "Verifies RFC 7616 §4 internationalization rules for charset=UTF-8, RFC 5987 username*, and Unicode NFC normalization.",
+  "check": "digest_i18n_and_username_star",
+  "positive_examples": [
+    {
+      "name": "challenge-advertises-utf8-case-insensitive",
+      "operation": {
+        "kind": "charset_challenge"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256, charset=utf-8"
+        ]
+      }
+    },
+    {
+      "name": "challenge-omits-charset-under-may-omit",
+      "policy_modes": {
+        "digest_charset_challenge_mode": "MAY_OMIT"
+      },
+      "operation": {
+        "kind": "charset_challenge"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256"
+        ]
+      }
+    },
+    {
+      "name": "username-star-utf8-succeeds",
+      "operation": {
+        "kind": "username_star_and_nfc_auth",
+        "scenario": "username_star_utf8"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "nfd-username-matches-nfc",
+      "operation": {
+        "kind": "username_star_and_nfc_auth",
+        "scenario": "nfd_username_matches_nfc"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "nfd-password-matches-nfc",
+      "operation": {
+        "kind": "username_star_and_nfc_auth",
+        "scenario": "nfd_password_matches_nfc"
+      },
+      "response": {
+        "status": 200
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "charset-challenge-wrong-status-200",
+      "operation": {
+        "kind": "charset_challenge"
+      },
+      "response": {
+        "status": 200,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256, charset=UTF-8"
+        ]
+      }
+    },
+    {
+      "name": "charset-challenge-missing-digest",
+      "operation": {
+        "kind": "charset_challenge"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": []
+      }
+    },
+    {
+      "name": "charset-invalid-latin1-rejected",
+      "operation": {
+        "kind": "charset_challenge"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256, charset=ISO-8859-1"
+        ]
+      }
+    },
+    {
+      "name": "charset-missing-under-require-utf8",
+      "operation": {
+        "kind": "charset_challenge"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": [
+          "Digest realm=\"caldav\", nonce=\"n1\", qop=\"auth\", algorithm=SHA-256"
+        ]
+      }
+    },
+    {
+      "name": "username-star-rejected-401",
+      "operation": {
+        "kind": "username_star_and_nfc_auth",
+        "scenario": "username_star_utf8"
+      },
+      "response": {
+        "status": 401
+      }
+    }
+  ]
+}

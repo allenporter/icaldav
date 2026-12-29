@@ -50,6 +50,11 @@ groundtruth_rfcs:
     rfc: 5995
     title: "Using POST to Add Members to Web Distributed Authoring and Versioning (WebDAV) Collections"
 
+  - file: "docs/rfcs/status/rfc7616.yaml"
+    local_txt: "docs/rfcs/rfc7616.txt"
+    rfc: 7616
+    title: "HTTP Digest Access Authentication"
+
 planned_rfcs:
   - spec: "RFC 8144"
     title: "Use of the Prefer Header Field in Web Distributed Authoring and Versioning (WebDAV)"
@@ -59,15 +64,6 @@ planned_rfcs:
     spec_url: "https://datatracker.ietf.org/doc/html/rfc8144"
     blocked_by: []
     notes: "Prefer: return=minimal / return=representation on PROPFIND, PROPPATCH, MKCOL, MKCALENDAR, and REPORT; widely used by Apple Calendar, DAVx5, Cyrus, and Nextcloud."
-
-  - spec: "RFC 7616"
-    title: "HTTP Digest Access Authentication"
-    track: "caldav"
-    priority: "p2"
-    state: "ready"
-    spec_url: "https://datatracker.ietf.org/doc/html/rfc7616"
-    blocked_by: []
-    notes: "Client-side (and optional server-side) HTTP Digest auth for interop with default Baikal/SabreDAV/Apache deployments (RFC 4918 §20.1)."
 
   - spec: "RFC 8620"
     title: "The JSON Meta Application Protocol (JMAP)"

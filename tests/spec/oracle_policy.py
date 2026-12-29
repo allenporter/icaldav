@@ -13,8 +13,23 @@ from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Any
 
+from .oracle_policy_auth import (
+    DigestAuthInfoMode as DigestAuthInfoMode,
+)
+from .oracle_policy_auth import (
+    DigestCharsetChallengeMode as DigestCharsetChallengeMode,
+)
+from .oracle_policy_auth import (
+    DigestUriMismatchStatusMode as DigestUriMismatchStatusMode,
+)
+from .oracle_policy_auth import (
+    DigestUserhashMode as DigestUserhashMode,
+)
 from .oracle_policy_caldav import (
     CalendarDescriptionProtectionMode as CalendarDescriptionProtectionMode,
+)
+from .oracle_policy_caldav import (
+    CalendarHomeSetAllpropMode as CalendarHomeSetAllpropMode,
 )
 from .oracle_policy_caldav import (
     CalPropAllpropMode as CalPropAllpropMode,
@@ -51,6 +66,12 @@ from .oracle_policy_propfind import (
 )
 from .oracle_policy_propfind import (
     AddMemberAllpropMode as AddMemberAllpropMode,
+)
+from .oracle_policy_propfind import (
+    PrincipalGroupPropsAllpropMode as PrincipalGroupPropsAllpropMode,
+)
+from .oracle_policy_propfind import (
+    PrincipalPropsAllpropMode as PrincipalPropsAllpropMode,
 )
 from .oracle_policy_propfind import (
     PropfindInfinityMode as PropfindInfinityMode,
@@ -448,17 +469,6 @@ class WellKnownAuthMode(StrEnum):
     ALLOW_UNAUTHENTICATED = "ALLOW_UNAUTHENTICATED"
 
 
-class CalendarHomeSetAllpropMode(StrEnum):
-    """RFC 4791 §6.2.1 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits `CALDAV:calendar-home-set`.
-
-    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit `CALDAV:calendar-home-set`.
-    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include `CALDAV:calendar-home-set`.
-    """
-
-    EXCLUDE = "EXCLUDE"
-    MAY_INCLUDE = "MAY_INCLUDE"
-
-
 class FreeBusyCoalesceMode(StrEnum):
     """RFC 4791 §7.10 (SHOULD / SHOULD NOT): coalescing same-FBTYPE busy periods.
 
@@ -524,34 +534,6 @@ class OrdinaryCollectionReportMode(StrEnum):
 
     REJECT_UNSUPPORTED = "REJECT_UNSUPPORTED"
     MAY_SUPPORT_ORDINARY = "MAY_SUPPORT_ORDINARY"
-
-
-class PrincipalPropsAllpropMode(StrEnum):
-    """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits `DAV:principal-URL`.
-
-    RFC 3744 §4 states that the name and value of Section 4 principal properties
-    (including `DAV:principal-URL`) SHOULD NOT be returned by a `PROPFIND allprop`
-    request.
-    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit `DAV:principal-URL`.
-    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include `DAV:principal-URL`.
-    """
-
-    EXCLUDE = "EXCLUDE"
-    MAY_INCLUDE = "MAY_INCLUDE"
-
-
-class PrincipalGroupPropsAllpropMode(StrEnum):
-    """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits §4.1/§4.3/§4.4 properties.
-
-    Covers `DAV:alternate-URI-set`, `DAV:group-member-set`, and `DAV:group-membership`.
-    Split from `PrincipalPropsAllpropMode` while `DAV:principal-URL` remains included in
-    `allprop` on `main`.
-    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit all three properties.
-    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include them.
-    """
-
-    EXCLUDE = "EXCLUDE"
-    MAY_INCLUDE = "MAY_INCLUDE"
 
 
 class NonGroupMemberSetMode(StrEnum):
@@ -759,6 +741,14 @@ class PolicyConfig:
     add_member_allprop_mode: AddMemberAllpropMode = AddMemberAllpropMode.EXCLUDE
     supported_live_property_set_allprop_mode: SupportedLivePropertySetAllpropMode = (
         SupportedLivePropertySetAllpropMode.EXCLUDE
+    )
+    digest_uri_mismatch_status_mode: DigestUriMismatchStatusMode = (
+        DigestUriMismatchStatusMode.RETURN_400
+    )
+    digest_userhash_mode: DigestUserhashMode = DigestUserhashMode.ADVERTISE_AND_ACCEPT
+    digest_auth_info_mode: DigestAuthInfoMode = DigestAuthInfoMode.EMIT_AUTH_INFO
+    digest_charset_challenge_mode: DigestCharsetChallengeMode = (
+        DigestCharsetChallengeMode.REQUIRE_UTF8
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

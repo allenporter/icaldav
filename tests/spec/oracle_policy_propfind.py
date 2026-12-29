@@ -120,3 +120,31 @@ class SupportedLivePropertySetAllpropMode(StrEnum):
 
     EXCLUDE = "EXCLUDE"
     MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class PrincipalPropsAllpropMode(StrEnum):
+    """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits `DAV:principal-URL`.
+
+    RFC 3744 §4 states that the name and value of Section 4 principal properties
+    (including `DAV:principal-URL`) SHOULD NOT be returned by a `PROPFIND allprop`
+    request.
+    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit `DAV:principal-URL`.
+    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include `DAV:principal-URL`.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class PrincipalGroupPropsAllpropMode(StrEnum):
+    """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits §4.1/§4.3/§4.4 properties.
+
+    Covers `DAV:alternate-URI-set`, `DAV:group-member-set`, and `DAV:group-membership`.
+    Split from `PrincipalPropsAllpropMode` while `DAV:principal-URL` remains included in
+    `allprop` on `main`.
+    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit all three properties.
+    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include them.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"

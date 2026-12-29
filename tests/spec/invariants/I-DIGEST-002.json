@@ -1,0 +1,126 @@
+{
+  "id": "I-DIGEST-002",
+  "title": "RFC 7616 §3.4 & §3.6: Digest Authorization Verification, Replay Protection, and Mandatory Parameters",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7616,
+      "section": "3.4",
+      "line_start": 513,
+      "line_end": 515,
+      "quote": "Indicates what \"quality of protection\" the client has applied to\n      the message.  Its value MUST be one of the alternatives the server\n      indicated it supports in the WWW-Authenticate header field."
+    },
+    {
+      "rfc": 7616,
+      "section": "3.4",
+      "line_start": 522,
+      "line_end": 539,
+      "quote": "This parameter MUST be used by all implementations.  The cnonce\n      value is an opaque quoted ASCII-only string value provided by the\n      client and used by both client and server to avoid chosen\n      plaintext attacks, to provide mutual authentication, and to\n      provide some message integrity protection.  See the descriptions\n      below of the calculation of the rspauth and response values.\n\n   nc\n\n      This parameter MUST be used by all implementations.  The nc\n      parameter stands for \"nonce count\".  The nc value is the\n      hexadecimal count of the number of requests (including the current\n      request) that the client has sent with the nonce value in this\n      request.  For example, in the first request sent in response to a\n      given nonce value, the client sends \"nc=00000001\".  The purpose of\n      this parameter is to allow the server to detect request replays by\n      maintaining its own copy of this count -- if the same nc value is\n      seen twice, then the request is a replay."
+    },
+    {
+      "rfc": 7616,
+      "section": "3.6",
+      "line_start": 830,
+      "line_end": 832,
+      "quote": "Then, the server MUST perform the same digest\n   operation (e.g., MD5, SHA-256) performed by the client and compare\n   the result to the given response value."
+    }
+  ],
+  "statement": "Valid SHA-256, MD5, and preemptive incrementing-nc Authorization: Digest requests MUST succeed (2xx); replayed nc values and wrong passwords MUST be rejected with 401; requests missing mandatory qop, nc, or cnonce MUST be rejected with a 4xx status.",
+  "rationale": "Verifies RFC 7616 §3.4 and §3.6 server-side digest computation, replay protection, and mandatory parameter enforcement.",
+  "check": "digest_authorization_and_verification",
+  "positive_examples": [
+    {
+      "name": "valid-sha256-200",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "valid_sha256"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "valid-md5-207",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "valid_md5"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "preemptive-incrementing-nc-200",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "preemptive_incrementing_nc"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "replayed-nc-401",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "replayed_nc"
+      },
+      "response": {
+        "status": 401
+      }
+    },
+    {
+      "name": "wrong-password-401",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "wrong_password"
+      },
+      "response": {
+        "status": 401
+      }
+    },
+    {
+      "name": "missing-qop-or-nc-or-cnonce-401",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "missing_qop_or_nc_or_cnonce"
+      },
+      "response": {
+        "status": 401
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "valid-sha256-rejected-401",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "valid_sha256"
+      },
+      "response": {
+        "status": 401
+      }
+    },
+    {
+      "name": "replayed-nc-accepted-200",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "replayed_nc"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "missing-qop-accepted-200",
+      "operation": {
+        "kind": "digest_auth_roundtrip",
+        "scenario": "missing_qop_or_nc_or_cnonce"
+      },
+      "response": {
+        "status": 200
+      }
+    }
+  ]
+}

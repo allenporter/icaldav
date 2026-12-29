@@ -1,0 +1,272 @@
+{
+  "id": "I-DIGEST-005",
+  "title": "RFC 7616 §3.5: Authentication-Info Mutual Authentication Header",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 7616,
+      "section": "3.5",
+      "line_start": 809,
+      "line_end": 824,
+      "quote": "The cnonce value and nc value MUST be the ones for the client\n      request to which this message is the response.  The rspauth,\n      cnonce, and nc parameters MUST be present if \"qop=auth\" or\n      \"qop=auth-int\" is specified.\n\n   The Authentication-Info header field is allowed in the trailer of an\n   HTTP message transferred via chunked transfer coding.\n\n   For historical reasons, a sender MUST only generate the quoted string\n   syntax for the following parameters: nextnonce, rspauth, and cnonce.\n\n   For historical reasons, a sender MUST NOT generate the quoted string\n   syntax for the following parameters: qop and nc.\n\n   For historical reasons, the nc value MUST be exactly 8 hexadecimal\n   digits."
+    }
+  ],
+  "statement": "Under DigestAuthInfoMode.EMIT_AUTH_INFO, authenticated 2xx responses MUST include an Authentication-Info header (direct auth-param list without 'Digest ' prefix) carrying qop=auth, cnonce, nc (8 hex digits matching the request), and a cryptographically valid rspauth computed with A2=':' request-uri and the request's nonce (not nextnonce). Under MAY_OMIT, omitting Authentication-Info is permitted, but whenever present all §3.5 quoting (quoted nextnonce/rspauth/cnonce; unquoted qop/nc) and digest rules unconditionally apply.",
+  "rationale": "Enforces RFC 7616 §3.5 mutual authentication digest calculation, exact quoting syntax, and header format.",
+  "check": "digest_authentication_info_semantics",
+  "positive_examples": [
+    {
+      "name": "valid-authentication-info-sha256",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "qop=auth, rspauth=\"163303cee95df80c47809cf5d3987826c7e021ab9897305aa25f445db52f5c0a\", cnonce=\"c1\", nc=00000001"
+      }
+    },
+    {
+      "name": "omitted-authentication-info-under-may-omit",
+      "policy_modes": {
+        "digest_auth_info_mode": "MAY_OMIT"
+      },
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": null
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "auth-info-non-2xx-status",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 401,
+        "authentication_info": "qop=auth, rspauth=\"163303cee95df80c47809cf5d3987826c7e021ab9897305aa25f445db52f5c0a\", cnonce=\"c1\", nc=00000001"
+      }
+    },
+    {
+      "name": "auth-info-missing-under-emit-mode",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": null
+      }
+    },
+    {
+      "name": "auth-info-wrongly-has-digest-scheme-prefix",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "Digest qop=auth, rspauth=\"163303cee95df80c47809cf5d3987826c7e021ab9897305aa25f445db52f5c0a\", cnonce=\"c1\", nc=00000001"
+      }
+    },
+    {
+      "name": "auth-info-malformed-header",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "not-a-param"
+      }
+    },
+    {
+      "name": "auth-info-missing-qop-under-emit-mode",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "nextnonce=\"n2\""
+      }
+    },
+    {
+      "name": "auth-info-unquoted-rspauth",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "qop=auth, rspauth=163303cee95df80c47809cf5d3987826c7e021ab9897305aa25f445db52f5c0a, cnonce=\"c1\", nc=00000001"
+      }
+    },
+    {
+      "name": "auth-info-quoted-qop",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "qop=\"auth\", rspauth=\"163303cee95df80c47809cf5d3987826c7e021ab9897305aa25f445db52f5c0a\", cnonce=\"c1\", nc=00000001"
+      }
+    },
+    {
+      "name": "auth-info-wrong-qop-value",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "qop=bogus, rspauth=\"163303cee95df80c47809cf5d3987826c7e021ab9897305aa25f445db52f5c0a\", cnonce=\"c1\", nc=00000001"
+      }
+    },
+    {
+      "name": "auth-info-short-nc",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "qop=auth, rspauth=\"163303cee95df80c47809cf5d3987826c7e021ab9897305aa25f445db52f5c0a\", cnonce=\"c1\", nc=1"
+      }
+    },
+    {
+      "name": "auth-info-wrong-cnonce",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "qop=auth, rspauth=\"163303cee95df80c47809cf5d3987826c7e021ab9897305aa25f445db52f5c0a\", cnonce=\"wrong\", nc=00000001"
+      }
+    },
+    {
+      "name": "auth-info-wrong-rspauth-digest",
+      "operation": {
+        "kind": "authentication_info_header",
+        "algorithm": "SHA-256",
+        "username": "alice",
+        "realm": "caldav",
+        "password": "secret",
+        "nonce": "n1",
+        "nc": "00000001",
+        "cnonce": "c1",
+        "uri": "/cal/",
+        "qop": "auth"
+      },
+      "response": {
+        "status": 200,
+        "authentication_info": "qop=auth, rspauth=\"0000000000000000000000000000000000000000000000000000000000000000\", cnonce=\"c1\", nc=00000001"
+      }
+    }
+  ]
+}
