@@ -27,8 +27,10 @@ from icaldav.webdav.server import (
     DefaultWebDavPolicy,
     WebDavExtensions,
     WebDavRouter,
+    create_asgi_app,
 )
 from icaldav.webdav.server.access import USER_REQUEST_KEY
+from icaldav.webdav.server.asgi import AsgiMessage, AsgiScope
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import xml_response
 from icaldav.webdav.store import (
@@ -1592,3 +1594,66 @@ def test_webdav_store_public_facade_exports() -> None:
         assert hasattr(webdav_store, name)
 
     assert "MemoryWebDavStore" not in webdav_store.__all__
+
+
+async def test_create_asgi_app_put_and_get() -> None:
+    """`icaldav.webdav.server.create_asgi_app` serves WebDAV directly over ASGI 3.0."""
+    asgi_app = create_asgi_app(MemoryWebDavStore(), base_path="/dav")
+
+    async def _request(
+        method: str,
+        path: str,
+        body: bytes = b"",
+        headers: list[tuple[bytes, bytes]] | None = None,
+    ) -> tuple[int, bytes]:
+        sent_body = False
+        status = 0
+        chunks: list[bytes] = []
+
+        async def receive() -> AsgiMessage:
+            nonlocal sent_body
+            if not sent_body:
+                sent_body = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: AsgiMessage) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                raw_status = message["status"]
+                assert isinstance(raw_status, int)
+                status = raw_status
+            elif message["type"] == "http.response.body":
+                raw_body = message.get("body", b"")
+                assert isinstance(raw_body, bytes)
+                chunks.append(raw_body)
+
+        scope: AsgiScope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("ascii"),
+            "query_string": b"",
+            "headers": headers or [],
+        }
+        await asgi_app(scope, receive, send)
+        return status, b"".join(chunks)
+
+    try:
+        assert (await _request("MKCOL", "/dav/docs/"))[0] == 201
+        assert (
+            await _request(
+                "PUT",
+                "/dav/docs/hello.txt",
+                body=b"hello webdav",
+                headers=[(b"content-type", b"text/plain")],
+            )
+        )[0] == 201
+        status, payload = await _request("GET", "/dav/docs/hello.txt")
+        assert status == 200
+        assert payload == b"hello webdav"
+    finally:
+        await asgi_app.cleanup()

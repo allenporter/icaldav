@@ -19,15 +19,9 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import PrincipalInfo
 from icaldav.webdav.protocol import DAV, HttpMethod, qname
-from icaldav.webdav.server import (
-    asgi as asgi_mod,
-)
-from icaldav.webdav.server import (
-    create_asgi_app as create_webdav_asgi_app,
-)
+from icaldav.webdav.server import asgi as asgi_mod
 from icaldav.webdav.server.asgi import AsgiApp, AsgiMessage, AsgiScope
 from icaldav.webdav.server.auth import dict_basic_verifier, dict_bearer_verifier
-from icaldav.webdav.store import MemoryStore as WebDavMemoryStore
 from icaldav.webdav.store.types import ResourcePath
 
 _ALICE = PrincipalInfo(
@@ -1066,35 +1060,6 @@ async def test_asgi_unhandled_error_before_start_returns_500() -> None:
         assert st == 500
         assert dict(hdrs)[b"content-type"].startswith(b"text/plain")
         assert b"".join(body) == b"Internal Server Error"
-    finally:
-        await asgi_app.cleanup()
-
-
-async def test_webdav_create_asgi_app_put_and_get() -> None:
-    """`icaldav.webdav.server.create_asgi_app` serves WebDAV directly over ASGI 3.0."""
-    asgi_app = create_webdav_asgi_app(WebDavMemoryStore(), base_path="/dav")
-    try:
-        st, _, _ = await _call_asgi(
-            asgi_app,
-            _make_scope(HttpMethod.MKCOL, "/dav/docs/"),
-        )
-        assert st == 201
-        st, _, _ = await _call_asgi(
-            asgi_app,
-            _make_scope(
-                HttpMethod.PUT,
-                "/dav/docs/hello.txt",
-                headers=[(b"content-type", b"text/plain")],
-            ),
-            body_chunks=[b"hello webdav"],
-        )
-        assert st == 201
-        st, _, chunks = await _call_asgi(
-            asgi_app,
-            _make_scope(HttpMethod.GET, "/dav/docs/hello.txt"),
-        )
-        assert st == 200
-        assert b"".join(chunks) == b"hello webdav"
     finally:
         await asgi_app.cleanup()
 

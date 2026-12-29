@@ -555,8 +555,9 @@ class WebDavRouter:
         """Create an ASGI 3.0 adapter serving WebDAV for Starlette or FastAPI.
 
         Mount the returned `AsgiApp` at `base_path` (or root when `base_path` is
-        empty). Call `await asgi_app.cleanup()` from your host lifespan if the
-        host framework does not forward ASGI lifespan events to mounted apps.
+        empty). Startup runs lazily on the first request if the host framework
+        does not forward ASGI lifespan events; call `await asgi_app.cleanup()`
+        from your host lifespan to close stores on shutdown.
         """
         return AsgiApp(
             self.create_app(),

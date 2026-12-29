@@ -21,19 +21,8 @@ def test_import() -> None:
     assert not hasattr(icaldav, "__all__")
 
 
-def test_store_protocol_and_type_exports() -> None:
-    """Store packages export public WebDAV protocols and value types in __all__."""
-    webdav_store = importlib.import_module("icaldav.webdav.store")
-    for symbol in (
-        "CollectionCopyMoveStore",
-        "OverwriteDeleteStore",
-        "ResourceCopyMoveStore",
-        "TransactionalStore",
-        "WebDavStorageProvider",
-    ):
-        assert symbol in webdav_store.__all__
-        assert hasattr(webdav_store, symbol)
-
+def test_store_type_exports() -> None:
+    """`icaldav.store.types` exports shared metadata and path value types in `__all__`."""
     store_types = importlib.import_module("icaldav.store.types")
     for symbol in ("CollectionMeta", "CollectionPath", "ResourceMeta", "ResourcePath"):
         assert symbol in store_types.__all__
