@@ -11,6 +11,7 @@ from icaldav.engine.calendar_data import (
 from icaldav.engine.time_range import InvalidFilterError
 from icaldav.protocol import CALDAV, CALDAV_TIMEZONES_HEADER, CalDavError
 from icaldav.webdav.engine.models import WebDavMultiStatus
+from icaldav.webdav.engine.paths import normalize_base_path as normalize_base_path
 from icaldav.webdav.server.http import DavHttpError, xml_response
 from icaldav.webdav.store.types import CollectionPath
 from icaldav.xml.propfind import build_propfind_response_xml
@@ -80,6 +81,7 @@ __all__ = [
     "collection_ancestors",
     "is_valid_collection_segment",
     "multistatus_response",
+    "normalize_base_path",
     "parse_caldav_timezones_header",
     "validate_calendar_data_spec_http",
 ]

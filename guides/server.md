@@ -235,28 +235,40 @@ Key delivery guarantees:
 
 ## Running with `icaldav serve`
 
-`icaldav serve` launches `create_app` directly from the shell (`FilesystemStore` is available from the Python API; the CLI currently supports `memory` and `sqlite`):
+`icaldav serve` launches `create_app` directly from the shell:
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--host` | `127.0.0.1` | Bind IP address |
 | `--port` | `8080` | Bind port number |
-| `--store` | `memory` | Backend choice: `memory` or `sqlite` |
-| `--db` | `None` | SQLite file path (required with `--store sqlite`; rejected with `--store memory` and `:memory:` is disallowed) |
-| `--user` | `None` | Enables HTTP Basic Auth and disables dev-mode `default_user` (requires `ICALDAV_PASSWORD` or `--password`) |
-| `--password` | `None` | Basic Auth password (requires `--user`; prefer `ICALDAV_PASSWORD`) |
+| `--store` | `memory` | Backend choice: `memory`, `sqlite`, or `filesystem` |
+| `--db` | `None` | SQLite file path (required with `--store sqlite`; `:memory:` is disallowed) |
+| `--dir` | `None` | Directory path for plain `.ics` storage (required with `--store filesystem`) |
+| `--base-path` | `""` | URL path prefix to mount the server under (e.g. `/dav`) |
+| `--calendar` | `None` | Seed calendar collection(s) under the user's calendar home on startup (repeatable) |
+| `--user`, `-u`, `--username` | `None` | Enables HTTP Basic Auth and disables dev-mode `default_user` (also read from `ICALDAV_USERNAME`; requires `ICALDAV_PASSWORD` or `--password`) |
+| `--password`, `-p` | `None` | Basic Auth password (requires `--user` or `ICALDAV_USERNAME`; prefer `ICALDAV_PASSWORD`) |
 
 Common invocations:
 
 ```bash
-# Unauthenticated in-memory dev server (default_user="user")
-icaldav serve --host 127.0.0.1 --port 8080
+# Unauthenticated in-memory dev server with a seeded calendar (default_user="user")
+icaldav serve --host 127.0.0.1 --port 8080 --calendar work
 
 # Persistent SQLite server with HTTP Basic Auth
 ICALDAV_PASSWORD=secret icaldav serve \
   --store sqlite \
   --db ./calendar.db \
-  --user alice
+  --user alice \
+  --calendar work
+
+# Plain .ics filesystem server mounted under /dav
+ICALDAV_PASSWORD=secret icaldav serve \
+  --store filesystem \
+  --dir ./calendars \
+  --base-path /dav \
+  --user alice \
+  --calendar work
 ```
 
 Passing `--password` prints a warning to stderr because command-line arguments appear in process listings. Prefer the `ICALDAV_PASSWORD` environment variable. When `--store sqlite` starts, it loads or seeds the principal record for `--user` (or `user` in dev mode) in the same database file before creating the app. See [examples/README.md](../examples/README.md) for a step-by-step CLI walkthrough starting with `icaldav client mkcalendar`.

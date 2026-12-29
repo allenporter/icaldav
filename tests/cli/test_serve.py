@@ -17,7 +17,7 @@ from icaldav.cli.serve import _prepare_serve
 from icaldav.server.router import create_app
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
-from icaldav.store.types import PrincipalInfo
+from icaldav.store.types import CollectionKind, CollectionPath, PrincipalInfo
 
 _SAMPLE_ICS = (
     "BEGIN:VCALENDAR\r\n"
@@ -74,13 +74,16 @@ async def _running_serve(argv: list[str]) -> AsyncGenerator[str]:
 
 
 def test_serve_parser_defaults_and_flags() -> None:
-    """Serve parser defaults to memory dev mode and parses sqlite and auth flags."""
+    """Serve parser defaults to memory dev mode and parses storage, mount, calendar, and auth flags."""
     parser = build_parser()
     defaults = parser.parse_args(["serve"])
     assert defaults.host == "127.0.0.1"
     assert defaults.port == 8080
     assert defaults.store == "memory"
     assert defaults.db is None
+    assert defaults.dir is None
+    assert defaults.base_path == ""
+    assert defaults.calendar is None
     assert defaults.user is None
     assert defaults.password is None
 
@@ -91,6 +94,12 @@ def test_serve_parser_defaults_and_flags() -> None:
             "sqlite",
             "--db",
             "/tmp/cal.db",
+            "--base-path",
+            "/dav",
+            "--calendar",
+            "work",
+            "--calendar",
+            "personal",
             "--user",
             "alice",
             "--password",
@@ -99,8 +108,31 @@ def test_serve_parser_defaults_and_flags() -> None:
     )
     assert configured.store == "sqlite"
     assert configured.db == "/tmp/cal.db"
+    assert configured.base_path == "/dav"
+    assert configured.calendar == ["work", "personal"]
     assert configured.user == "alice"
     assert configured.password == "secret"
+
+    aliased = parser.parse_args(
+        [
+            "serve",
+            "--store",
+            "filesystem",
+            "--dir",
+            "/tmp/cals",
+            "-u",
+            "bob",
+            "-p",
+            "pw",
+        ]
+    )
+    assert aliased.store == "filesystem"
+    assert aliased.dir == "/tmp/cals"
+    assert aliased.user == "bob"
+    assert aliased.password == "pw"
+
+    long_alias = parser.parse_args(["serve", "--username", "carol"])
+    assert long_alias.user == "carol"
 
 
 @pytest.mark.parametrize(
@@ -112,6 +144,40 @@ def test_serve_parser_defaults_and_flags() -> None:
         (["--store", "sqlite", "--db", ":memory:"], "use --store memory"),
         (["--store", "sqlite", "--db", " :memory: "], "use --store memory"),
         (["--db", "/tmp/cal.db"], "--db can only be used with --store sqlite"),
+        (
+            ["--store", "filesystem", "--db", "/tmp/cal.db"],
+            "--db can only be used with --store sqlite",
+        ),
+        (["--store", "filesystem"], "--store filesystem requires --dir"),
+        (["--store", "filesystem", "--dir", ""], "--store filesystem requires --dir"),
+        (
+            ["--store", "filesystem", "--dir", "   "],
+            "--store filesystem requires --dir",
+        ),
+        (["--dir", "/tmp/cals"], "--dir can only be used with --store filesystem"),
+        (
+            ["--store", "sqlite", "--db", "/tmp/cal.db", "--dir", "/tmp/cals"],
+            "--dir can only be used with --store filesystem",
+        ),
+        (["--base-path", "dav"], "base_path"),
+        (["--base-path", "/dav//sub"], "base_path"),
+        (["--base-path", "/../dav"], "base_path"),
+        (["--calendar", ""], "--calendar must be"),
+        (["--calendar", "   "], "--calendar must be"),
+        (["--calendar", "work/sub"], "--calendar must be"),
+        (["--calendar", ".."], "--calendar must be"),
+        (["--calendar", "work#1"], "--calendar must be"),
+        (
+            [
+                "--store",
+                "filesystem",
+                "--dir",
+                "/tmp/cals",
+                "--calendar",
+                ".icaldav",
+            ],
+            "reserved for filesystem store metadata",
+        ),
         (["--password", "secret"], "--password requires --user"),
         (["--user", "alice"], "ICALDAV_PASSWORD"),
         (["--user", "alice", "--password", ""], "non-empty password"),
@@ -138,6 +204,7 @@ def test_serve_validation_errors(
 ) -> None:
     """Invalid storage and auth flag combinations fail fast with exit code 1."""
     env = dict(os.environ)
+    env.pop("ICALDAV_USERNAME", None)
     env.pop("ICALDAV_PASSWORD", None)
     with (
         patch.dict(os.environ, env, clear=True),
@@ -536,14 +603,200 @@ def test_serve_loopback_hosts_do_not_warn(
     assert "non-loopback" not in capsys.readouterr().err
 
 
-def test_serve_authenticated_non_loopback_does_not_warn(
+def test_serve_authenticated_non_loopback_warns_plaintext_http(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """_prepare_serve does not emit the unauthenticated non-loopback warning when auth is set."""
+    """_prepare_serve warns on stderr when Basic Auth runs over plaintext HTTP on non-loopback."""
     parser = build_parser()
     with patch.dict(os.environ, {"ICALDAV_PASSWORD": "secret"}, clear=False):
         cfg = _prepare_serve(
             parser.parse_args(["serve", "--host", "0.0.0.0", "--user", "alice"])
         )
     assert cfg is not None
-    assert capsys.readouterr().err == ""
+    err = capsys.readouterr().err
+    assert "plaintext HTTP" in err
+    assert "reverse proxy" in err
+
+
+async def test_serve_filesystem_persists_ics_files_and_seeds_calendars(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Filesystem mode writes plain .ics files on disk and seeds --calendar idempotently."""
+    cal_dir = tmp_path / "cals"
+    argv = ["--store", "filesystem", "--dir", str(cal_dir), "--calendar", "work"]
+
+    async with _running_serve(argv) as base_url, aiohttp.ClientSession() as session:
+        async with session.put(
+            f"{base_url}/work/event.ics",
+            data=_SAMPLE_ICS,
+            headers={"Content-Type": "text/calendar; charset=utf-8"},
+        ) as resp:
+            assert resp.status == 201
+
+    assert (cal_dir / "work" / "event.ics").is_file()
+    first_out = capsys.readouterr().out
+    assert f"store: filesystem ({cal_dir})" in first_out
+    assert "No calendars exist yet" not in first_out
+
+    async with _running_serve(argv) as base_url, aiohttp.ClientSession() as session:
+        async with session.get(f"{base_url}/work/event.ics") as resp:
+            assert resp.status == 200
+            assert "UID:serve-test-1" in await resp.text()
+
+
+async def test_serve_base_path_and_empty_calendar_hint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--base-path normalizes trailing slashes, mounts routes, and prints an empty-store hint."""
+    async with (
+        _running_serve(["--base-path", "/dav/"]) as base_url,
+        aiohttp.ClientSession() as session,
+    ):
+        async with session.request("MKCALENDAR", f"{base_url}/dav/work/") as resp:
+            assert resp.status == 201
+        async with session.request("PROPFIND", f"{base_url}/dav/work/") as resp:
+            assert resp.status == 207
+
+    out = capsys.readouterr().out
+    assert f"{base_url}/dav " in out
+    assert "No calendars exist yet" in out
+    assert f"{base_url}/dav/work/" in out
+
+
+async def test_serve_calendar_seeding_under_custom_home_and_conflict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--calendar seeds under a custom principal home and fails fast on non-calendar conflicts."""
+    db_path = tmp_path / "custom.db"
+    seed_principals = SQLitePrincipalStore(db_path)
+    await seed_principals.add_principal(
+        PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/calendars/alice/",
+            email="mailto:alice@example.com",
+        )
+    )
+    await seed_principals.close()
+
+    with patch.dict(
+        os.environ, {"ICALDAV_USERNAME": "alice", "ICALDAV_PASSWORD": "secret"}
+    ):
+        async with (
+            _running_serve(
+                [
+                    "--store",
+                    "sqlite",
+                    "--db",
+                    str(db_path),
+                    "--calendar",
+                    "work",
+                    "--calendar",
+                    "work",
+                ]
+            ) as base_url,
+            aiohttp.ClientSession() as session,
+        ):
+            auth_headers = {
+                "Authorization": aiohttp.encode_basic_auth("alice", "secret")
+            }
+            async with session.put(
+                f"{base_url}/calendars/alice/work/event.ics",
+                data=_SAMPLE_ICS,
+                headers={
+                    **auth_headers,
+                    "Content-Type": "text/calendar; charset=utf-8",
+                },
+            ) as resp:
+                assert resp.status == 201
+            async with session.request(
+                "MKCOL", f"{base_url}/calendars/alice/notes/", headers=auth_headers
+            ) as resp:
+                assert resp.status == 201
+
+        code = await main_async(
+            [
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--store",
+                "sqlite",
+                "--db",
+                str(db_path),
+                "--calendar",
+                "notes",
+            ]
+        )
+    assert code == 1
+    assert "not a calendar" in capsys.readouterr().err
+
+
+async def test_serve_calendar_seeding_rejects_calendar_ancestor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--calendar refuses to seed nested calendars inside an existing calendar home (RFC 4791 §4.2)."""
+    db_path = tmp_path / "nested.db"
+    seed_principals = SQLitePrincipalStore(db_path)
+    await seed_principals.add_principal(
+        PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/existing-cal/",
+            email="mailto:alice@example.com",
+        )
+    )
+    await seed_principals.close()
+    seed_store = SQLiteStore(db_path)
+    await seed_store.create_collection(
+        CollectionPath("/existing-cal"), kind=CollectionKind.CALENDAR
+    )
+    await seed_store.close()
+
+    with patch.dict(
+        os.environ, {"ICALDAV_USERNAME": "alice", "ICALDAV_PASSWORD": "secret"}
+    ):
+        code = await main_async(
+            [
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--store",
+                "sqlite",
+                "--db",
+                str(db_path),
+                "--calendar",
+                "nested",
+            ]
+        )
+    assert code == 1
+    assert "calendar collection '/existing-cal'" in capsys.readouterr().err
+
+
+async def test_serve_filesystem_rejects_symlink_dir(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--store filesystem rejects a symlinked root directory with exit code 1."""
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link"
+    link_dir.symlink_to(real_dir)
+
+    code = await main_async(
+        [
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--store",
+            "filesystem",
+            "--dir",
+            str(link_dir),
+        ]
+    )
+    assert code == 1
+    assert "symlink" in capsys.readouterr().err.lower()
