@@ -327,15 +327,30 @@ async def _client_options(client: CalDavClient, args: argparse.Namespace) -> int
     return 0
 
 
+def _safe_format_etag(etag: str) -> str:
+    """Format a server ETag onto a single line, falling back to raw text if malformed."""
+    try:
+        formatted = format_etag(etag)
+    except ValueError:
+        formatted = etag
+    return _sanitize_line(formatted)
+
+
 async def _client_propfind(client: CalDavClient, args: argparse.Namespace) -> int:
     """Execute a WebDAV PROPFIND request and print discovered resources."""
     items = await client.propfind(args.url, depth=args.depth)
     print(f"PROPFIND Response for {args.url} (Depth: {args.depth}):")
     for item in items:
-        res_type = (
-            "Collection" if item.is_collection else f"Resource (etag: {item.etag})"
-        )
-        print(f"  - {item.href} [{res_type}]")
+        if item.is_calendar:
+            res_type = "Calendar"
+        elif item.is_collection:
+            res_type = "Collection"
+        elif item.etag:
+            res_type = f"Resource (etag: {_safe_format_etag(item.etag)})"
+        else:
+            res_type = "Resource"
+        name = f' "{_sanitize_line(item.displayname)}"' if item.displayname else ""
+        print(f"  - {_sanitize_line(item.href)} [{res_type}]{name}")
     return 0
 
 

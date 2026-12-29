@@ -1752,10 +1752,10 @@ async def test_cli_client_allow_insecure_http_sets_require_tls_false(
         assert auth.require_tls is False
 
 
-async def test_cli_client_discover_and_options_live(
+async def test_cli_client_discover_options_and_propfind_live(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """client discover lists discovered calendars and client options prints DAV/Allow headers."""
+    """client discover, options, and propfind format calendars, capabilities, and resources."""
     app = create_app(MemoryStore(), default_user="user")
     with patch.dict(
         os.environ, {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, clear=False
@@ -1795,6 +1795,30 @@ async def test_cli_client_discover_and_options_live(
             options_out = capsys.readouterr().out
             assert "calendar-access" in options_out
             assert "PROPFIND" in options_out
+
+            assert await main_async(["client", "propfind", base_url]) == 0
+            pf_out = capsys.readouterr().out
+            assert "[Collection]" in pf_out
+            assert '/work/ [Calendar] "Work"' in pf_out
+
+            ics_file = tmp_path / "ev.ics"
+            ics_file.write_text(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+                "BEGIN:VEVENT\r\nUID:pf-1\r\nDTSTART:20260701T100000Z\r\n"
+                "DTEND:20260701T110000Z\r\nSUMMARY:Check\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                encoding="utf-8",
+            )
+            assert (
+                await main_async(["client", "put", f"{cal_url}ev.ics", str(ics_file)])
+                == 0
+            )
+            capsys.readouterr()
+
+            assert await main_async(["client", "propfind", cal_url]) == 0
+            cal_pf_out = capsys.readouterr().out
+            assert '/work/ [Calendar] "Work"' in cal_pf_out
+            assert "/work/ev.ics [Resource (etag: " in cal_pf_out
+            assert "etag: None" not in cal_pf_out
 
 
 async def test_cli_client_digest_auth_live(
@@ -1914,3 +1938,78 @@ async def test_cli_client_digest_validation_errors(
     with patch.dict(os.environ, clean_env, clear=True):
         assert await main_async(argv) == 1
     assert expected_error in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("item", "expected_line"),
+    [
+        (
+            SimpleNamespace(
+                href="/work/no-etag.ics",
+                is_calendar=False,
+                is_collection=False,
+                etag=None,
+                displayname="",
+            ),
+            "  - /work/no-etag.ics [Resource]",
+        ),
+        (
+            SimpleNamespace(
+                href="/work/empty-etag.ics",
+                is_calendar=False,
+                is_collection=False,
+                etag="",
+                displayname=None,
+            ),
+            "  - /work/empty-etag.ics [Resource]",
+        ),
+        (
+            SimpleNamespace(
+                href="/work/malformed.ics",
+                is_calendar=False,
+                is_collection=False,
+                etag='W/unquoted\n"bad"',
+                displayname=None,
+            ),
+            r'  - /work/malformed.ics [Resource (etag: W/unquoted\n"bad")]',
+        ),
+        (
+            SimpleNamespace(
+                href="/work/ev\r\n.ics",
+                is_calendar=False,
+                is_collection=False,
+                etag='"e1\nline2"',
+                displayname="My\r\nEvent",
+            ),
+            r'  - /work/ev\r\n.ics [Resource (etag: "e1\nline2")] "My\r\nEvent"',
+        ),
+    ],
+)
+async def test_cli_client_propfind_formatting_edge_cases(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    item: SimpleNamespace,
+    expected_line: str,
+) -> None:
+    """client propfind omits missing/empty ETags and escapes CR/LF in all metadata."""
+    fake_client = MagicMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=None)
+    fake_client.propfind = AsyncMock(return_value=[item])
+
+    with (
+        patch("icaldav.cli.client.CalDavClient", return_value=fake_client),
+        patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, clear=False),
+    ):
+        for key in ("ICALDAV_USERNAME", "ICALDAV_PASSWORD", "ICALDAV_TOKEN"):
+            os.environ.pop(key, None)
+        assert (
+            await main_async(["client", "propfind", "https://caldav.example/work/"])
+            == 0
+        )
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        "PROPFIND Response for https://caldav.example/work/ (Depth: 1):",
+        expected_line,
+    ]
