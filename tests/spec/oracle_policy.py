@@ -47,6 +47,12 @@ from .oracle_policy_methods import (
     OrdinaryNestedCollectionMode as OrdinaryNestedCollectionMode,
 )
 from .oracle_policy_propfind import (
+    AclAllpropMode as AclAllpropMode,
+)
+from .oracle_policy_propfind import (
+    AddMemberAllpropMode as AddMemberAllpropMode,
+)
+from .oracle_policy_propfind import (
     PropfindInfinityMode as PropfindInfinityMode,
 )
 from .oracle_policy_propfind import (
@@ -60,6 +66,9 @@ from .oracle_policy_propfind import (
 )
 from .oracle_policy_propfind import (
     QuotaInfiniteLimitMode as QuotaInfiniteLimitMode,
+)
+from .oracle_policy_propfind import (
+    SupportedLivePropertySetAllpropMode as SupportedLivePropertySetAllpropMode,
 )
 from .oracle_policy_validators import (
     IdenticalPutEtagMode as IdenticalPutEtagMode,
@@ -204,19 +213,6 @@ class CollectionTransferLockedDescendantMode(StrEnum):
 
     MULTISTATUS_207 = "MULTISTATUS_207"
     MAY_DIRECT_423 = "MAY_DIRECT_423"
-
-
-class AclAllpropMode(StrEnum):
-    """RFC 3744 §5 (SHOULD NOT): whether PROPFIND DAV:allprop omits ACL live properties.
-
-    RFC 3744 §5 states that PROPFIND allprop SHOULD NOT return the names and
-    values of the access control properties defined in Section 5.
-    - `EXCLUDE`: PROPFIND DAV:allprop MUST omit Section 5 ACL properties.
-    - `MAY_INCLUDE`: PROPFIND DAV:allprop may include Section 5 ACL properties.
-    """
-
-    EXCLUDE = "EXCLUDE"
-    MAY_INCLUDE = "MAY_INCLUDE"
 
 
 class AclDenySupportMode(StrEnum):
@@ -759,6 +755,10 @@ class PolicyConfig:
     )
     extended_mkcol_omitted_resourcetype_mode: ExtendedMkcolOmittedResourcetypeMode = (
         ExtendedMkcolOmittedResourcetypeMode.ORDINARY_COLLECTION
+    )
+    add_member_allprop_mode: AddMemberAllpropMode = AddMemberAllpropMode.EXCLUDE
+    supported_live_property_set_allprop_mode: SupportedLivePropertySetAllpropMode = (
+        SupportedLivePropertySetAllpropMode.EXCLUDE
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

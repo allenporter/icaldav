@@ -286,6 +286,14 @@ class CalDavWireBridge:
         self._client = client
         return self
 
+    def make_url(self, path: str) -> str:
+        """Return the absolute URL for `path` against the live test server or external base URL."""
+        full_path = self._apply_prefix(path)
+        if self._base_url is not None:
+            return f"{self._base_url}{full_path}"
+        assert self._client is not None, "CalDavWireBridge is not entered"
+        return str(self._client.make_url(full_path))
+
     async def __aexit__(self, *exc_info: object) -> None:
         try:
             if self._session is not None:

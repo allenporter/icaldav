@@ -24,10 +24,17 @@
       "line_start": 652,
       "line_end": 654,
       "quote": "The DAV:bind privilege allows a method to add a new member URL to the\n   specified collection (for example via PUT or MKCOL).  It is ignored\n   for resources that are not collections."
+    },
+    {
+      "rfc": 5995,
+      "section": "5",
+      "line_start": 479,
+      "line_end": 482,
+      "quote": "Consistent with that, a server MUST reject a POST request to the Add-\n   Member URI of a collection, unless the principal executing the\n   request is granted DAV:bind privilege on the associated WebDAV\n   collection resource."
     }
   ],
   "statement": "RFC 4918 §9.5 leaves POST semantics server-defined; for collections exposing this server's RFC 5995 add-member profile: (1) explicit PROPFIND returns a valid DAV:add-member URI matching the collection URI, allprop excludes DAV:add-member, Allow includes POST, and PROPPATCH returns 403 <DAV:cannot-modify-protected-property/>; (2) POST returns 201 Created with a Location URI identifying a direct non-dot member of the collection (path-absolute or same-origin absolute, without query or fragment), a strong quoted ETag matching GET, stored body bytes matching GET, and an updated sync-token when expects_sync_token is true; (3) write locks without the token reject POST with 423 <DAV:lock-token-submitted/> and missing DAV:bind rejects with 403 <DAV:need-privileges/> (401 if unauthenticated) without altering membership; (4) unsupported targets return 405 without POST in Allow, and unmapped collections/leaves return 404.",
-  "rationale": "RFC 5995 is not mirrored in docs/rfcs/, so normative citations are pinned to mirrored RFC 4918 (§9.5, §7) and RFC 3744 (§3.9) clauses while encoding the concrete add-member endpoint contract as a clean-room invariant.",
+  "rationale": "Encodes the WebDAV POST add-member endpoint contract across RFC 4918 (§9.5, §7), RFC 3744 (§3.9), and RFC 5995 (§5) as a clean-room invariant.",
   "check": "post_add_member_semantics",
   "positive_examples": [
     {

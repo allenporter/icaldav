@@ -1,0 +1,253 @@
+{
+  "id": "I-ADDMEMBER-004",
+  "title": "RFC 5995 §3.2.1: DAV:supported-live-property-set Reporting DAV:add-member",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 5995,
+      "section": "3.2.1",
+      "line_start": 303,
+      "line_end": 305,
+      "quote": "Servers MUST implement the DAV:supported-\n   live-property-set property defined in Section 3.1.4 of [RFC3253], and\n   report the property DAV:add-member as a supported live property."
+    }
+  ],
+  "statement": "Servers implementing RFC 5995 MUST implement the protected live property DAV:supported-live-property-set (RFC 3253 §3.1.4 erratum DTD: <DAV:supported-live-property-set> containing <DAV:supported-live-property><DAV:prop><X/></DAV:prop></DAV:supported-live-property> entries, ignoring foreign-namespace extensions). On collections supporting RFC 5995, it MUST include <DAV:add-member/>, be omitted from bare PROPFIND/allprop under SupportedLivePropertySetAllpropMode.EXCLUDE (optional under MAY_INCLUDE), return 200 on allprop+include, appear in propname, and reject PROPPATCH with 403 <DAV:cannot-modify-protected-property/>. On non-collections and principals where DAV:add-member is unsupported, DAV:supported-live-property-set MUST NOT list <DAV:add-member/>.",
+  "rationale": "RFC 5995 §3.2.1 normatively requires DAV:supported-live-property-set (RFC 3253 §3.1.4) so clients can discover supported live properties including DAV:add-member. RFC 3253 is not mirrored in docs/rfcs/, so the citation pins to mirrored RFC 5995 §3.2.1.",
+  "check": "supported_live_property_set_semantics",
+  "positive_examples": [
+    {
+      "name": "collection-slps-reports-add-member-exclude-allprop",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:displayname/></D:prop></D:supported-live-property><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-foreign-extension-and-may-include",
+      "policy_modes": {
+        "supported_live_property_set_allprop_mode": "MAY_INCLUDE"
+      },
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\" xmlns:X=\"http://example.com/ns\"><X:meta/><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": true,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "leaf-resource-slps-omits-add-member",
+      "operation": {
+        "kind": "non_collection_supported_live_property_set",
+        "resource_kind": "leaf_resource",
+        "forbidden_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:getetag/></D:prop></D:supported-live-property></D:supported-live-property-set>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "collection-slps-status-404",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 404,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-missing-add-member",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:displayname/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-missing-prop-wrapper",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property><D:supported-live-property><D:displayname/></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-multiple-props-in-single-prop-wrapper",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property><D:supported-live-property><D:prop><D:displayname/><D:getetag/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-unexpected-dav-child",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:add-member/><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-leaked-in-allprop-under-exclude",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": true,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-allprop-include-404",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 404,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-missing-from-propname",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": false,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-proppatch-allowed",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 200,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "collection-slps-proppatch-missing-error-tag",
+      "operation": {
+        "kind": "collection_supported_live_property_set",
+        "expected_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>",
+        "in_allprop": false,
+        "allprop_include_status": 200,
+        "in_propname": true,
+        "proppatch_status": 403,
+        "proppatch_error_xml": "<D:error xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "leaf-resource-slps-wrongly-lists-add-member",
+      "operation": {
+        "kind": "non_collection_supported_live_property_set",
+        "resource_kind": "leaf_resource",
+        "forbidden_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 200,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"><D:supported-live-property><D:prop><D:add-member/></D:prop></D:supported-live-property></D:supported-live-property-set>"
+      }
+    },
+    {
+      "name": "leaf-resource-slps-status-404",
+      "operation": {
+        "kind": "non_collection_supported_live_property_set",
+        "resource_kind": "leaf_resource",
+        "forbidden_properties": ["{DAV:}add-member"]
+      },
+      "response": {
+        "propfind_prop_status": 404,
+        "propfind_prop_xml": "<D:supported-live-property-set xmlns:D=\"DAV:\"/>"
+      }
+    }
+  ]
+}

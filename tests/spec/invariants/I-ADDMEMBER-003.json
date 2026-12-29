@@ -1,0 +1,148 @@
+{
+  "id": "I-ADDMEMBER-003",
+  "title": "RFC 5995 §3.1: PUT Creation Precondition Parity on POST",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 5995,
+      "section": "3.1",
+      "line_start": 245,
+      "line_end": 248,
+      "quote": "If there are preconditions related to creating a resource in the\n   collection using a PUT request, then those same preconditions apply\n   to the new POST request behavior, and the same HTTP response body\n   will be returned on failure."
+    }
+  ],
+  "statement": "When creating a resource in a collection via PUT fails a creation precondition (locks, quota, collection conditionals such as If-Match, or CalDAV payload preconditions such as valid-calendar-data, no-uid-conflict, supported-calendar-component, or max-resource-size), POST to that collection's Add-Member URI with the same failing input MUST return the same HTTP status code and the same <DAV:error> precondition tag(s) without altering collection membership.",
+  "rationale": "Uses differential comparison against PUT on the same collection so RFC-permitted status variation (e.g., 403 vs 409 for CalDAV preconditions) is respected automatically while catching any status or error-body divergence.",
+  "check": "add_member_put_precondition_parity",
+  "positive_examples": [
+    {
+      "name": "parity-invalid-calendar-data-403",
+      "operation": {
+        "kind": "put_post_precondition_parity",
+        "scenario": "invalid_calendar_data",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "response": {
+        "put_status": 403,
+        "put_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>",
+        "post_status": 403,
+        "post_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "parity-collection-if-match-412-no-xml-error",
+      "operation": {
+        "kind": "put_post_precondition_parity",
+        "scenario": "collection_if_match_failed",
+        "expected_error_tag": null
+      },
+      "response": {
+        "put_status": 412,
+        "put_body": "",
+        "post_status": 412,
+        "post_body": ""
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "put-baseline-succeeded-201",
+      "operation": {
+        "kind": "put_post_precondition_parity",
+        "scenario": "invalid_calendar_data",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "response": {
+        "put_status": 201,
+        "put_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>",
+        "post_status": 201,
+        "post_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-status-diverges-from-put",
+      "operation": {
+        "kind": "put_post_precondition_parity",
+        "scenario": "uid_conflict",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+      },
+      "response": {
+        "put_status": 403,
+        "put_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict/></D:error>",
+        "post_status": 400,
+        "post_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-error-tag-diverges-from-put",
+      "operation": {
+        "kind": "put_post_precondition_parity",
+        "scenario": "unsupported_component",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-component"
+      },
+      "response": {
+        "put_status": 403,
+        "put_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-calendar-component/></D:error>",
+        "post_status": 403,
+        "post_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "both-missing-expected-error-tag",
+      "operation": {
+        "kind": "put_post_precondition_parity",
+        "scenario": "quota_exceeded",
+        "expected_error_tag": "{DAV:}quota-not-exceeded"
+      },
+      "response": {
+        "put_status": 507,
+        "put_body": "<D:error xmlns:D=\"DAV:\"/>",
+        "post_status": 507,
+        "post_body": "<D:error xmlns:D=\"DAV:\"/>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 1
+      }
+    },
+    {
+      "name": "post-altered-membership-on-failure",
+      "operation": {
+        "kind": "put_post_precondition_parity",
+        "scenario": "max_resource_size",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+      },
+      "response": {
+        "put_status": 403,
+        "put_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:max-resource-size/></D:error>",
+        "post_status": 403,
+        "post_body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:max-resource-size/></D:error>"
+      },
+      "after": {
+        "member_count_before": 1,
+        "member_count_after": 2
+      }
+    }
+  ]
+}
