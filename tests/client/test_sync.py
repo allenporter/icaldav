@@ -11,6 +11,7 @@ RFC References:
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from unittest.mock import patch
 
 import aiohttp
 import pytest
@@ -2154,3 +2155,99 @@ async def test_client_get_resource_enforces_max_response_bytes_and_default_utf8(
     ):
         with pytest.raises(CalDavResponseTooLargeError):
             await client.get_resource(str(server.make_url("/cal/big.ics")))
+
+
+@pytest.mark.parametrize(
+    ("force_full_sync", "expected_path"),
+    [
+        (False, SyncPath.RFC_6578),
+        (True, SyncPath.ETAG_DIFF),
+    ],
+)
+async def test_sync_commits_batch_in_single_write_transaction(
+    harness: LoopbackHarness,
+    force_full_sync: bool,
+    expected_path: SyncPath,
+) -> None:
+    """Syncing adds, updates, deletes, and token update uses one store write transaction."""
+    await harness.client.put_resource(f"{harness.base_url}keep.ics", SAMPLE_ICS_1)
+    await harness.client.put_resource(f"{harness.base_url}remove.ics", SAMPLE_ICS_2)
+    await harness.sync_manager.sync(force_full_sync=force_full_sync)
+
+    # Apply a mixed batch: update keep.ics, delete remove.ics, add new.ics.
+    await harness.client.put_resource(
+        f"{harness.base_url}keep.ics",
+        SAMPLE_ICS_1.replace("Work Meeting", "Updated Meeting"),
+    )
+    await harness.client.delete_resource(f"{harness.base_url}remove.ics")
+    await harness.client.put_resource(
+        f"{harness.base_url}new.ics",
+        SAMPLE_ICS_2.replace("event-67890@example.com", "event-99999@example.com"),
+    )
+
+    top_level_writes = 0
+    write_depth = 0
+    orig_tx = harness.local_store.transaction
+
+    @asynccontextmanager
+    async def counting_tx(*, write: bool = False) -> AsyncGenerator[None]:
+        nonlocal top_level_writes, write_depth
+        if write:
+            if write_depth == 0:
+                top_level_writes += 1
+            write_depth += 1
+        try:
+            async with orig_tx(write=write):
+                yield
+        finally:
+            if write:
+                write_depth -= 1
+
+    with patch.object(harness.local_store, "transaction", side_effect=counting_tx):
+        result = await harness.sync_manager.sync(force_full_sync=force_full_sync)
+
+    assert result.path_used == expected_path
+    assert result.added == 1
+    assert result.updated == 1
+    assert result.deleted == 1
+    assert top_level_writes == 1
+
+
+async def test_sync_rolls_back_batch_atomically_on_write_failure(
+    harness: LoopbackHarness,
+) -> None:
+    """A mid-batch write error rolls back earlier saves in the transaction and clears the token."""
+    await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
+    initial = await harness.sync_manager.sync()
+    assert initial.added == 1
+    assert await harness.local_store.get_sync_token("/work") is not None
+
+    await harness.client.put_resource(f"{harness.base_url}event2.ics", SAMPLE_ICS_2)
+    await harness.client.put_resource(
+        f"{harness.base_url}event3.ics",
+        SAMPLE_ICS_2.replace("event-67890@example.com", "event-33333@example.com"),
+    )
+
+    orig_save = harness.local_store.save_resource
+    calls = 0
+
+    async def fail_second_save(resource: CalendarResource) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("disk full")
+        await orig_save(resource)
+
+    with (
+        patch.object(
+            harness.local_store, "save_resource", side_effect=fail_second_save
+        ),
+        pytest.raises(RuntimeError, match="disk full"),
+    ):
+        await harness.sync_manager.sync()
+
+    # Neither new event was committed; event1 remains intact; token was cleared for full resync.
+    assert set((await harness.local_store.get_etags("/work")).keys()) == {
+        "/work/event1.ics"
+    }
+    assert await harness.local_store.get_sync_token("/work") is None
