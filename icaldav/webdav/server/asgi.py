@@ -1,7 +1,8 @@
-"""Thin ASGI 3.0 adapter wrapping `CalDavRouter`'s `aiohttp.web.Application`.
+"""Thin ASGI 3.0 adapter wrapping `WebDavRouter` or `CalDavRouter`'s `aiohttp.web.Application`.
 
-Allows mounting `CalDavRouter` in Starlette, FastAPI, or any ASGI 3.0 server
-without duplicating CalDAV/WebDAV protocol logic or adding runtime dependencies.
+Allows mounting `WebDavRouter` or `CalDavRouter` in Starlette, FastAPI, or any
+ASGI 3.0 server without duplicating WebDAV/CalDAV protocol logic or adding
+runtime dependencies.
 """
 
 from __future__ import annotations
@@ -615,7 +616,7 @@ class AsgiApp:
         except Exception:
             if writer.started:
                 raise
-            _LOGGER.exception("Unhandled error in ASGI CalDAV adapter")
+            _LOGGER.exception("Unhandled error in ASGI adapter")
             await _send_plain_response(send, 500, b"Internal Server Error")
         finally:
             await reader.stop_pump()

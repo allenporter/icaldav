@@ -25,6 +25,7 @@ from icaldav.webdav.protocol import (
     HttpMethod,
 )
 from icaldav.webdav.server.access import check_privileges
+from icaldav.webdav.server.asgi import AsgiApp
 from icaldav.webdav.server.auth import (
     HttpAuthConfig,
     create_auth_middleware,
@@ -550,6 +551,19 @@ class WebDavRouter:
             app.router.add_route("*", "", self._route)
         return app
 
+    def create_asgi_app(self) -> AsgiApp:
+        """Create an ASGI 3.0 adapter serving WebDAV for Starlette or FastAPI.
+
+        Mount the returned `AsgiApp` at `base_path` (or root when `base_path` is
+        empty). Call `await asgi_app.cleanup()` from your host lifespan if the
+        host framework does not forward ASGI lifespan events to mounted apps.
+        """
+        return AsgiApp(
+            self.create_app(),
+            base_path=self.ctx.base_path,
+            client_max_size=self.client_max_size,
+        )
+
 
 def create_app(
     storage: WebDavStorage | WebDavStorageProvider | WebDavStore,
@@ -589,3 +603,35 @@ def create_app(
         base_path=base_path,
         observers=observers,
     ).create_app()
+
+
+def create_asgi_app(
+    storage: WebDavStorage | WebDavStorageProvider | WebDavStore,
+    *,
+    principal_store: WebDavPrincipalStore | None = None,
+    policy: WebDavPolicy | None = None,
+    max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    quota_bytes: int | None = None,
+    auth: HttpAuthConfig | None = None,
+    default_user: str | None = None,
+    owner_href: str | None = None,
+    base_path: str = "",
+    observers: Sequence[MutationObserver] = (),
+) -> AsgiApp:
+    """Instantiate a `WebDavRouter` ASGI 3.0 adapter (`AsgiApp`) for `storage`.
+
+    Accepts the same configuration as `create_app` and returns an `AsgiApp`
+    ready to mount in Starlette, FastAPI, or any ASGI 3.0 server.
+    """
+    return WebDavRouter(
+        storage,
+        principal_store=principal_store,
+        policy=policy,
+        max_resource_size=max_resource_size,
+        quota_bytes=quota_bytes,
+        auth=auth,
+        default_user=default_user,
+        owner_href=owner_href,
+        base_path=base_path,
+        observers=observers,
+    ).create_asgi_app()

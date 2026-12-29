@@ -1569,7 +1569,12 @@ def test_webdav_store_public_facade_exports() -> None:
         "MemoryPrincipalStore",
         "SQLitePrincipalStore",
         "WebDavStorage",
+        "WebDavStorageProvider",
         "WebDavStore",
+        "TransactionalStore",
+        "OverwriteDeleteStore",
+        "ResourceCopyMoveStore",
+        "CollectionCopyMoveStore",
         "PropertyStore",
         "LockStore",
         "AclStore",
@@ -1586,12 +1591,4 @@ def test_webdav_store_public_facade_exports() -> None:
         assert name in webdav_store.__all__
         assert hasattr(webdav_store, name)
 
-    for internal in (
-        "MemoryWebDavStore",
-        "OverwriteDeleteStore",
-        "ResourceCopyMoveStore",
-        "CollectionCopyMoveStore",
-        "TransactionalStore",
-        "WebDavStorageProvider",
-    ):
-        assert internal not in webdav_store.__all__
+    assert "MemoryWebDavStore" not in webdav_store.__all__

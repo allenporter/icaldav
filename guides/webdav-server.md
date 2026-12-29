@@ -58,6 +58,8 @@ parent.add_subapp("/dav", dav_app)
 
 `base_path` ensures URLs returned to WebDAV clients (`<DAV:href>`) include the `/dav` prefix while storage and ACL paths stay rooted at `/`. Use a plain path-absolute prefix without spaces (`aiohttp`'s `add_subapp` does not match prefixes containing spaces).
 
+To embed WebDAV in an ASGI 3.0 application (FastAPI, Starlette), call `create_asgi_app(...)` (or `WebDavRouter(...).create_asgi_app()`) from `icaldav.webdav.server` and mount the returned `AsgiApp` at `base_path`, calling `await dav_asgi.cleanup()` during host shutdown.
+
 ## Exposing an Existing Directory or Custom Backend
 
 ### Serve an existing folder on disk (`DirectoryStore`)

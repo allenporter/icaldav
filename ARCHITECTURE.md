@@ -57,7 +57,7 @@ Each CalDAV package mirrors and composes over its `icaldav.webdav.*` counterpart
 - `icaldav.engine` layers iCalendar validation, `calendar-query` filtering, `free-busy-query`, recurrence expansion, and `CALDAV:read-free-busy` ACL aggregation on top of `icaldav.webdav.engine`.
 - `icaldav.xml` layers CalDAV report and property codecs on top of `icaldav.webdav.xml`.
 - `icaldav.client.CalDavClient` composes `icaldav.webdav.client.WebDavClient` with CalDAV error subclasses (`CALDAV_ERROR_CLASSES`), discovery (`icaldav.client.discovery`), optional DNS SRV/TXT (`icaldav.client.srv`), and `CalDavSyncManager`.
-- `icaldav.server.HttpAuthConfig` subclasses `icaldav.webdav.server.auth.HttpAuthConfig` with `realm="CalDAV"` and `exempt_paths` containing `/.well-known/caldav` and `/.well-known/caldav/` (exempt for `GET`/`HEAD` only), and `icaldav.server.asgi.AsgiApp` (`CalDavRouter.create_asgi_app()`) bridges `CalDavRouter` into ASGI 3.0 frameworks (FastAPI, Starlette).
+- `icaldav.server.HttpAuthConfig` subclasses `icaldav.webdav.server.auth.HttpAuthConfig` with `realm="CalDAV"` and `exempt_paths` containing `/.well-known/caldav` and `/.well-known/caldav/` (exempt for `GET`/`HEAD` only), and `icaldav.webdav.server.asgi.AsgiApp` (`create_asgi_app()` / `router.create_asgi_app()`) bridges `WebDavRouter` and `CalDavRouter` into ASGI 3.0 frameworks (FastAPI, Starlette).
 
 Package `__init__.py` files stay intentionally narrow: `icaldav/__init__.py` is minimal, while `icaldav.client`, `icaldav.server`, `icaldav.store`, `icaldav.webdav.client`, `icaldav.webdav.server`, and `icaldav.webdav.store` export their primary entry points and public contracts via `__all__`.
 

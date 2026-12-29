@@ -43,21 +43,21 @@ Native clients (Apple Calendar, Thunderbird, DAVx⁵) probe `/.well-known/caldav
 
 ### Mounting in ASGI 3.0 (FastAPI / Starlette)
 
-To embed `CalDavRouter` inside an ASGI 3.0 application without running a separate `aiohttp` server, call `CalDavRouter.create_asgi_app()` (which returns `icaldav.server.asgi.AsgiApp` configured with the router's `base_path` and `client_max_size`):
+To embed `CalDavRouter` inside an ASGI 3.0 application without running a separate `aiohttp` server, call `create_asgi_app(...)` (or `CalDavRouter.create_asgi_app()`), which returns `icaldav.server.AsgiApp` (`icaldav.webdav.server.asgi.AsgiApp`) configured with the router's `base_path` and `client_max_size`:
 
 ```python
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from icaldav.server import CalDavRouter
+from icaldav.server import create_asgi_app
 from icaldav.store import SQLiteStore
 
-caldav_asgi = CalDavRouter(
+caldav_asgi = create_asgi_app(
     SQLiteStore("calendar.db"),
     default_user="user",
     base_path="/dav",
-).create_asgi_app()
+)
 
 
 @asynccontextmanager
