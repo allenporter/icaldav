@@ -24,6 +24,7 @@ from icaldav.client.calendar import CalDavCalendar, CalendarItem
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
     CalDavError,
+    CalDavNotFoundError,
     CalDavPreconditionError,
     CalDavUidConflictError,
 )
@@ -1002,3 +1003,24 @@ async def test_sqlite_sync_cache_async_context_manager(tmp_path: Path) -> None:
         assert await cache.get_sync_token(CollectionPath("/work")) == "tok-1"
     async with SQLiteSyncCache(db_path) as reopened:
         assert await reopened.get_sync_token(CollectionPath("/work")) == "tok-1"
+
+
+async def test_synced_edit_and_delete_missing_targets_raise_not_found(
+    harness: SyncedHarness,
+) -> None:
+    """Synced edit_event/delete_event raise CalDavNotFoundError on cache miss or 404 DELETE."""
+    missing_href = f"{harness.collection_url}missing.ics"
+    with pytest.raises(CalDavNotFoundError, match="not found in local sync cache"):
+        await harness.cal.edit_event(
+            "missing-uid", Event(uid="missing-uid", summary="Updated")
+        )
+    with pytest.raises(CalDavNotFoundError, match="not found in local sync cache"):
+        await harness.cal.edit_event(
+            "missing-uid",
+            Event(uid="missing-uid", summary="Updated"),
+            href=missing_href,
+        )
+    with pytest.raises(CalDavNotFoundError, match="not found in local sync cache"):
+        await harness.cal.delete_event("missing-uid")
+    with pytest.raises(CalDavNotFoundError, match="missing.ics"):
+        await harness.cal.delete_event("missing-uid", href=missing_href, etag='"e1"')
