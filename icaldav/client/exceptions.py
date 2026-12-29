@@ -27,6 +27,9 @@ from icaldav.webdav.client.exceptions import (
     WebDavProtectedPropertyError as CalDavProtectedPropertyError,
 )
 from icaldav.webdav.client.exceptions import (
+    WebDavRedirectError as CalDavRedirectError,
+)
+from icaldav.webdav.client.exceptions import (
     WebDavResponseTooLargeError as CalDavResponseTooLargeError,
 )
 from icaldav.webdav.client.exceptions import (
@@ -82,6 +85,7 @@ __all__ = [
     "CalDavPreconditionError",
     "CalDavPropfindDepthError",
     "CalDavProtectedPropertyError",
+    "CalDavRedirectError",
     "CalDavResponseTooLargeError",
     "CalDavSyncTokenError",
     "CalDavUidConflictError",

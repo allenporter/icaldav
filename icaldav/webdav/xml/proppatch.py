@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from icaldav.webdav.protocol import DAV, DavError, DavProp, DavTag
 from icaldav.webdav.protocol.infoset import is_infoset_value
@@ -34,7 +34,7 @@ _D = Ns(DAV)
 
 
 def build_proppatch_xml(
-    set_props: dict[PropertyTag, str] | None = None,
+    set_props: Mapping[PropertyTag, str] | None = None,
     remove_props: Sequence[PropertyTag] | None = None,
 ) -> bytes:
     """Build a <DAV:propertyupdate> XML request body."""

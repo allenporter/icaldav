@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlsplit
 import aiohttp
 from yarl import URL
 
-from icaldav.webdav.client.exceptions import WebDavError
+from icaldav.webdav.client.exceptions import WebDavRedirectError
 from icaldav.webdav.engine.paths import normalized_origin
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
 
@@ -79,12 +79,16 @@ def resolve_http_location(
         or parsed.password is not None
         or "@" in parsed.netloc
     ):
-        raise WebDavError(f"Refusing {label} URL containing userinfo credentials")
+        raise WebDavRedirectError(
+            f"Refusing {label} URL containing userinfo credentials"
+        )
     origin = url_origin(next_url)
     if origin is None or origin[0] not in ("http", "https"):
-        raise WebDavError(f"Refusing {label} to unsupported URL: {next_url!r}")
+        raise WebDavRedirectError(f"Refusing {label} to unsupported URL: {next_url!r}")
     if require_https and origin[0] != "https":
-        raise WebDavError(f"Refusing HTTPS-to-HTTP {label} downgrade to {next_url!r}")
+        raise WebDavRedirectError(
+            f"Refusing HTTPS-to-HTTP {label} downgrade to {next_url!r}"
+        )
     return next_url, origin
 
 
@@ -112,11 +116,11 @@ def _prepare_redirect_hop(
     if status == 303 or (status in (301, 302) and method.upper() == "POST"):
         return HttpMethod.GET, drop_headers(next_headers, _BODY_HEADERS), None
     if cross_origin and data is not None:
-        raise WebDavError(
+        raise WebDavRedirectError(
             f"Refusing to replay request body across cross-origin {status} redirect"
         )
     if data is not None and not isinstance(data, (bytes, bytearray, memoryview, str)):
-        raise WebDavError(
+        raise WebDavRedirectError(
             f"Refusing to follow {status} redirect with non-replayable streaming body"
         )
     return method, next_headers, data
@@ -166,7 +170,9 @@ async def send_with_safe_redirects(
             ):
                 return resp, hop_stack.pop_all()
             if hop == _MAX_REDIRECTS:
-                raise WebDavError(f"Too many redirects (exceeded {_MAX_REDIRECTS})")
+                raise WebDavRedirectError(
+                    f"Too many redirects (exceeded {_MAX_REDIRECTS})"
+                )
             next_url, next_origin = resolve_http_location(
                 cur_url, location, require_https=require_https
             )

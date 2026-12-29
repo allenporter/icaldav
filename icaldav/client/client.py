@@ -478,7 +478,7 @@ class CalDavClient:
     async def proppatch(
         self,
         url: str,
-        set_props: dict[PropertyTag, str] | None = None,
+        set_props: Mapping[PropertyTag, str] | None = None,
         remove_props: Sequence[PropertyTag] | None = None,
         etag: str | None = None,
         *,

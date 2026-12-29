@@ -25,6 +25,7 @@ from icaldav.client.exceptions import (
     CalDavLockError,
     CalDavPreconditionError,
     CalDavPropfindDepthError,
+    CalDavRedirectError,
     CalDavResponseTooLargeError,
     CalDavUidConflictError,
 )
@@ -2284,3 +2285,22 @@ async def test_sync_manager_enforces_origin_scoping_on_shared_cache() -> None:
         scoped_a = cache.for_origin("https://a.example")
         with pytest.raises(ValueError, match="scoped to origin"):
             CalDavSyncManager(client_b, "/work/", scoped_a)
+
+
+async def test_sync_propagates_redirect_safety_error_without_fallback(
+    local_store: MemorySyncCache,
+) -> None:
+    """Redirect safety errors on sync-collection propagate instead of falling back to ETag diff."""
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=302,
+            headers={"Location": "http://user:pass@127.0.0.1/work/"},
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    async with TestServer(app) as server, CalDavClient() as client:
+        mgr = CalDavSyncManager(client, str(server.make_url("/work/")), local_store)
+        with pytest.raises(CalDavRedirectError, match="userinfo"):
+            await mgr.sync()

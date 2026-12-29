@@ -22,6 +22,10 @@ class WebDavResponseTooLargeError(WebDavError):
     """Exception raised when an HTTP response body exceeds the configured size limit."""
 
 
+class WebDavRedirectError(WebDavError):
+    """Exception raised when an HTTP redirect violates safety or hop-limit rules."""
+
+
 _MAX_MULTISTATUS_SUMMARY_ITEMS = 5
 
 
