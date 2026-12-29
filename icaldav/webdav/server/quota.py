@@ -26,6 +26,7 @@ _QUOTA_TAGS: frozenset[PropertyTag] = frozenset(
         PropertyTag(DAV, DavProp.QUOTA_USED_BYTES),
     }
 )
+_SUPPORTED_LIVE_PROPERTY_SET_TAG = PropertyTag(DAV, DavProp.SUPPORTED_LIVE_PROPERTY_SET)
 
 
 def validate_quota_bytes(quota_bytes: int | None) -> None:
@@ -36,22 +37,42 @@ def validate_quota_bytes(quota_bytes: int | None) -> None:
         )
 
 
-def propfind_needs_quota(request: PropfindRequest) -> bool:
-    """Return True when `request` may return `DAV:quota-available-bytes` or `DAV:quota-used-bytes`."""
-    if request.mode == PropfindMode.PROPNAME:
-        return True
-    return any(tag in _QUOTA_TAGS for tag in request.props)
+async def resolve_propfind_quota(
+    store: WebDavStore,
+    quota_bytes: int | None,
+    request: PropfindRequest,
+) -> tuple[int | None, int | None]:
+    """Return `(quota_used, quota_available)` for `request`, avoiding store walks for presence-only queries."""
+    if quota_bytes is None:
+        return None, None
+    if any(tag in _QUOTA_TAGS for tag in request.props):
+        return await compute_quota_snapshot(store, quota_bytes)
+    if (
+        request.mode == PropfindMode.PROPNAME
+        or _SUPPORTED_LIVE_PROPERTY_SET_TAG in request.props
+    ):
+        return 0, 0
+    return None, None
 
 
-def expand_specs_need_quota(specs: Sequence[PropertyExpandSpec]) -> bool:
-    """Return True when any `DAV:expand-property` node requests a quota property."""
+async def resolve_expand_quota(
+    store: WebDavStore,
+    quota_bytes: int | None,
+    specs: Sequence[PropertyExpandSpec],
+) -> tuple[int | None, int | None]:
+    """Return `(quota_used, quota_available)` for `DAV:expand-property`, avoiding store walks for presence-only queries."""
+    if quota_bytes is None:
+        return None, None
+    needs_presence = False
     stack = list(specs)
     while stack:
         node = stack.pop()
         if node.tag in _QUOTA_TAGS:
-            return True
+            return await compute_quota_snapshot(store, quota_bytes)
+        if node.tag == _SUPPORTED_LIVE_PROPERTY_SET_TAG:
+            needs_presence = True
         stack.extend(node.children)
-    return False
+    return (0, 0) if needs_presence else (None, None)
 
 
 async def compute_subtree_bytes(store: WebDavStore, root: CollectionPath) -> int:

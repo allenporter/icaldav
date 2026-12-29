@@ -396,6 +396,15 @@ def _build_single_href_element(
     return el(_D(name), href_el(val, base_path=base_path))
 
 
+_SUPPORTED_SET_SHAPES: dict[str, tuple[DavTag, DavTag]] = {
+    DavProp.SUPPORTED_REPORT_SET: (DavTag.SUPPORTED_REPORT, DavTag.REPORT),
+    DavProp.SUPPORTED_LIVE_PROPERTY_SET: (
+        DavTag.SUPPORTED_LIVE_PROPERTY,
+        DavTag.PROP,
+    ),
+}
+
+
 def _build_dav_property(
     name: str,
     val: Any,
@@ -419,13 +428,11 @@ def _build_dav_property(
         DavProp.ADD_MEMBER,
     ):
         return _build_single_href_element(name, val, base_path=base_path)
-    if name == DavProp.SUPPORTED_REPORT_SET:
+    if (set_shape := _SUPPORTED_SET_SHAPES.get(name)) is not None:
+        item_tag, wrapper_tag = set_shape
         return el(
-            _D(DavProp.SUPPORTED_REPORT_SET),
-            *(
-                el(_D(DavTag.SUPPORTED_REPORT), el(_D(DavTag.REPORT), el(qname_tag(t))))
-                for t in val
-            ),
+            _D(name),
+            *(el(_D(item_tag), el(_D(wrapper_tag), el(qname_tag(t)))) for t in val),
         )
     if name in _TEXT_DAV_PROPS:
         return el(_D(name), text=val)

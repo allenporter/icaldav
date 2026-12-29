@@ -637,11 +637,52 @@ async def test_i_addmember_003_quota_and_lock_parity(
         assert not violations, violations
 
 
+async def _fetch_collection_slps_response(
+    bridge: CalDavWireBridge,
+    collection_path: str,
+) -> dict[str, object]:
+    pf_prop = await bridge.request(
+        "PROPFIND",
+        collection_path,
+        headers={**XML_HEADERS, HttpHeader.DEPTH: "0"},
+        body=_PF_SLPS,
+    )
+    pf_all = await bridge.request(
+        "PROPFIND",
+        collection_path,
+        headers={**XML_HEADERS, HttpHeader.DEPTH: "0"},
+        body=_PF_ALLPROP,
+    )
+    pf_inc = await bridge.request(
+        "PROPFIND",
+        collection_path,
+        headers={**XML_HEADERS, HttpHeader.DEPTH: "0"},
+        body=_PF_ALLPROP_INCLUDE_SLPS,
+    )
+    pf_name = await bridge.request(
+        "PROPFIND",
+        collection_path,
+        headers={**XML_HEADERS, HttpHeader.DEPTH: "0"},
+        body=_PF_PROPNAME,
+    )
+    pp_set = await bridge.request(
+        "PROPPATCH", collection_path, headers=XML_HEADERS, body=_PP_SET_SLPS
+    )
+    prop_status, prop_xml, _ = _extract_prop_status_and_xml(pf_prop.body, _DAV_SLPS_TAG)
+    inc_status, _, _ = _extract_prop_status_and_xml(pf_inc.body, _DAV_SLPS_TAG)
+    pp_status, _, pp_err = _extract_prop_status_and_xml(pp_set.body, _DAV_SLPS_TAG)
+    return {
+        "propfind_prop_status": prop_status,
+        "propfind_prop_xml": prop_xml,
+        "in_allprop": _prop_present_200(pf_all.body, _DAV_SLPS_TAG),
+        "allprop_include_status": inc_status,
+        "in_propname": _prop_present_200(pf_name.body, _DAV_SLPS_TAG),
+        "proppatch_status": pp_status,
+        "proppatch_error_xml": pp_err,
+    }
+
+
 @pytest.mark.spec_invariant("I-ADDMEMBER-004")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 5995 §3.2.1: DAV:supported-live-property-set (RFC 3253 §3.1.4) not yet implemented (Phase 4)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_addmember_004_collection_supported_live_property_set(
     backend: StoreBackend,
@@ -653,65 +694,45 @@ async def test_i_addmember_004_collection_supported_live_property_set(
         mk = await bridge.request("MKCALENDAR", "/cal-slps/")
         assert mk.status == 201
 
-        pf_prop = await bridge.request(
-            "PROPFIND",
-            "/cal-slps/",
-            headers={**XML_HEADERS, HttpHeader.DEPTH: "0"},
-            body=_PF_SLPS,
-        )
-        pf_all = await bridge.request(
-            "PROPFIND",
-            "/cal-slps/",
-            headers={**XML_HEADERS, HttpHeader.DEPTH: "0"},
-            body=_PF_ALLPROP,
-        )
-        pf_inc = await bridge.request(
-            "PROPFIND",
-            "/cal-slps/",
-            headers={**XML_HEADERS, HttpHeader.DEPTH: "0"},
-            body=_PF_ALLPROP_INCLUDE_SLPS,
-        )
-        pf_name = await bridge.request(
-            "PROPFIND",
-            "/cal-slps/",
-            headers={**XML_HEADERS, HttpHeader.DEPTH: "0"},
-            body=_PF_PROPNAME,
-        )
-        pp_set = await bridge.request(
-            "PROPPATCH", "/cal-slps/", headers=XML_HEADERS, body=_PP_SET_SLPS
-        )
-
-        prop_status, prop_xml, _ = _extract_prop_status_and_xml(
-            pf_prop.body, _DAV_SLPS_TAG
-        )
-        inc_status, _, _ = _extract_prop_status_and_xml(pf_inc.body, _DAV_SLPS_TAG)
-        pp_status, _, pp_err = _extract_prop_status_and_xml(pp_set.body, _DAV_SLPS_TAG)
-
         violations = evaluate_raw(
             "supported_live_property_set_semantics",
             operation={
                 "kind": "collection_supported_live_property_set",
                 "expected_properties": [_DAV_ADD_MEMBER_TAG],
             },
-            response={
-                "propfind_prop_status": prop_status,
-                "propfind_prop_xml": prop_xml,
-                "in_allprop": _prop_present_200(pf_all.body, _DAV_SLPS_TAG),
-                "allprop_include_status": inc_status,
-                "in_propname": _prop_present_200(pf_name.body, _DAV_SLPS_TAG),
-                "proppatch_status": pp_status,
-                "proppatch_error_xml": pp_err,
-            },
+            response=await _fetch_collection_slps_response(bridge, "/cal-slps/"),
             policy=spec_policy,
         )
         assert not violations, violations
 
 
 @pytest.mark.spec_invariant("I-ADDMEMBER-004")
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 5995 §3.2.1: DAV:supported-live-property-set (RFC 3253 §3.1.4) not yet implemented (Phase 4)",
-)
+async def test_i_addmember_004_quota_enabled_collection_slps(
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-ADDMEMBER-004: Quota-enabled collections report quota live properties in bare SLPS requests."""
+    app = create_caldav_app(MemoryStore(), default_user="alice", quota_bytes=4096)
+    async with CalDavWireBridge(app=app) as bridge:
+        mk = await bridge.request("MKCALENDAR", "/cal-slps-q/")
+        assert mk.status == 201
+
+        violations = evaluate_raw(
+            "supported_live_property_set_semantics",
+            operation={
+                "kind": "collection_supported_live_property_set",
+                "expected_properties": [
+                    _DAV_ADD_MEMBER_TAG,
+                    qname(DAV, DavProp.QUOTA_AVAILABLE_BYTES),
+                    qname(DAV, DavProp.QUOTA_USED_BYTES),
+                ],
+            },
+            response=await _fetch_collection_slps_response(bridge, "/cal-slps-q/"),
+            policy=spec_policy,
+        )
+        assert not violations, violations
+
+
+@pytest.mark.spec_invariant("I-ADDMEMBER-004")
 @pytest.mark.parametrize(
     ("target_path", "resource_kind"),
     [
@@ -764,6 +785,32 @@ async def test_i_addmember_004_non_collection_supported_live_property_set(
                 "propfind_prop_status": prop_status,
                 "propfind_prop_xml": prop_xml,
             },
+            policy=spec_policy,
+        )
+        assert not violations, violations
+
+
+@pytest.mark.spec_invariant("I-ADDMEMBER-004")
+async def test_i_addmember_004_ordinary_webdav_collection_slps(
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-ADDMEMBER-004: Ordinary WebDAV collections expose DAV:supported-live-property-set with DAV:add-member."""
+    storage = WebDavStorage(
+        files=MemoryWebDavStore(),
+        properties=MemoryPropertyStore(),
+    )
+    app = create_webdav_app(storage)
+    async with CalDavWireBridge(app=app) as bridge:
+        mk = await bridge.request("MKCOL", "/ord-slps/")
+        assert mk.status == 201
+
+        violations = evaluate_raw(
+            "supported_live_property_set_semantics",
+            operation={
+                "kind": "collection_supported_live_property_set",
+                "expected_properties": [_DAV_ADD_MEMBER_TAG],
+            },
+            response=await _fetch_collection_slps_response(bridge, "/ord-slps/"),
             policy=spec_policy,
         )
         assert not violations, violations

@@ -56,10 +56,7 @@ from icaldav.webdav.server.http import (
     xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
-from icaldav.webdav.server.quota import (
-    compute_quota_snapshot,
-    expand_specs_need_quota,
-)
+from icaldav.webdav.server.quota import resolve_expand_quota
 from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -293,12 +290,9 @@ class ReportHandler:
             authorized_paths=(target_href,) if _READ_PRIV in required_privs else (),
         )
         owner_href = await resolve_owner_href(self.ctx)
-        quota_used: int | None = None
-        quota_avail: int | None = None
-        if self.ctx.quota_bytes is not None and expand_specs_need_quota(specs):
-            quota_used, quota_avail = await compute_quota_snapshot(
-                self.ctx.store, self.ctx.quota_bytes
-            )
+        quota_used, quota_avail = await resolve_expand_quota(
+            self.ctx.store, self.ctx.quota_bytes, specs
+        )
         deps = build_propfind_deps(
             self.ctx,
             owner_href,

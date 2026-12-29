@@ -87,6 +87,9 @@ class DavProp(StrEnum):
     SUPPORTED_REPORT_SET = "supported-report-set"
     """Supported report types on a collection or resource. RFC 3253 §3.1.5."""
 
+    SUPPORTED_LIVE_PROPERTY_SET = "supported-live-property-set"
+    """Supported live properties on a resource. RFC 3253 §3.1.4, RFC 5995 §3.2.1."""
+
     SYNC_TOKEN = "sync-token"
     """Synchronization token URI representing collection modification state. RFC 6578 §6.1."""
 
@@ -208,6 +211,9 @@ class DavTag(StrEnum):
 
     SUPPORTED_REPORT = "supported-report"
     """Container for a single supported report inside DAV:supported-report-set. RFC 3253 §3.1.5."""
+
+    SUPPORTED_LIVE_PROPERTY = "supported-live-property"
+    """Container for a single supported live property inside DAV:supported-live-property-set. RFC 3253 §3.1.4."""
 
     REPORT = "report"
     """Wraps a report root element inside DAV:supported-report. RFC 3253 §3.1.5."""

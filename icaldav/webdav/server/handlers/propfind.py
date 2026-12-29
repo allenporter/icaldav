@@ -28,7 +28,7 @@ from icaldav.webdav.server.http import (
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
-from icaldav.webdav.server.quota import compute_quota_snapshot, propfind_needs_quota
+from icaldav.webdav.server.quota import resolve_propfind_quota
 from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import parse_clark_tag
@@ -144,16 +144,9 @@ class PropfindHandler:
                 if self.ctx.acl_store is not None
                 else None
             )
-            quota_used: int | None = None
-            quota_avail: int | None = None
-            if self.ctx.quota_bytes is not None and propfind_needs_quota(propfind_req):
-                if propfind_req.mode == PropfindMode.PROPNAME:
-                    # PROPNAME only reports property names, so avoid walking the store.
-                    quota_used, quota_avail = 0, 0
-                else:
-                    quota_used, quota_avail = await compute_quota_snapshot(
-                        self.ctx.store, self.ctx.quota_bytes
-                    )
+            quota_used, quota_avail = await resolve_propfind_quota(
+                self.ctx.store, self.ctx.quota_bytes, propfind_req
+            )
             deps = build_propfind_deps(
                 self.ctx,
                 owner_href,

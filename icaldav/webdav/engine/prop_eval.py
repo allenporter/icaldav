@@ -16,13 +16,14 @@ from icaldav.webdav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.webdav.engine.property_specs import evaluate_target_privileges
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
 from icaldav.webdav.store.types import PropertyTag
 
 if TYPE_CHECKING:
     from icaldav.webdav.engine.property_specs import PropertySpec, WebDavResourceTarget
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+_SUPPORTED_LIVE_PROPERTY_SET_TAG = PropertyTag(DAV, DavProp.SUPPORTED_LIVE_PROPERTY_SET)
 
 
 def required_privilege_for_prop(
@@ -92,12 +93,27 @@ def _is_prop_allowed(
     return spec.read_privilege in granted, granted
 
 
+def _compute_supported_live_property_set(
+    ctx: WebDavResourceTarget,
+    specs: Mapping[PropertyTag, PropertySpec],
+) -> list[PropertyTag]:
+    """Return live property tags supported on `ctx` (RFC 3253 §3.1.4 / RFC 5995 §3.2.1)."""
+    return [
+        prop_tag
+        for prop_tag, spec in specs.items()
+        if prop_tag == _SUPPORTED_LIVE_PROPERTY_SET_TAG
+        or (spec.resolver is not None and spec.resolver(ctx) is not None)
+    ]
+
+
 def resolve_single_prop(
     ctx: WebDavResourceTarget,
     tag: PropertyTag,
     specs: Mapping[PropertyTag, PropertySpec],
 ) -> BasePropertyValue | None:
     """Resolve one property tag against live resolvers or stored dead properties."""
+    if tag == _SUPPORTED_LIVE_PROPERTY_SET_TAG and tag in specs:
+        return _compute_supported_live_property_set(ctx, specs)
     spec = specs.get(tag)
     if spec is not None and spec.resolver is not None:
         val = spec.resolver(ctx)
@@ -106,6 +122,28 @@ def resolve_single_prop(
     if ctx.custom_properties and tag in ctx.custom_properties:
         return ctx.custom_properties[tag]
     return None
+
+
+def _resolve_live_spec_value(
+    ctx: WebDavResourceTarget,
+    tag: PropertyTag,
+    spec: PropertySpec,
+    specs: Mapping[PropertyTag, PropertySpec],
+    *,
+    names_only: bool,
+) -> PropertyValue | None:
+    if tag == _SUPPORTED_LIVE_PROPERTY_SET_TAG:
+        return (
+            SpecialPropertyValue.NAME_ONLY
+            if names_only
+            else _compute_supported_live_property_set(ctx, specs)
+        )
+    if spec.resolver is None:
+        return None
+    val = spec.resolver(ctx)
+    if val is None:
+        return None
+    return SpecialPropertyValue.NAME_ONLY if names_only else val
 
 
 def _collect_props(
@@ -119,13 +157,21 @@ def _collect_props(
     collected: dict[PropertyTag, PropertyValue] = {}
     granted: set[PropertyTag] | None = None
     for tag, spec in specs.items():
-        if spec.resolver is None or (not names_only and not spec.include_in_allprop):
+        if not names_only and not spec.include_in_allprop:
             continue
         allowed, granted = _is_prop_allowed(
             spec, granted, ctx, caller_known=caller_known
         )
-        if allowed and (val := spec.resolver(ctx)) is not None:
-            collected[tag] = SpecialPropertyValue.NAME_ONLY if names_only else val
+        if (
+            allowed
+            and (
+                val := _resolve_live_spec_value(
+                    ctx, tag, spec, specs, names_only=names_only
+                )
+            )
+            is not None
+        ):
+            collected[tag] = val
     for tag, custom_val in (ctx.custom_properties or {}).items():
         if tag in collected:
             continue

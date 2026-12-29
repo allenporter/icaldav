@@ -1,13 +1,25 @@
 """Unit tests for PROPFIND XML request generation and parsing."""
 
+import xml.etree.ElementTree as ET
+
 import pytest
 from syrupy.assertion import SnapshotAssertion
 
-from icaldav.protocol import CALDAV
-from icaldav.webdav.engine.models import PropfindMode, PropfindRequest
-from icaldav.webdav.protocol import DAV
+from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.webdav.engine.models import (
+    PropfindMode,
+    PropfindRequest,
+    PropstatBlock,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
+from icaldav.webdav.protocol import DAV, DavProp, DavTag, qname
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.propfind import build_propfind_xml, parse_propfind_request
+from icaldav.webdav.xml.propfind import (
+    build_propfind_response_xml,
+    build_propfind_xml,
+    parse_propfind_request,
+)
 
 
 def test_build_propfind_xml(snapshot: SnapshotAssertion) -> None:
@@ -244,3 +256,43 @@ def test_parse_propfind_request_preserves_null_namespace(
     """Unqualified property tags stay in the null namespace and never spoof DAV:."""
     parsed = parse_propfind_request(xml_bytes)
     assert parsed == expected
+
+
+def test_build_propfind_response_xml_supported_live_property_set() -> None:
+    """build_propfind_response_xml serializes DAV:supported-live-property-set per RFC 3253 §3.1.4 erratum DTD."""
+    slps_tag = PropertyTag(DAV, DavProp.SUPPORTED_LIVE_PROPERTY_SET)
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/cal/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            slps_tag: [
+                                PropertyTag(DAV, DavProp.ADD_MEMBER),
+                                PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
+                            ]
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    root = ET.fromstring(build_propfind_response_xml(ms))
+    slps_el = root.find(f".//{qname(DAV, DavProp.SUPPORTED_LIVE_PROPERTY_SET)}")
+    assert slps_el is not None
+    entries = list(slps_el)
+    assert [e.tag for e in entries] == [
+        qname(DAV, DavTag.SUPPORTED_LIVE_PROPERTY),
+        qname(DAV, DavTag.SUPPORTED_LIVE_PROPERTY),
+    ]
+    wrapped_tags: list[str] = []
+    for entry in entries:
+        prop_el = entry.find(qname(DAV, DavTag.PROP))
+        assert prop_el is not None
+        wrapped_tags.append(list(prop_el)[0].tag)
+    assert wrapped_tags == [
+        qname(DAV, DavProp.ADD_MEMBER),
+        qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
+    ]
