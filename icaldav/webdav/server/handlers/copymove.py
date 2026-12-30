@@ -13,6 +13,7 @@ from icaldav.webdav.server.access import (
     check_bind_on_parent,
     check_privileges,
     current_user,
+    has_any_privilege,
     reject_unexpected_body,
 )
 from icaldav.webdav.server.context import WebDavContext
@@ -25,7 +26,6 @@ from icaldav.webdav.server.copymove_ops import (
 from icaldav.webdav.server.http import (
     DavHttpError,
     evaluate_collection_preconditions,
-    evaluate_preconditions,
     get_request_target,
     parse_depth_header,
     parse_destination_and_overwrite,
@@ -34,6 +34,11 @@ from icaldav.webdav.server.http import (
 from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
+)
+from icaldav.webdav.server.prefer import (
+    evaluate_preconditions_with_prefer,
+    parse_prefer_header,
+    representation_response,
 )
 from icaldav.webdav.server.quota import (
     check_collection_copy_quota,
@@ -228,7 +233,9 @@ async def _finalize_guards(
             check_member_etags=(op.is_move or op.depth == Depth.INFINITY),
         )
     else:
-        evaluate_preconditions(op.request, src_meta)
+        await evaluate_preconditions_with_prefer(
+            op.request, op.ctx, src_meta.path, src_meta
+        )
     await enforce_locks_for_paths(op.request, op.ctx, scope_paths, parsed_if)
     return parsed_if.submitted_tokens if parsed_if is not None else frozenset()
 
@@ -345,6 +352,21 @@ async def handle_resource_copymove(
             mutations=mutations,
         )
         status = 204 if (overwritten or dst_meta is not None) else 201
+        if parse_prefer_header(
+            request
+        ).return_mode == "representation" and await has_any_privilege(
+            request, ctx, dst_path.canonical, (_READ_PRIV,)
+        ):
+            new_meta = await ctx.store.get_resource_meta(dst_path)
+            if new_meta is not None:
+                return await representation_response(
+                    ctx.store,
+                    dst_path,
+                    new_meta,
+                    status=200 if status == 204 else 201,
+                    extra_headers=_NO_STORE,
+                    base_path=ctx.base_path,
+                )
     return web.Response(status=status, headers=_NO_STORE)
 
 

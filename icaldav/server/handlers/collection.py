@@ -37,6 +37,7 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
+from icaldav.webdav.server.prefer import minimal_applied_headers
 from icaldav.webdav.server.streams import read_xml_request_body
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -199,4 +200,6 @@ class CollectionHandler:
             if set_props:
                 await self.ctx.store.set_properties(coll, set_props, [])
             mutations.collection_created(coll, created_meta)
-        return web.Response(status=201)
+        return web.Response(
+            status=201, headers=minimal_applied_headers(request) or None
+        )

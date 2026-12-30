@@ -363,6 +363,19 @@ class Overwrite(StrEnum):
     FALSE = "F"
 
 
+class PreferToken(StrEnum):
+    """WebDAV Prefer / Preference-Applied header tokens (RFC 7240, RFC 8144)."""
+
+    RETURN_MINIMAL = "return=minimal"
+    """Request minimal response verbosity. RFC 7240 §4.2, RFC 8144 §2."""
+
+    RETURN_REPRESENTATION = "return=representation"
+    """Request current resource representation in response. RFC 7240 §4.2, RFC 8144 §3."""
+
+    DEPTH_NOROOT = "depth-noroot"
+    """Exclude target root resource on Depth: 1 or infinity requests. RFC 8144 §4."""
+
+
 class LockScope(StrEnum):
     """WebDAV lock scope element local names (RFC 4918 §14.6, §14.27)."""
 
@@ -444,6 +457,8 @@ class HttpHeader(StrEnum):
     LOCATION = "Location"
     LOCK_TOKEN = "Lock-Token"
     OVERWRITE = "Overwrite"
+    PREFER = "Prefer"
+    PREFERENCE_APPLIED = "Preference-Applied"
     RANGE = "Range"
     TIMEOUT = "Timeout"
     TRANSFER_ENCODING = "Transfer-Encoding"

@@ -41,13 +41,16 @@ from icaldav.webdav.server.http import (
     evaluate_collection_preconditions,
     evaluate_if_match,
     evaluate_if_unmodified_since,
-    evaluate_preconditions,
     get_request_target,
     if_none_match_matches,
 )
 from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
+)
+from icaldav.webdav.server.prefer import (
+    evaluate_preconditions_with_prefer,
+    mutation_response,
 )
 from icaldav.webdav.server.quota import check_put_quota, check_quota_for_delta
 from icaldav.webdav.server.streams import (
@@ -212,7 +215,7 @@ class ResourceHandler:
         parsed_if = await evaluate_if_header(
             request, self.ctx, path.canonical, authorized_paths=auth_paths
         )
-        evaluate_preconditions(request, existing)
+        await evaluate_preconditions_with_prefer(request, self.ctx, path, existing)
         scope_paths = (
             (path.canonical,)
             if existing is not None
@@ -347,10 +350,9 @@ class ResourceHandler:
             )
             created = existing is None
             mutations.resource_put(path, meta, created=created)
-        return web.Response(
-            status=201 if created else 204,
-            headers={HttpHeader.ETAG: format_etag(meta.etag)},
-        )
+            return await mutation_response(
+                request, self.ctx, path, meta, created=created
+            )
 
     async def _stage_and_commit(
         self,
@@ -528,16 +530,17 @@ class ResourceHandler:
                 ),
             )
             mutations.resource_put(path, meta, created=True)
-        location = encode_href_path(
-            prefix_wire_href(path.canonical, self.ctx.base_path)
-        )
-        return web.Response(
-            status=201,
-            headers={
-                HttpHeader.LOCATION: location,
-                HttpHeader.ETAG: format_etag(meta.etag),
-            },
-        )
+            location = encode_href_path(
+                prefix_wire_href(path.canonical, self.ctx.base_path)
+            )
+            return await mutation_response(
+                request,
+                self.ctx,
+                path,
+                meta,
+                created=True,
+                extra_headers={HttpHeader.LOCATION: location},
+            )
 
     async def handle_post(self, request: web.Request) -> web.Response:
         """Create a new server-named member in a collection via `POST` (RFC 4918 §9.5, RFC 5995)."""
@@ -606,7 +609,9 @@ class ResourceHandler:
             existing = await self.ctx.store.get_resource_meta(path)
             # RFC 9110 §13.2.1: ignore preconditions when unconditioned DELETE would return 404.
             if existing is not None:
-                evaluate_preconditions(request, existing)
+                await evaluate_preconditions_with_prefer(
+                    request, self.ctx, path, existing
+                )
             await enforce_locks_for_paths(
                 request,
                 self.ctx,

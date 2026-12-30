@@ -43,6 +43,7 @@ from icaldav.webdav.server.http import (
     request_origin,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.prefer import apply_multistatus_prefer
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.xml.report import parse_calendar_multiget, parse_leaf_calendar_multiget
@@ -183,6 +184,9 @@ async def handle_calendar_multiget(
     responses.extend(
         WebDavResourceStatus(href=href, status_code=404) for href in missing
     )
+    ms, prefer_headers = apply_multistatus_prefer(
+        WebDavMultiStatus(responses=responses), request
+    )
     return multistatus_response(
-        WebDavMultiStatus(responses=responses), base_path=ctx.base_path
+        ms, base_path=ctx.base_path, headers=prefer_headers or None
     )

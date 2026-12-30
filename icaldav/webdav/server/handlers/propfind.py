@@ -28,6 +28,7 @@ from icaldav.webdav.server.http import (
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.prefer import apply_multistatus_prefer
 from icaldav.webdav.server.quota import resolve_propfind_quota
 from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import PropertyTag
@@ -179,11 +180,15 @@ class PropfindHandler:
             except FileNotFoundError as err:
                 return web.Response(status=404, text=str(err))
 
+        multistatus, prefer_headers = apply_multistatus_prefer(
+            multistatus, request, root_href=href, depth=depth
+        )
         return multistatus_response(
             multistatus,
             extra_property_builder=self.ctx.extensions.property_builder,
             extra_resource_types=self.ctx.extensions.extra_resource_types or None,
             base_path=self.ctx.base_path,
+            headers=prefer_headers or None,
         )
 
     async def handle_root(self, request: web.Request) -> web.Response:
