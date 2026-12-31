@@ -69,7 +69,9 @@ READ_CHUNK_SIZE = 65536
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 """Upper bound on error response bodies inspected for `<DAV:error>` preconditions."""
 
-_PRECONDITION_STATUSES: frozenset[int] = frozenset({400, 403, 409, 412, 422, 423, 507})
+_PRECONDITION_STATUSES: frozenset[int] = frozenset(
+    {400, 403, 409, 412, 415, 422, 423, 507}
+)
 _DELAY_SECONDS_RE = re.compile(r"[0-9]+")
 
 
@@ -585,7 +587,7 @@ class WebDavTransport:
             WebDavNeedPrivilegesError: On HTTP 403 carrying `<DAV:need-privileges>`
                 (subclass of `WebDavAuthError`).
             WebDavPreconditionError: On HTTP 412 (with or without a `<DAV:error>` body),
-                and on HTTP 400/403/409/422/423/507 carrying a matching `<DAV:error>`
+                and on HTTP 400/403/409/415/422/423/507 carrying a matching `<DAV:error>`
                 body (unrecognized 403 bodies stay `WebDavAuthError`).
             WebDavAuthError: If HTTP status is 401 or any remaining 403.
             aiohttp.ClientResponseError: For other 4xx/5xx or mismatched status codes.

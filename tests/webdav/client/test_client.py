@@ -1429,6 +1429,12 @@ async def test_retry_transient_transport_error_succeeds_for_get(
             (),
         ),
         (
+            415,
+            build_dav_error_xml(DAV, "supported-report"),
+            WebDavUnsupportedReportError,
+            (),
+        ),
+        (
             403,
             build_need_privileges_xml([("/work/doc.ics", PropertyTag(DAV, "write"))]),
             WebDavNeedPrivilegesError,
