@@ -182,7 +182,8 @@ class CalDavClient:
 
         Args:
             session: Optional existing aiohttp.ClientSession. Caller-owned sessions
-                are never closed or replaced by this client.
+                are never closed or replaced by this client. With `auth`, the client
+                keeps its own cookies instead of sharing the session's.
             auth: Optional AuthProvider supplying per-request `Authorization` headers.
             max_xml_response_bytes: Maximum allowed size in bytes (after content
                 decompression) for XML responses. Defaults to 32 MiB; pass `None` to

@@ -13,6 +13,7 @@ import aiohttp
 from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.webdav.client.auth.oauth.config import discover_oauth_config
+from icaldav.webdav.client.cookies import isolate_cookies
 from icaldav.webdav.client.exceptions import WebDavRedirectError
 from icaldav.webdav.client.redirects import resolve_http_location
 from icaldav.webdav.engine.paths import format_origin
@@ -77,12 +78,14 @@ async def _send_probe_with_redirects(
     cur_body: bytes | None = body
     cur_headers = headers
     require_https = initial_origin[0] == "https"
+    middlewares = isolate_cookies(session)
     for hop in range(_MAX_REDIRECTS + 1):
         async with session.request(
             cur_method,
             cur_url,
             data=cur_body,
             headers=cur_headers,
+            middlewares=middlewares,
             **req_kwargs,
         ) as resp:
             location = (resp.headers.get(HttpHeader.LOCATION) or "").strip()

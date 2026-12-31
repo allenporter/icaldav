@@ -330,6 +330,31 @@ async def test_probe_reuses_caller_session_and_timeout() -> None:
         assert [(m.scheme, m.realm) for m in methods] == [("digest", "Baikal")]
 
 
+async def test_probe_ignores_cookies_of_caller_session() -> None:
+    """A login cookie in the caller session doesn't make the server look open."""
+
+    async def handle_propfind(req: web.Request) -> web.Response:
+        if "login" in req.cookies:
+            return web.Response(status=207)
+        return web.Response(
+            status=401, headers={"WWW-Authenticate": 'Basic realm="Test"'}
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handle_propfind)
+
+    # The default cookie jar ignores cookies of IP address hosts.
+    jar = aiohttp.CookieJar(unsafe=True)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=jar) as session,
+    ):
+        jar.update_cookies({"login": "bob"}, server.make_url("/"))
+        methods = await probe_auth(str(server.make_url("/dav/")), session=session)
+
+    assert [(m.scheme, m.realm) for m in methods] == [("basic", "Test")]
+
+
 async def test_probe_303_switches_to_get_without_body() -> None:
     """303 See Other switches probe to GET without request body or Depth/Content-Type (RFC 9110 §15.4.4)."""
     seen: list[tuple[str, bytes, str | None, str | None]] = []
