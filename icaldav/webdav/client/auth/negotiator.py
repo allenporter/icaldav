@@ -44,6 +44,13 @@ KNOWN_OAUTH_ISSUERS: dict[str, str] = {
     "p03-caldav.icloud.com": "",
 }
 
+# Known providers that omit WWW-Authenticate on 401 yet accept HTTP Basic auth
+KNOWN_BASIC_HOSTS: frozenset[str] = frozenset(
+    {
+        "caldav.calendar.yahoo.com",
+    }
+)
+
 
 def _validate_probe_url(url: str) -> tuple[str, str, int | None, str]:
     """Validate probe URL scheme, host, and absence of userinfo; return `(scheme, host, port, path)`."""
@@ -127,6 +134,12 @@ async def probe_auth(
     redirects) when `allow_redirects=True`, enforcing sticky HTTPS and rejecting
     embedded userinfo credentials. Pass `session`, `ssl`, or `timeout` to reuse
     caller connection pools or trust custom TLS certificates.
+
+    On a bare HTTP 401 without `WWW-Authenticate` (RFC 9110 §15.5.2), known
+    providers in `KNOWN_OAUTH_ISSUERS` or `KNOWN_BASIC_HOSTS` fall back to
+    `Bearer`/`OAuth` or `Basic` respectively; unknown hosts return
+    `AuthScheme.UNKNOWN` with `missing_challenge=True` instead of guessing
+    credentials.
     """
     scheme, hostname, port, path = _validate_probe_url(url)
     safe_origin = format_origin(scheme, hostname, port)
@@ -171,15 +184,21 @@ async def probe_auth(
             final_origin_url = format_origin(
                 final_origin[0], final_origin[1], final_origin[2]
             )
-            parsed_challenges = parse_www_authenticate(www_auth_headers)
-            challenges = [
-                (challenge.scheme, challenge.params.get("realm"))
-                for challenge in parsed_challenges
-            ]
-            if not challenges and final_hostname in KNOWN_OAUTH_ISSUERS:
-                challenges = [("Bearer", None)]
+            challenges, missing_challenge = _extract_challenges(
+                www_auth_headers, final_hostname
+            )
             if not challenges:
-                return [AuthMethod(scheme=AuthScheme.UNKNOWN)]
+                if missing_challenge:
+                    _LOGGER.debug(
+                        "Auth probe returned HTTP 401 with missing/empty WWW-Authenticate for %s",
+                        final_origin_url,
+                    )
+                return [
+                    AuthMethod(
+                        scheme=AuthScheme.UNKNOWN,
+                        missing_challenge=missing_challenge,
+                    )
+                ]
 
             return [
                 await _resolve_scheme(
@@ -187,6 +206,7 @@ async def probe_auth(
                     realm,
                     final_hostname,
                     final_origin_url,
+                    missing_challenge=missing_challenge,
                     session=active_session,
                     ssl=ssl,
                     timeout=timeout,
@@ -198,12 +218,30 @@ async def probe_auth(
         raise
 
 
+def _extract_challenges(
+    www_auth_headers: list[str], final_hostname: str
+) -> tuple[list[tuple[str, str | None]], bool]:
+    """Parse WWW-Authenticate headers and apply known bare-401 provider fallbacks."""
+    # Match parse_www_authenticate()'s RFC 9110 §5.6.1.2 handling of OWS and empty list elements.
+    missing_challenge = not any(header.strip(" \t,") for header in www_auth_headers)
+    challenges = [
+        (challenge.scheme, challenge.params.get("realm"))
+        for challenge in parse_www_authenticate(www_auth_headers)
+    ]
+    if not challenges and final_hostname in KNOWN_OAUTH_ISSUERS:
+        return [("Bearer", None)], missing_challenge
+    if missing_challenge and final_hostname in KNOWN_BASIC_HOSTS:
+        return [("Basic", None)], True
+    return challenges, missing_challenge
+
+
 async def _resolve_scheme(
     scheme: str,
     realm: str | None,
     hostname: str,
     issuer_origin: str,
     *,
+    missing_challenge: bool,
     session: aiohttp.ClientSession,
     ssl: ssl_module.SSLContext | bool | aiohttp.Fingerprint | None,
     timeout: aiohttp.ClientTimeout | None,
@@ -215,11 +253,15 @@ async def _resolve_scheme(
         scheme_enum = AuthScheme.UNKNOWN
 
     if scheme_enum != AuthScheme.BEARER:
-        return AuthMethod(scheme=scheme_enum, realm=realm)
+        return AuthMethod(
+            scheme=scheme_enum, realm=realm, missing_challenge=missing_challenge
+        )
 
     issuer_url = KNOWN_OAUTH_ISSUERS.get(hostname)
     if issuer_url == "":
-        return AuthMethod(scheme=AuthScheme.BEARER, realm=realm)
+        return AuthMethod(
+            scheme=AuthScheme.BEARER, realm=realm, missing_challenge=missing_challenge
+        )
 
     if not issuer_url:
         issuer_url = issuer_origin
@@ -228,7 +270,14 @@ async def _resolve_scheme(
         config = await discover_oauth_config(
             issuer_url, session=session, ssl=ssl, timeout=timeout
         )
-        return AuthMethod(scheme=AuthScheme.OAUTH, realm=realm, oauth_config=config)
+        return AuthMethod(
+            scheme=AuthScheme.OAUTH,
+            realm=realm,
+            oauth_config=config,
+            missing_challenge=missing_challenge,
+        )
     except Exception:
         _LOGGER.debug("OIDC discovery failed for %s", issuer_url, exc_info=True)
-        return AuthMethod(scheme=AuthScheme.BEARER, realm=realm)
+        return AuthMethod(
+            scheme=AuthScheme.BEARER, realm=realm, missing_challenge=missing_challenge
+        )

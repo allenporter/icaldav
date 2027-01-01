@@ -21,11 +21,21 @@ class AuthScheme(StrEnum):
 
 @dataclass
 class AuthMethod:
-    """Authentication method details returned by probe_auth()."""
+    """Authentication method details returned by probe_auth().
+
+    Attributes:
+        scheme: Detected or inferred authentication scheme.
+        realm: Optional challenge realm reported by the server.
+        oauth_config: Discovered OAuth/OIDC configuration, when available.
+        missing_challenge: True when the HTTP 401 response had a missing or empty
+            `WWW-Authenticate` header (including whitespace- or comma-only
+            values; RFC 9110 §5.6.1.2, §15.5.2).
+    """
 
     scheme: AuthScheme
     realm: str | None = None
     oauth_config: OAuthConfig | None = None
+    missing_challenge: bool = False
 
 
 @dataclass

@@ -2,7 +2,11 @@
 
 from icaldav.webdav.client.auth.digest import DigestAuth
 from icaldav.webdav.client.auth.models import AuthMethod, AuthProfile, AuthScheme
-from icaldav.webdav.client.auth.negotiator import KNOWN_OAUTH_ISSUERS, probe_auth
+from icaldav.webdav.client.auth.negotiator import (
+    KNOWN_BASIC_HOSTS,
+    KNOWN_OAUTH_ISSUERS,
+    probe_auth,
+)
 from icaldav.webdav.client.auth.oauth import (
     OAuthConfig,
     OAuthToken,
@@ -23,6 +27,7 @@ from icaldav.webdav.client.auth.store import DEFAULT_AUTH_PATH, AuthStore
 
 __all__ = [
     "DEFAULT_AUTH_PATH",
+    "KNOWN_BASIC_HOSTS",
     "KNOWN_OAUTH_ISSUERS",
     "AuthMethod",
     "AuthProfile",

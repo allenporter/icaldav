@@ -484,6 +484,32 @@ async def test_cli_auth_probe(capsys: pytest.CaptureFixture[str]) -> None:
         assert await main_async(["auth", "probe", "https://caldav.example.com"]) == 1
     assert "Could not determine authentication method" in capsys.readouterr().err
 
+    with patch(
+        "icaldav.cli.auth.probe_auth",
+        new=AsyncMock(
+            return_value=[AuthMethod(scheme=AuthScheme.UNKNOWN, missing_challenge=True)]
+        ),
+    ):
+        assert await main_async(["auth", "probe", "https://caldav.example.com"]) == 1
+    captured = capsys.readouterr()
+    assert "missing/empty WWW-Authenticate header" in captured.out
+    assert "HTTP 401 with a missing/empty WWW-Authenticate header" in captured.err
+
+    with patch(
+        "icaldav.cli.auth.probe_auth",
+        new=AsyncMock(
+            return_value=[AuthMethod(scheme=AuthScheme.BASIC, missing_challenge=True)]
+        ),
+    ):
+        assert (
+            await main_async(["auth", "probe", "https://caldav.calendar.yahoo.com"])
+            == 0
+        )
+    assert (
+        "basic (realm: N/A; missing/empty WWW-Authenticate header)"
+        in capsys.readouterr().out
+    )
+
 
 async def test_cli_auth_oauth_flow(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]

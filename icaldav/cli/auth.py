@@ -275,16 +275,29 @@ async def _auth_probe(args: argparse.Namespace) -> int:
         return 1
     print(f"Discovered {len(methods)} authentication method(s):")
     for method in methods:
-        print(f"  - {method.scheme} (realm: {method.realm or 'N/A'})")
+        note = (
+            "; missing/empty WWW-Authenticate header"
+            if method.missing_challenge
+            else ""
+        )
+        print(f"  - {method.scheme} (realm: {method.realm or 'N/A'}{note})")
         if method.oauth_config:
             print(f"    Auth URI:  {method.oauth_config.auth_uri}")
             print(f"    Token URI: {method.oauth_config.token_uri}")
     if all(method.scheme == AuthScheme.UNKNOWN for method in methods):
-        print(
-            "Error: Could not determine authentication method "
-            "(server did not return a recognized WWW-Authenticate challenge).",
-            file=sys.stderr,
-        )
+        if all(method.missing_challenge for method in methods):
+            print(
+                "Error: Server returned HTTP 401 with a missing/empty WWW-Authenticate "
+                "header (RFC 9110 §15.5.2). Configure credentials explicitly with "
+                "`icaldav auth login` if the server accepts Basic or Bearer auth.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "Error: Could not determine authentication method "
+                "(server did not return a recognized WWW-Authenticate challenge).",
+                file=sys.stderr,
+            )
         return 1
     return 0
 
