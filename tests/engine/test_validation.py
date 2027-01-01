@@ -6,6 +6,8 @@ import pytest
 
 from icaldav.engine.validation import (
     InvalidCalendarTimezoneError,
+    apply_caldav_timezones,
+    build_calendar_timezone_ics,
     parse_calendar_timezone,
     validate_calendar_object,
     validate_calendar_timezone,
@@ -509,3 +511,46 @@ def test_validate_calendar_object_rejects_unmatched_or_empty_tzids(
     result = validate_calendar_object(ics_data)
     assert result.error_condition == expected_error
     assert result.component_type is None
+
+
+def test_apply_caldav_timezones_strip_emits_crlf() -> None:
+    """Stripping standard VTIMEZONEs preserves custom ones and emits RFC 5545 §3.1 CRLF."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Custom/Zone\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\nUID:strip-crlf\r\n"
+        "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    out = apply_caldav_timezones(ics, include_timezones=False)
+    assert "TZID:America/New_York" not in out
+    assert "TZID:Custom/Zone" in out
+    assert out.endswith("\r\n")
+    assert "\n" not in out.replace("\r\n", "")
+
+
+def test_apply_caldav_timezones_synthesize_emits_crlf() -> None:
+    """Synthesizing missing standard VTIMEZONEs emits RFC 5545 §3.1 CRLF."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:synth-crlf\r\n"
+        "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    out = apply_caldav_timezones(ics, include_timezones=True)
+    assert "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n" in out
+    assert out.endswith("\r\n")
+    assert "\n" not in out.replace("\r\n", "")
+
+
+def test_build_calendar_timezone_ics_emits_crlf() -> None:
+    """Synthesized calendar-timezone VCALENDAR payloads emit RFC 5545 §3.1 CRLF."""
+    out = build_calendar_timezone_ics("America/New_York")
+    assert "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n" in out
+    assert out.endswith("\r\n")
+    assert "\n" not in out.replace("\r\n", "")
