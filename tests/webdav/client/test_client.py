@@ -38,7 +38,7 @@ from icaldav.client.exceptions import (
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.webdav.client import OptionsResult, RetryPolicy, WebDavClient
-from icaldav.webdav.client.auth import BearerAuth
+from icaldav.webdav.client.auth import AuthProvider, BasicAuth, BearerAuth, DigestAuth
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavError,
@@ -1115,6 +1115,77 @@ async def test_timeout_caller_session_preserved_or_overridden(
         with pytest.raises(TimeoutError):
             async with client.open_get(str(server.make_url("/slow"))):
                 pass
+
+
+@pytest.mark.parametrize(
+    "auths",
+    [
+        [
+            BasicAuth("alice", "secret", require_tls=False),
+            BasicAuth("bob", "secret", require_tls=False),
+        ],
+        [DigestAuth("alice", "secret"), DigestAuth("bob", "secret")],
+    ],
+    ids=["basic", "digest"],
+)
+async def test_clients_with_auth_keep_separate_cookies(
+    auths: list[AuthProvider],
+) -> None:
+    """Clients sharing a session only send the cookies they received themselves."""
+    seen_cookies: list[dict[str, str]] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        seen_cookies.append(dict(request.cookies))
+        response = web.Response(status=204)
+        if not request.cookies:
+            response.set_cookie("login", str(len(seen_cookies)))
+            response.set_cookie("strict", "true")
+        return response
+
+    app = web.Application()
+    app.router.add_delete("/a.txt", handle)
+
+    # The default cookie jar ignores cookies of IP address hosts.
+    jar = aiohttp.CookieJar(unsafe=True)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=jar) as session,
+    ):
+        url = str(server.make_url("/a.txt"))
+        clients = [WebDavClient(session=session, auth=auth) for auth in auths]
+        for client in [*clients, *clients]:
+            await client.delete_resource(url)
+        assert not list(jar)
+
+    assert seen_cookies == [
+        {},
+        {},
+        {"login": "1", "strict": "true"},
+        {"login": "2", "strict": "true"},
+    ]
+
+
+async def test_client_without_auth_sends_session_cookies() -> None:
+    """The session's cookies may be the only login of a client without `auth`."""
+    seen_cookies: list[dict[str, str]] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        seen_cookies.append(dict(request.cookies))
+        return web.Response(status=204)
+
+    app = web.Application()
+    app.router.add_delete("/a.txt", handle)
+
+    jar = aiohttp.CookieJar(unsafe=True)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=jar) as session,
+        WebDavClient(session=session) as client,
+    ):
+        jar.update_cookies({"login": "alice"}, server.make_url("/"))
+        await client.delete_resource(str(server.make_url("/a.txt")))
+
+    assert seen_cookies == [{"login": "alice"}]
 
 
 async def test_ssl_configuration_for_owned_and_caller_sessions(tmp_path: Path) -> None:

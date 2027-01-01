@@ -25,6 +25,7 @@ from icaldav.webdav.client.auth.providers import (
     OAuthAuth,
     RequestAuthHandler,
 )
+from icaldav.webdav.client.cookies import isolate_cookies
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavPreconditionError,
@@ -308,7 +309,9 @@ class WebDavTransport:
         Args:
             session: Optional existing aiohttp.ClientSession. If None, an internal session
                 is created and owned by this client. Caller-owned sessions are never closed
-                or replaced by this client.
+                or replaced by this client. With `auth`, the client keeps its own cookies
+                instead of sharing the session's, and a `Cookie` header passed to a single
+                request is ignored.
             auth: Optional AuthProvider supplying per-request `Authorization` headers
                 (e.g., `BasicAuth`, `BearerAuth`, `OAuthAuth`, or a custom provider).
                 Callers must not combine `auth` with `ClientSession(auth=...)`,
@@ -347,6 +350,7 @@ class WebDavTransport:
         self._owned_session = session is None
         self.auth = auth
         self._max_xml_response_bytes = max_xml_response_bytes
+        self._cookie_middlewares: tuple[aiohttp.ClientMiddlewareType, ...] | None = None
         self.timeout = _resolve_timeout(timeout)
         self.ssl = ssl
         # Build the default SSLContext once rather than reloading CA bundles per request
@@ -399,6 +403,11 @@ class WebDavTransport:
             req_kwargs["timeout"] = self.timeout
         if not self._owned_session and self._request_ssl is not None:
             req_kwargs["ssl"] = self._request_ssl
+        if not self._owned_session and self._session is not None and self.auth:
+            # Nextcloud trusts its login cookie over the Authorization header.
+            if self._cookie_middlewares is None:
+                self._cookie_middlewares = isolate_cookies(self._session)
+            req_kwargs["middlewares"] = self._cookie_middlewares
         return req_kwargs
 
     async def _send_attempt(

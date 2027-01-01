@@ -442,6 +442,7 @@ class HttpHeader(StrEnum):
     CONTENT_LOCATION = "Content-Location"
     CONTENT_RANGE = "Content-Range"
     CONTENT_TYPE = "Content-Type"
+    COOKIE = "Cookie"
     DAV = "DAV"
     DEPTH = "Depth"
     DESTINATION = "Destination"

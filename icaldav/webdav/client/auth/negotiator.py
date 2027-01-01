@@ -13,6 +13,7 @@ import aiohttp
 from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.webdav.client.auth.oauth.config import discover_oauth_config
+from icaldav.webdav.client.cookies import isolate_cookies
 from icaldav.webdav.client.exceptions import WebDavRedirectError
 from icaldav.webdav.client.redirects import resolve_http_location
 from icaldav.webdav.engine.paths import format_origin
@@ -135,7 +136,10 @@ async def probe_auth(
         HttpHeader.DEPTH: Depth.ZERO,
         HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
     }
-    req_kwargs: dict[str, Any] = {"allow_redirects": False}
+    req_kwargs: dict[str, Any] = {
+        "allow_redirects": False,
+        "middlewares": isolate_cookies(session) if session is not None else None,
+    }
     if ssl is not None:
         req_kwargs["ssl"] = ssl
     if timeout is not None:

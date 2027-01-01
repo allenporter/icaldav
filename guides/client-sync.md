@@ -238,7 +238,7 @@ See the `icaldav.client` API reference for additional low-level methods (`delete
 
 `CalDavClient` defaults to a 30-second total timeout on sessions it creates, a 32 MiB decompressed response limit (`max_xml_response_bytes`, which also bounds `get_resource` and `free_busy_query` text responses with `CalDavResponseTooLargeError`), and no automatic retries (`retry_policy=None`). Passing `RetryPolicy()` enables exponential backoff with `max_retries=3` by default (pass `max_retries=0` to disable).
 
-Long-running services (such as Home Assistant or FastAPI workers) can share an existing `aiohttp.ClientSession`; caller-owned sessions keep their own timeout and are never closed by `CalDavClient.close()`:
+Long-running services (such as Home Assistant or FastAPI workers) can share an existing `aiohttp.ClientSession`; caller-owned sessions keep their own timeout and are never closed by `CalDavClient.close()`. When `auth` is set, each client keeps its own cookies instead of using those of the session, so clients for different accounts can share one session. Keep one client per account rather than creating one per request, because servers such as Nextcloud answer faster once they recognize the login cookie:
 
 ```python
 from icaldav.client import CalDavClient, RetryPolicy
