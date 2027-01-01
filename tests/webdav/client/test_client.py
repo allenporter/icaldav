@@ -1155,6 +1155,7 @@ async def test_clients_with_auth_keep_separate_cookies(
         clients = [WebDavClient(session=session, auth=auth) for auth in auths]
         for client in [*clients, *clients]:
             await client.delete_resource(url)
+        assert not list(jar)
 
     assert seen_cookies == [
         {},
@@ -1185,43 +1186,6 @@ async def test_client_without_auth_sends_session_cookies() -> None:
         await client.delete_resource(str(server.make_url("/a.txt")))
 
     assert seen_cookies == [{"login": "alice"}]
-
-
-async def test_client_with_auth_keeps_caller_cookie_header_and_middlewares() -> None:
-    """Only cookies from the session's jar are left out, even if the names are the same."""
-    seen_cookies: list[dict[str, str]] = []
-
-    async def handle(request: web.Request) -> web.Response:
-        seen_cookies.append(dict(request.cookies))
-        return web.Response(status=204)
-
-    async def add_cookie(
-        request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
-    ) -> aiohttp.ClientResponse:
-        request.update_cookies({"token": "middleware"})
-        return await handler(request)
-
-    app = web.Application()
-    app.router.add_delete("/a.txt", handle)
-
-    jar = aiohttp.CookieJar(unsafe=True)
-    async with (
-        TestServer(app) as server,
-        aiohttp.ClientSession(
-            cookie_jar=jar,
-            headers={"Cookie": "gateway=1; lang=en"},
-            middlewares=(add_cookie,),
-        ) as session,
-        WebDavClient(
-            session=session, auth=BasicAuth("alice", "secret", require_tls=False)
-        ) as client,
-    ):
-        jar.update_cookies(
-            {"login": "bob", "gateway": "2", "token": "bob"}, server.make_url("/")
-        )
-        await client.delete_resource(str(server.make_url("/a.txt")))
-
-    assert seen_cookies == [{"gateway": "1", "lang": "en", "token": "middleware"}]
 
 
 async def test_ssl_configuration_for_owned_and_caller_sessions(tmp_path: Path) -> None:

@@ -462,7 +462,6 @@ class HttpHeader(StrEnum):
     PREFER = "Prefer"
     PREFERENCE_APPLIED = "Preference-Applied"
     RANGE = "Range"
-    SET_COOKIE = "Set-Cookie"
     TIMEOUT = "Timeout"
     TRANSFER_ENCODING = "Transfer-Encoding"
     VARY = "Vary"

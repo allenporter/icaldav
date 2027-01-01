@@ -310,7 +310,8 @@ class WebDavTransport:
             session: Optional existing aiohttp.ClientSession. If None, an internal session
                 is created and owned by this client. Caller-owned sessions are never closed
                 or replaced by this client. With `auth`, the client keeps its own cookies
-                instead of sharing the session's.
+                instead of sharing the session's, and a `Cookie` header passed to a single
+                request is ignored.
             auth: Optional AuthProvider supplying per-request `Authorization` headers
                 (e.g., `BasicAuth`, `BearerAuth`, `OAuthAuth`, or a custom provider).
                 Callers must not combine `auth` with `ClientSession(auth=...)`,

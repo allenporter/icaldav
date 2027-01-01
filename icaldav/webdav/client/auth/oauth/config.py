@@ -12,6 +12,8 @@ from typing import Any
 
 import aiohttp
 
+from icaldav.webdav.client.cookies import isolate_cookies
+
 _MAX_OAUTH_JSON_BYTES = 1024 * 1024
 """Maximum allowed OAuth/OIDC JSON response body size (1 MiB)."""
 
@@ -197,6 +199,8 @@ async def discover_oauth_config(
         req_kwargs["ssl"] = ssl
     if timeout is not None:
         req_kwargs["timeout"] = timeout
+    if session is not None:
+        req_kwargs["middlewares"] = isolate_cookies(session)
     async with AsyncExitStack() as stack:
         active_session = (
             session

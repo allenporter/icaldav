@@ -330,18 +330,41 @@ async def test_probe_reuses_caller_session_and_timeout() -> None:
         assert [(m.scheme, m.realm) for m in methods] == [("digest", "Baikal")]
 
 
-async def test_probe_ignores_cookies_of_caller_session() -> None:
-    """A login cookie in the caller session doesn't make the server look open."""
+@pytest.mark.parametrize(
+    ("challenge", "expected"),
+    [
+        pytest.param("Basic", "basic", id="basic"),
+        pytest.param("Bearer", "oauth", id="oidc-discovery"),
+    ],
+)
+async def test_probe_keeps_cookies_apart_from_caller_session(
+    challenge: str, expected: str
+) -> None:
+    """The probe neither sends the cookies of the caller session nor changes them."""
+    received: list[dict[str, str]] = []
 
     async def handle_propfind(req: web.Request) -> web.Response:
-        if "login" in req.cookies:
-            return web.Response(status=207)
-        return web.Response(
-            status=401, headers={"WWW-Authenticate": 'Basic realm="Test"'}
+        received.append(dict(req.cookies))
+        response = web.Response(
+            status=401, headers={"WWW-Authenticate": f'{challenge} realm="Test"'}
         )
+        response.set_cookie("login", "probe")
+        return response
+
+    async def handle_discovery(req: web.Request) -> web.Response:
+        received.append(dict(req.cookies))
+        response = web.json_response(
+            {
+                "authorization_endpoint": "https://auth.example.com/authorize",
+                "token_endpoint": "https://auth.example.com/token",
+            }
+        )
+        response.set_cookie("login", "discovery")
+        return response
 
     app = web.Application()
     app.router.add_route("PROPFIND", "/dav/", handle_propfind)
+    app.router.add_get("/.well-known/openid-configuration", handle_discovery)
 
     # The default cookie jar ignores cookies of IP address hosts.
     jar = aiohttp.CookieJar(unsafe=True)
@@ -352,7 +375,9 @@ async def test_probe_ignores_cookies_of_caller_session() -> None:
         jar.update_cookies({"login": "bob"}, server.make_url("/"))
         methods = await probe_auth(str(server.make_url("/dav/")), session=session)
 
-    assert [(m.scheme, m.realm) for m in methods] == [("basic", "Test")]
+    assert [(m.scheme, m.realm) for m in methods] == [(expected, "Test")]
+    assert not any(received)
+    assert [(cookie.key, cookie.value) for cookie in jar] == [("login", "bob")]
 
 
 async def test_probe_303_switches_to_get_without_body() -> None:

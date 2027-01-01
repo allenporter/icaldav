@@ -78,14 +78,12 @@ async def _send_probe_with_redirects(
     cur_body: bytes | None = body
     cur_headers = headers
     require_https = initial_origin[0] == "https"
-    middlewares = isolate_cookies(session)
     for hop in range(_MAX_REDIRECTS + 1):
         async with session.request(
             cur_method,
             cur_url,
             data=cur_body,
             headers=cur_headers,
-            middlewares=middlewares,
             **req_kwargs,
         ) as resp:
             location = (resp.headers.get(HttpHeader.LOCATION) or "").strip()
@@ -138,7 +136,10 @@ async def probe_auth(
         HttpHeader.DEPTH: Depth.ZERO,
         HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
     }
-    req_kwargs: dict[str, Any] = {"allow_redirects": False}
+    req_kwargs: dict[str, Any] = {
+        "allow_redirects": False,
+        "middlewares": isolate_cookies(session) if session is not None else None,
+    }
     if ssl is not None:
         req_kwargs["ssl"] = ssl
     if timeout is not None:
