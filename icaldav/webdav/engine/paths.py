@@ -218,12 +218,11 @@ class HrefTarget(NamedTuple):
         return self.scheme is not None or self.host is not None
 
 
-# RFC 3986 §3.3 `pchar` minus percent-encoding: safe literal characters within
-# a single HTTP/WebDAV path segment (excludes '/', '?', '#', '\\', '%').
-# Decoding these ensures `%40` in server `<DAV:href>` values (e.g. Stalwart)
-# matches `@` in `aiohttp`/`yarl`-normalized `collection_url` values.
-_PATH_PCHAR_CHARS = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:@!$&'()*+,;="
+# RFC 3986 §2.3 unreserved characters plus `@` (for email-in-path CalDAV servers
+# like Confluence/Stalwart that encode `@` as `%40` while aiohttp/yarl emit literal `@`).
+# Reserved delimiters (`!$&'()*+,;=:`, `/`, `?`, `#`, `%`) stay distinct when encoded.
+_PATH_DECODE_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~@"
 )
 _PCT_OR_BARE_RE = re.compile(r"%(?:([0-9a-fA-F]{2})|)")
 
@@ -233,11 +232,16 @@ def _normalize_pct(match: re.Match[str]) -> str:
     if hex_digits is None:
         return "%25"
     ch = chr(int(hex_digits, 16))
-    return ch if ch in _PATH_PCHAR_CHARS else f"%{hex_digits.upper()}"
+    return ch if ch in _PATH_DECODE_CHARS else f"%{hex_digits.upper()}"
 
 
 def canonicalize_raw_path(path: str) -> str:
-    """Normalize percent-encoding of safe `pchar` bytes and strip trailing slashes."""
+    """Canonicalize a raw URI path for comparison without altering delimiter semantics.
+
+    Decodes percent-encoded RFC 3986 unreserved characters and `@`, uppercases
+    remaining `%XX` hex digits, escapes bare `%` to `%25`, ensures a leading `/`,
+    and strips trailing slashes (preserving root `/`).
+    """
     quoted = quote(path, safe="/:@!$&'()*+,;=-._~%")
     normalized = _PCT_OR_BARE_RE.sub(_normalize_pct, quoted)
     if not normalized.startswith("/"):

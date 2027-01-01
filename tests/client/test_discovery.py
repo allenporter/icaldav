@@ -202,8 +202,8 @@ async def test_discover_calendars_follows_redirects_preserving_propfind(
             "/calendars/alice/work",
         ),
         (
-            "/calendars/alice@example.com/",
-            "/calendars/alice%40example.com",
+            "/calendars/alice%40example.com/",
+            "/calendars/alice@example.com",
             "/calendars/alice%40example.com/work/",
             "/calendars/alice@example.com/work",
         ),
@@ -216,8 +216,8 @@ async def test_discover_calendars_deduplicates_homes_and_calendars(
     cal_href: str,
     cal_dup_href: str,
 ) -> None:
-    """Equivalent home-set hrefs are fetched once and duplicate calendars are returned once."""
-    home_a_hits = 0
+    """Equivalent home-set hrefs are fetched once (preserving wire encoding) and duplicate calendars once."""
+    home_a_raw_paths: list[str] = []
 
     async def handle_dav(request: web.Request) -> web.Response:
         return _multistatus(
@@ -240,8 +240,7 @@ async def test_discover_calendars_deduplicates_homes_and_calendars(
         )
 
     async def handle_alice_home(request: web.Request) -> web.Response:
-        nonlocal home_a_hits
-        home_a_hits += 1
+        home_a_raw_paths.append(request.raw_path)
         return _multistatus(
             _prop_response(
                 cal_href,
@@ -264,8 +263,8 @@ async def test_discover_calendars_deduplicates_homes_and_calendars(
     app = web.Application()
     app.router.add_route("PROPFIND", "/dav/", handle_dav)
     app.router.add_route("PROPFIND", "/principals/alice/", handle_principal)
-    app.router.add_route("PROPFIND", home_href, handle_alice_home)
     app.router.add_route("PROPFIND", "/calendars/shared/", handle_shared_home)
+    app.router.add_route("PROPFIND", "/calendars/{user}/", handle_alice_home)
 
     async with _client_for(app) as (client, base):
         calendars = await client.discover_calendars(f"{base}/dav/")
@@ -275,7 +274,7 @@ async def test_discover_calendars_deduplicates_homes_and_calendars(
                 url=f"{base}/calendars/shared/", displayname="Shared Calendar"
             ),
         ]
-        assert home_a_hits == 1
+        assert home_a_raw_paths == [home_href]
 
 
 async def test_list_calendars_handles_calendar_home_relative_href_and_dedup() -> None:
@@ -985,19 +984,32 @@ def test_url_match_key_normalizes_percent_encoding(path_a: str, path_b: str) -> 
     assert a.key == b.key
 
 
-def test_url_match_key_keeps_encoded_slash_distinct() -> None:
-    """Percent-encoded `%2F` does not collide with a literal `/` path separator."""
-    encoded = _parse_http_url(
-        "https://example.com/calendars/a%2Fb/",
-        exc_type=ValueError,
-        allow_fragment=False,
+@pytest.mark.parametrize(
+    ("path_a", "path_b"),
+    [
+        ("/calendars/a%2Fb/", "/calendars/a/b/"),
+        ("/calendars/a%3Bb/", "/calendars/a;b/"),
+        ("/calendars/a%2Bb/", "/calendars/a+b/"),
+        ("/calendars/a%2540b/", "/calendars/a%40b/"),
+    ],
+    ids=[
+        "encoded-slash",
+        "encoded-semicolon",
+        "encoded-plus",
+        "double-encoded-at",
+    ],
+)
+def test_url_match_key_keeps_reserved_and_double_encoded_distinct(
+    path_a: str, path_b: str
+) -> None:
+    """Encoded reserved delimiters and `%2540` do not collide in comparison keys."""
+    a = _parse_http_url(
+        f"https://example.com{path_a}", exc_type=ValueError, allow_fragment=False
     )
-    literal = _parse_http_url(
-        "https://example.com/calendars/a/b/",
-        exc_type=ValueError,
-        allow_fragment=False,
+    b = _parse_http_url(
+        f"https://example.com{path_b}", exc_type=ValueError, allow_fragment=False
     )
-    assert encoded.key != literal.key
+    assert a.key != b.key
 
 
 async def test_discover_principal_matches_percent_encoded_href_in_multistatus() -> None:
