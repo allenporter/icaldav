@@ -1,6 +1,6 @@
 # Integration Testing with Live CalDAV Servers
 
-Local integration tests against real CalDAV servers such as [Radicale](https://radicale.org/), [Xandikos](https://www.xandikos.org/), or [Baïkal](https://sabre.io/baikal/). GitHub Actions runs `--suite interop` against `uvx`-launched Radicale and Xandikos and Dockerized Baïkal in `.github/workflows/live-interop.yaml`; `--suite spec` remains manual because third-party servers still fail mandatory RFC checks even with per-server policy profiles.
+Local integration tests against real CalDAV servers such as [Radicale](https://radicale.org/), [Xandikos](https://www.xandikos.org/), [Baïkal](https://sabre.io/baikal/), [Davis](https://github.com/tchapi/davis), or [Stalwart](https://stalw.art/). GitHub Actions runs `--suite interop` against `uvx`-launched Radicale and Dockerized Baïkal in `.github/workflows/live-interop.yaml`; `--suite spec` remains manual because third-party servers still fail mandatory RFC checks even with per-server policy profiles.
 
 ## Prerequisites
 
