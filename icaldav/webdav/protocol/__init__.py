@@ -397,10 +397,11 @@ LOCK_TIMEOUT_SECOND_PREFIX = "Second-"
 
 
 class DavCompliance(StrEnum):
-    """WebDAV DAV response header compliance class tokens (RFC 4918 §18.1–§18.2, RFC 3744 §7.2, RFC 5689 §3.1)."""
+    """WebDAV DAV response header compliance class tokens (RFC 4918 §18.1–§18.3, RFC 3744 §7.2, RFC 5689 §3.1)."""
 
     CLASS_1 = "1"
     CLASS_2 = "2"
+    CLASS_3 = "3"
     ACCESS_CONTROL = "access-control"
     EXTENDED_MKCOL = "extended-mkcol"
 

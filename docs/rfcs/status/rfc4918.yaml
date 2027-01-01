@@ -129,7 +129,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-LOCK-001"]
-        details: "OPTIONS advertises DAV: 1 (plus 2 when lock_store is enabled, access-control when acl_store is enabled, and calendar-access on CalDavRouter) across /, /principals/, collections, leaf resources, and OPTIONS *, and all RFC 4918 Class 1 and Class 2 MUST requirements are production_grade. Verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_pbt_lock.py, router unit tests, CalDAV/options.xml (4/4), and litmus (106/106)."
+        details: "OPTIONS advertises DAV: 1, 3 (plus 2 when lock_store is enabled, access-control when acl_store is enabled, extended-mkcol, and calendar-access on CalDavRouter) across /, /principals/, collections, leaf resources, and OPTIONS *, and all RFC 4918 Class 1, 2, and 3 MUST requirements are production_grade. Verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate), test_pbt_lock.py, router unit tests, CalDAV/options.xml (4/4), and litmus (106/106)."
 
   - id: "8.3"
     title: "URL Handling & Percent-Encoding"

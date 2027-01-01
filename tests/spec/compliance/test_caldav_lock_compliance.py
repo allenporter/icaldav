@@ -69,11 +69,13 @@ def _parse_csv_header(value: str | None) -> list[str]:
 
 @pytest.mark.spec_invariant("I-LOCK-001")
 async def test_control_options_advertises_class_1(bridge: CalDavWireBridge) -> None:
-    """Passing control: OPTIONS /cal/ returns 200 OK with DAV Class 1."""
+    """Passing control: OPTIONS /cal/ returns 200 OK with DAV Class 1 and Class 3 (RFC 4918 §18.3)."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     resp = await bridge.request("OPTIONS", "/cal/")
     assert resp.status == 200
-    assert "1" in _parse_csv_header(resp.header("DAV"))
+    dav_tokens = _parse_csv_header(resp.header("DAV"))
+    assert "1" in dav_tokens
+    assert "3" in dav_tokens
 
 
 @pytest.mark.spec_invariant("I-LOCK-001")
