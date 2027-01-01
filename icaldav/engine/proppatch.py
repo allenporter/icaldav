@@ -19,7 +19,6 @@ from icaldav.protocol import (
     CALDAV,
     CalDavError,
     CalDavProp,
-    ICalComponent,
     decode_supported_calendar_component_set,
 )
 from icaldav.webdav.engine.property_specs import (
@@ -29,9 +28,7 @@ from icaldav.webdav.engine.property_specs import (
 from icaldav.webdav.protocol.infoset import decode_plain_text_property_value
 from icaldav.webdav.store.types import PropertyTag
 
-SUPPORTED_CALENDAR_COMPONENTS: frozenset[str] = frozenset(
-    (*DEFAULT_SUPPORTED_COMPONENTS, ICalComponent.VFREEBUSY)
-)
+SUPPORTED_CALENDAR_COMPONENTS: frozenset[str] = frozenset(DEFAULT_SUPPORTED_COMPONENTS)
 
 _CALENDAR_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
 _CALENDAR_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)

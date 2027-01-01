@@ -15,4 +15,4 @@ pyyaml>=6.0
 
 aiohttp>=3.10.0
 aiosqlite>=0.22.0
-ical>=10.0.0
+ical>=16.1.0

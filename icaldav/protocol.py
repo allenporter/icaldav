@@ -66,7 +66,7 @@ class CalDavProp(StrEnum):
     """Calendar email addresses (mailto:...) identifying the user for scheduling. RFC 4791 §6.2.2."""
 
     SUPPORTED_CALENDAR_COMPONENT_SET = "supported-calendar-component-set"
-    """Supported iCalendar component types (VEVENT, VTODO, VJOURNAL) for calendar collections. RFC 4791 §5.2.3."""
+    """Supported iCalendar component types (VEVENT, VTODO, VJOURNAL, VFREEBUSY) for calendar collections. RFC 4791 §5.2.3."""
 
     SUPPORTED_CALENDAR_DATA = "supported-calendar-data"
     """Supported media types and versions for calendar object resources. RFC 4791 §5.2.4."""

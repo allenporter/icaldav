@@ -600,7 +600,7 @@ async def test_evaluate_principal_search(
 async def test_engine_supported_calendar_component_set_includes_vjournal(
     store: MemoryStore, p_store: MemoryPrincipalStore
 ) -> None:
-    """Calendar collections advertise VEVENT, VTODO, and VJOURNAL."""
+    """Calendar collections advertise VEVENT, VTODO, VJOURNAL, and VFREEBUSY."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
     comp_tag = PropertyTag(CALDAV, "supported-calendar-component-set")
@@ -618,6 +618,7 @@ async def test_engine_supported_calendar_component_set_includes_vjournal(
         "VEVENT",
         "VTODO",
         "VJOURNAL",
+        "VFREEBUSY",
     ]
 
 
