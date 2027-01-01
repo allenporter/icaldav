@@ -379,13 +379,19 @@ class WebDavClient(WebDavTransport):
         *,
         if_none_match: str | None = None,
         if_header: str | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
-        """Delete a resource or collection via HTTP DELETE (RFC 4918 §9.6)."""
-        headers: dict[str, str] = {}
+        """Delete a resource or collection via HTTP DELETE (RFC 4918 §9.6).
+
+        Optional custom `headers` are sent with the request; explicit `etag`,
+        `if_none_match`, and `if_header` preconditions take precedence over any
+        case-insensitive duplicates in `headers`.
+        """
+        req_headers = dict(headers) if headers else {}
         apply_precondition_headers(
-            headers, etag=etag, if_none_match=if_none_match, if_header=if_header
+            req_headers, etag=etag, if_none_match=if_none_match, if_header=if_header
         )
-        async with self.request(HttpMethod.DELETE, url, headers=headers):
+        async with self.request(HttpMethod.DELETE, url, headers=req_headers):
             pass
 
     async def _copy_or_move(

@@ -74,6 +74,12 @@ Fastmail, Nextcloud, and Baïkal do not serve CalDAV directly at `/`: pass `/dav
 
 Baïkal's interactive setup defaults to HTTP Digest authentication (`qop="auth"`). Use `DigestAuth(username, password)` from `icaldav.webdav.client.auth` against default Baïkal installs, or configure `dav_auth_type: 'Basic'` in `config/baikal.yaml` if you prefer HTTP Basic Auth (see `.github/workflows/live-interop.yaml` for a headless SQLite + Basic Auth setup).
 
+Nextcloud moves a deleted calendar collection to its trashbin by default rather than deleting it permanently—trashed calendars keep their IDs occupied and count toward per-user calendar limits. Pass `headers={"X-NC-CalDAV-No-Trashbin": "1"}` to `CalDavClient.delete_resource()` (or `WebDavClient.delete_resource()`) to bypass the trashbin and delete permanently:
+
+```python
+await client.delete_resource(calendar_url, headers={"X-NC-CalDAV-No-Trashbin": "1"})
+```
+
 ## Live Interop Verification
 
 GitHub Actions runs `tests/integration/test_caldav_interop.py` continuously against both Radicale and Baïkal (`ckulka/baikal:0.10.1-nginx`) via `./script/check-live-server`. That suite exercises `PROPFIND`, `PUT`, `GET`, `DELETE`, `calendar-query`, `calendar-multiget`, and `CalDavSyncManager` on both the default sync path (checking outcomes without pinning `SyncPath.RFC_6578` vs. `SyncPath.ETAG_DIFF`) and `force_full_sync=True` (asserting `SyncPath.ETAG_DIFF`). See [`tests/integration/README.md`](../tests/integration/README.md) for local commands.

@@ -84,6 +84,18 @@ def format_query_timestamp(dt: datetime | None, *, name: str) -> str | None:
     return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
+def coerce_query_timestamp(value: str | datetime, *, name: str) -> str:
+    """Normalize a raw UTC timestamp string or timezone-aware `datetime` for REPORT queries."""
+    if isinstance(value, str):
+        return value
+    formatted = format_query_timestamp(value, name=name)
+    if formatted is None:
+        raise ValueError(
+            f"{name} must be a non-empty string or timezone-aware datetime"
+        )
+    return formatted
+
+
 def format_time_range(
     start: datetime | None, end: datetime | None
 ) -> tuple[str | None, str | None]:

@@ -26,7 +26,7 @@ import aiohttp
 from icaldav.client import discovery
 from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CALDAV_ERROR_CLASSES, CalDavError
-from icaldav.client.resources import format_query_timestamp
+from icaldav.client.resources import coerce_query_timestamp
 from icaldav.engine.models import ReportResource
 from icaldav.engine.validation import apply_caldav_timezones
 from icaldav.protocol import (
@@ -93,18 +93,6 @@ def _normalize_supported_components(components: Sequence[str]) -> tuple[str, ...
     if not components:
         raise ValueError("supported_components must contain at least one component")
     return tuple(dict.fromkeys(normalize_component_name(raw) for raw in components))
-
-
-def _coerce_query_timestamp(value: str | datetime, *, name: str) -> str:
-    """Normalize a raw UTC timestamp string or timezone-aware `datetime` for REPORT queries."""
-    if isinstance(value, str):
-        return value
-    formatted = format_query_timestamp(value, name=name)
-    if formatted is None:
-        raise ValueError(
-            f"{name} must be a non-empty string or timezone-aware datetime"
-        )
-    return formatted
 
 
 def _parse_report_response_or_raise(content: bytes) -> list[ReportResource]:
@@ -389,10 +377,20 @@ class CalDavClient:
         *,
         if_none_match: str | None = None,
         if_header: str | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
-        """Delete a calendar resource via HTTP DELETE."""
+        """Delete a calendar resource via HTTP DELETE.
+
+        Optional custom `headers` are sent with the request; explicit `etag`,
+        `if_none_match`, and `if_header` preconditions take precedence over any
+        case-insensitive duplicates in `headers`.
+        """
         await self.webdav.delete_resource(
-            url, etag=etag, if_none_match=if_none_match, if_header=if_header
+            url,
+            etag=etag,
+            if_none_match=if_none_match,
+            if_header=if_header,
+            headers=headers,
         )
 
     async def copy_resource(
@@ -518,12 +516,12 @@ class CalDavClient:
         body = build_calendar_query_xml(
             component=component,
             time_start=(
-                _coerce_query_timestamp(time_start, name="time_start")
+                coerce_query_timestamp(time_start, name="time_start")
                 if time_start is not None
                 else None
             ),
             time_end=(
-                _coerce_query_timestamp(time_end, name="time_end")
+                coerce_query_timestamp(time_end, name="time_end")
                 if time_end is not None
                 else None
             ),
@@ -591,8 +589,8 @@ class CalDavClient:
         `datetime` values raise `ValueError`).
         """
         body = build_free_busy_query_xml(
-            time_start=_coerce_query_timestamp(time_start, name="time_start"),
-            time_end=_coerce_query_timestamp(time_end, name="time_end"),
+            time_start=coerce_query_timestamp(time_start, name="time_start"),
+            time_end=coerce_query_timestamp(time_end, name="time_end"),
         )
         headers: dict[str, str] = {
             HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
