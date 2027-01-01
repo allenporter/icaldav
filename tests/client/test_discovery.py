@@ -949,6 +949,134 @@ def test_ipv6_discovery_targets() -> None:
     assert fallback.url == "http://[::1]:8080/"
 
 
+async def test_discover_calendars_direct_public_calendar_share() -> None:
+    """Direct calendar collection URL returns that calendar without failing on 404 calendar-home-set."""
+    recorded: list[tuple[str, str, str | None]] = []
+
+    async def handle_share(request: web.Request) -> web.Response:
+        recorded.append((request.method, request.path, request.headers.get("Depth")))
+        root = ET.fromstring(await request.read())
+        assert root.find(f".//{{{DAV}}}current-user-principal") is not None
+        assert root.find(f".//{{{DAV}}}resourcetype") is not None
+        return _multistatus(
+            _prop_response(
+                "/remote.php/dav/public-calendars/tok123/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                "<d:displayname>Public Share</d:displayname>"
+                "<c:calendar-description>Shared schedule</c:calendar-description>"
+                "<d:current-user-principal><d:href>/remote.php/dav/principals/system/system/</d:href></d:current-user-principal>",
+            )
+        )
+
+    async def handle_system_principal(request: web.Request) -> web.Response:
+        recorded.append((request.method, request.path, request.headers.get("Depth")))
+        return web.Response(status=404)
+
+    app = web.Application()
+    app.router.add_route(
+        "PROPFIND", "/remote.php/dav/public-calendars/tok123", handle_share
+    )
+    app.router.add_route(
+        "PROPFIND",
+        "/remote.php/dav/principals/system/system/",
+        handle_system_principal,
+    )
+
+    async with _client_for(app) as (client, base):
+        calendars = await client.discover_calendars(
+            f"{base}/remote.php/dav/public-calendars/tok123"
+        )
+        assert calendars == [
+            CalendarInfo(
+                url=f"{base}/remote.php/dav/public-calendars/tok123/",
+                displayname="Public Share",
+                description="Shared schedule",
+            )
+        ]
+        assert recorded == [
+            ("PROPFIND", "/remote.php/dav/public-calendars/tok123", "0")
+        ]
+
+
+@pytest.mark.parametrize(
+    ("ok_extra", "err_extra"),
+    [
+        (
+            "<d:current-user-principal><d:unauthenticated/></d:current-user-principal>",
+            "",
+        ),
+        ("", "<d:current-user-principal/>"),
+    ],
+    ids=["unauthenticated-principal", "absent-principal"],
+)
+async def test_discover_calendars_direct_calendar_without_principal_and_with_redirect(
+    ok_extra: str, err_extra: str
+) -> None:
+    """Direct calendar URLs work after redirects when current-user-principal is unauthenticated or 404."""
+
+    async def handle_redirect(request: web.Request) -> web.Response:
+        return web.Response(
+            status=301,
+            headers={"Location": "/public/share/"},
+        )
+
+    async def handle_share(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/public/share/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                f"<d:displayname>Team</d:displayname>{ok_extra}",
+                err_xml=err_extra,
+            )
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/public/share", handle_redirect)
+    app.router.add_route("PROPFIND", "/public/share/", handle_share)
+
+    async with _client_for(app) as (client, base):
+        assert await client.discover_calendars(f"{base}/public/share") == [
+            CalendarInfo(url=f"{base}/public/share/", displayname="Team")
+        ]
+
+
+@pytest.mark.parametrize(
+    "resourcetype_xml",
+    [
+        "<d:resourcetype><d:collection/></d:resourcetype>",
+        "<d:resourcetype><c:calendar/></d:resourcetype>",
+        '<d:resourcetype><d:collection/><x:calendar xmlns:x="urn:other"/></d:resourcetype>',
+    ],
+    ids=["plain-collection", "missing-collection", "spoofed-calendar-tag"],
+)
+async def test_discover_calendars_does_not_short_circuit_non_calendar_target(
+    resourcetype_xml: str,
+) -> None:
+    """Only exact DAV:collection + CALDAV:calendar targets bypass calendar-home-set discovery."""
+
+    async def handle_target(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/target/",
+                resourcetype_xml
+                + "<d:current-user-principal><d:href>/principals/alice/</d:href></d:current-user-principal>",
+            )
+        )
+
+    async def handle_principal(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response("/principals/alice/", "", err_xml="<c:calendar-home-set/>")
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/target/", handle_target)
+    app.router.add_route("PROPFIND", "/principals/alice/", handle_principal)
+
+    async with _client_for(app) as (client, base):
+        with pytest.raises(CalDavError, match="CALDAV:calendar-home-set"):
+            await client.discover_calendars(f"{base}/target/")
+
+
 def test_resolve_discovery_url_rejects_https_downgrade_and_strips_fragment() -> None:
     """Server-supplied HTTP targets fail under require_https, control chars fail, and fragments are stripped."""
     with pytest.raises(CalDavError, match="HTTPS downgrade"):

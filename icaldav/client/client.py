@@ -285,7 +285,7 @@ class CalDavClient:
         return await discovery.list_calendars(self.webdav, calendar_home_url)
 
     async def discover_calendars(self, url: str) -> list[CalendarInfo]:
-        """Run full HTTP CalDAV autodiscovery from a server URL to calendar listings."""
+        """Run CalDAV autodiscovery, or return `url` directly if it is a calendar collection."""
         return await discovery.discover_calendars(self.webdav, url)
 
     async def propfind(

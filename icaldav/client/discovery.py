@@ -24,6 +24,18 @@ _MAX_REDIRECTS = 10
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _WELL_KNOWN_CALDAV_PATH = WELL_KNOWN_CALDAV
 
+_PRINCIPAL_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
+_CALENDAR_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
+_CALENDAR_PROPS: tuple[PropertyTag, ...] = (
+    PropertyTag(DAV, DavProp.RESOURCETYPE),
+    PropertyTag(DAV, DavProp.DISPLAYNAME),
+    _CALENDAR_DESCRIPTION_TAG,
+    PropertyTag(CALDAV, CalDavProp.MIN_DATE_TIME),
+    PropertyTag(CALDAV, CalDavProp.MAX_DATE_TIME),
+    PropertyTag(CALDAV, CalDavProp.MAX_INSTANCES),
+    PropertyTag(CALDAV, CalDavProp.MAX_ATTENDEES_PER_INSTANCE),
+)
+
 type _Origin = tuple[str, str, int]
 type _UrlKey = tuple[_Origin, str, str]
 
@@ -194,6 +206,28 @@ def _get_ok_prop(item: PropfindItem, prop_tag: PropertyTag) -> Any:
     return None
 
 
+def _calendar_info_from_item(
+    item: PropfindItem, final_target: _ValidatedUrl, *, require_https: bool
+) -> tuple[_UrlKey, CalendarInfo]:
+    """Resolve a calendar `PropfindItem` into its deduplication key and `CalendarInfo`."""
+    cal_target = _resolve_discovery_url(
+        final_target.url, item.href, require_https=require_https
+    )
+    raw_desc = _get_ok_prop(item, _CALENDAR_DESCRIPTION_TAG)
+    return (
+        cal_target.key,
+        CalendarInfo(
+            url=cal_target.url,
+            displayname=item.displayname or None,
+            description=raw_desc if isinstance(raw_desc, str) and raw_desc else None,
+            min_date_time=item.min_date_time,
+            max_date_time=item.max_date_time,
+            max_instances=item.max_instances,
+            max_attendees_per_instance=item.max_attendees_per_instance,
+        ),
+    )
+
+
 def _next_redirect_url(
     resp: aiohttp.ClientResponse,
     current_url: str,
@@ -272,11 +306,11 @@ class _DiscoverySession:
             f"Discovery PROPFIND exceeded max redirects ({_MAX_REDIRECTS})"
         )
 
-    async def discover_principal(self, target_url: _ValidatedUrl) -> _ValidatedUrl:
-        """Probe well-known/context path and return the resolved principal URL."""
+    async def _probe_initial(
+        self, target_url: _ValidatedUrl, props: Sequence[PropertyTag]
+    ) -> tuple[PropfindItem, _ValidatedUrl]:
+        """Probe well-known/context path (falling back to `/` on initial-origin 404/405)."""
         initial, fallback = _discovery_targets(target_url)
-        principal_tag = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
-        props = [principal_tag]
         try:
             items, final_target = await self._propfind_follow_redirects(
                 initial, props, depth=0
@@ -295,8 +329,13 @@ class _DiscoverySession:
             items, final_target = await self._propfind_follow_redirects(
                 fallback, props, depth=0
             )
-        item = _select_propfind_item(items, final_target)
-        raw_principal = _get_ok_prop(item, principal_tag)
+        return _select_propfind_item(items, final_target), final_target
+
+    def _extract_principal(
+        self, item: PropfindItem, final_target: _ValidatedUrl
+    ) -> _ValidatedUrl:
+        """Validate `DAV:current-user-principal` from `item` and advance session state."""
+        raw_principal = _get_ok_prop(item, _PRINCIPAL_TAG)
         if raw_principal is None:
             raise CalDavError(
                 f"Server did not return DAV:current-user-principal at {final_target.url}"
@@ -311,13 +350,18 @@ class _DiscoverySession:
         self._state = self._state.advance(principal.origin)
         return principal
 
+    async def discover_principal(self, target_url: _ValidatedUrl) -> _ValidatedUrl:
+        """Probe well-known/context path and return the resolved principal URL."""
+        item, final_target = await self._probe_initial(target_url, (_PRINCIPAL_TAG,))
+        return self._extract_principal(item, final_target)
+
     async def discover_calendar_homes(
         self, principal: _ValidatedUrl
     ) -> list[_ValidatedUrl]:
         """Query `CALDAV:calendar-home-set` on `principal` and return deduplicated URLs."""
         home_set_tag = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
         items, final_target = await self._propfind_follow_redirects(
-            principal, [home_set_tag], depth=0
+            principal, (home_set_tag,), depth=0
         )
         item = _select_propfind_item(items, final_target)
         raw_homes = _get_ok_prop(item, home_set_tag)
@@ -340,47 +384,44 @@ class _DiscoverySession:
         self, calendar_home: _ValidatedUrl
     ) -> list[tuple[_UrlKey, CalendarInfo]]:
         """List deduplicated calendar collections at `calendar_home` via `Depth: 1` PROPFIND."""
-        desc_tag = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
-        props = [
-            PropertyTag(DAV, DavProp.RESOURCETYPE),
-            PropertyTag(DAV, DavProp.DISPLAYNAME),
-            desc_tag,
-            PropertyTag(CALDAV, CalDavProp.MIN_DATE_TIME),
-            PropertyTag(CALDAV, CalDavProp.MAX_DATE_TIME),
-            PropertyTag(CALDAV, CalDavProp.MAX_INSTANCES),
-            PropertyTag(CALDAV, CalDavProp.MAX_ATTENDEES_PER_INSTANCE),
-        ]
         items, final_target = await self._propfind_follow_redirects(
-            calendar_home, props, depth=1
+            calendar_home, _CALENDAR_PROPS, depth=1
         )
         calendars: list[tuple[_UrlKey, CalendarInfo]] = []
         seen_keys: set[_UrlKey] = set()
         for item in items:
             if not (item.is_collection and item.is_calendar):
                 continue
-            cal_target = _resolve_discovery_url(
-                final_target.url, item.href, require_https=self._state.require_https
+            key, cal = _calendar_info_from_item(
+                item, final_target, require_https=self._state.require_https
             )
-            if cal_target.key in seen_keys:
+            if key in seen_keys:
                 continue
-            seen_keys.add(cal_target.key)
-            raw_desc = _get_ok_prop(item, desc_tag)
-            calendars.append(
-                (
-                    cal_target.key,
-                    CalendarInfo(
-                        url=cal_target.url,
-                        displayname=item.displayname or None,
-                        description=(
-                            raw_desc if isinstance(raw_desc, str) and raw_desc else None
-                        ),
-                        min_date_time=item.min_date_time,
-                        max_date_time=item.max_date_time,
-                        max_instances=item.max_instances,
-                        max_attendees_per_instance=item.max_attendees_per_instance,
-                    ),
-                )
+            seen_keys.add(key)
+            calendars.append((key, cal))
+        return calendars
+
+    async def discover_calendars(self, target_url: _ValidatedUrl) -> list[CalendarInfo]:
+        """Discover calendars from a server URL, short-circuiting direct calendar collections."""
+        # Request calendar props alongside current-user-principal so direct/public calendar
+        # shares resolve in one round trip without querying a missing calendar-home-set.
+        item, final_target = await self._probe_initial(
+            target_url, (_PRINCIPAL_TAG, *_CALENDAR_PROPS)
+        )
+        if item.is_collection and item.is_calendar:
+            _, cal = _calendar_info_from_item(
+                item, final_target, require_https=self._state.require_https
             )
+            return [cal]
+        principal = self._extract_principal(item, final_target)
+        homes = await self.discover_calendar_homes(principal)
+        calendars: list[CalendarInfo] = []
+        seen_keys: set[_UrlKey] = set()
+        for home in homes:
+            for key, cal in await self.list_calendars(home):
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    calendars.append(cal)
         return calendars
 
 
@@ -412,15 +453,10 @@ async def list_calendars(
 async def discover_calendars(
     transport: WebDavTransport, url: str
 ) -> list[CalendarInfo]:
-    """Run full HTTP CalDAV autodiscovery from a server URL to calendar listings."""
+    """Run CalDAV autodiscovery from a server URL, or return a direct calendar collection.
+
+    When `url` itself identifies a calendar collection (`DAV:collection` and
+    `CALDAV:calendar`), returns that calendar without querying `CALDAV:calendar-home-set`.
+    """
     target, session = _DiscoverySession.start(transport, url)
-    principal = await session.discover_principal(target)
-    homes = await session.discover_calendar_homes(principal)
-    calendars: list[CalendarInfo] = []
-    seen_keys: set[_UrlKey] = set()
-    for home in homes:
-        for key, cal in await session.list_calendars(home):
-            if key not in seen_keys:
-                seen_keys.add(key)
-                calendars.append(cal)
-    return calendars
+    return await session.discover_calendars(target)
