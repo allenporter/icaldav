@@ -23,6 +23,7 @@ from ical.types import Range, RecurrenceId
 
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import ICalComponent, ICalParam
+from icaldav.webdav.client.redirects import is_trusted_partition_origin
 from icaldav.webdav.engine.paths import (
     format_origin,
     normalized_origin,
@@ -131,13 +132,36 @@ def parse_collection_url(collection_url: str) -> tuple[str, Origin | None, str]:
     return path, None, path
 
 
+def _normalize_resource_origin(
+    joined: str,
+    joined_path: str,
+    joined_origin: Origin | None,
+    origin: Origin,
+    raw_href: str,
+) -> str:
+    """Validate `joined_origin` against `origin`, rewriting trusted partition hrefs onto `origin`."""
+    if joined_origin == origin:
+        return joined
+    if joined_origin is None or not is_trusted_partition_origin(origin, joined_origin):
+        raise CalDavError(
+            f"Resource href {raw_href!r} resolves outside collection origin"
+        )
+    # Rewrite mixed partition/front-door hrefs onto the collection origin so
+    # returned URLs stay within collection_url and avoid extra redirects.
+    return f"{format_origin(*origin)}{joined_path}"
+
+
 def resolve_resource_url(
     collection_url: str,
     origin: Origin | None,
     collection_path: str,
     raw_href: str,
 ) -> str:
-    """Resolve a server- or caller-supplied href strictly within a calendar collection."""
+    """Resolve a server- or caller-supplied href strictly within a calendar collection.
+
+    Mixed Apple iCloud HTTPS:443 front-door (`caldav.icloud.com`) and partition
+    (`pNN-caldav.icloud.com`) hrefs are accepted and rewritten onto `origin`.
+    """
     parsed_raw = parse_safe_href(raw_href)
     if parsed_raw is None:
         raise CalDavError(f"Invalid resource href: {raw_href!r}")
@@ -156,16 +180,14 @@ def resolve_resource_url(
         parsed_joined.path, allow_empty=False
     ):
         raise CalDavError(f"Invalid resolved resource URL: {joined!r}")
-    if origin is not None and (
-        normalized_origin(
+    path = parsed_joined.path
+    if origin is not None:
+        joined_origin = normalized_origin(
             parsed_joined.scheme, parsed_joined.hostname, parsed_joined.port
         )
-        != origin
-    ):
-        raise CalDavError(
-            f"Resource href {raw_href!r} resolves outside collection origin"
+        joined = _normalize_resource_origin(
+            joined, path, joined_origin, origin, raw_href
         )
-    path = parsed_joined.path
     if not path.startswith(collection_path):
         raise CalDavError(
             f"Resource href {raw_href!r} resolves outside collection {collection_path!r}"

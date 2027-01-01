@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterable, Callable, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack
@@ -31,7 +32,50 @@ _CROSS_ORIGIN_STRIP_HEADERS: frozenset[str] = frozenset(
         "destination",
     }
 )
+_PARTITION_STRIP_HEADERS: frozenset[str] = _CROSS_ORIGIN_STRIP_HEADERS - {
+    "authorization"
+}
 _BODY_HEADERS: frozenset[str] = frozenset({"content-length", "content-type"})
+_ICLOUD_CANONICAL_HOST = "caldav.icloud.com"
+_ICLOUD_PARTITION_HOST_RE = re.compile(r"p[0-9]+-caldav\.icloud\.com")
+
+
+def _is_icloud_caldav_origin(origin: tuple[str, str, int]) -> bool:
+    """Return True if `origin` is Apple iCloud's HTTPS CalDAV front door or partition."""
+    scheme, host, port = origin
+    if scheme.lower() != "https" or port != 443:
+        return False
+    norm_host = host.lower()
+    return (
+        norm_host == _ICLOUD_CANONICAL_HOST
+        or _ICLOUD_PARTITION_HOST_RE.fullmatch(norm_host) is not None
+    )
+
+
+def is_trusted_partition_origin(
+    source: tuple[str, str, int],
+    target: tuple[str, str, int],
+) -> bool:
+    """Return True when `source` and `target` are distinct hosts in the same HTTPS partition group.
+
+    Allows Apple iCloud's CalDAV front door (`caldav.icloud.com`) and partition
+    hosts (`pNN-caldav.icloud.com`) to interoperate over HTTPS on port 443 without
+    weakening cross-origin checks for arbitrary hosts, other ports, or plain HTTP.
+    """
+    norm_source = (source[0].lower(), source[1].lower(), source[2])
+    norm_target = (target[0].lower(), target[1].lower(), target[2])
+    return (
+        norm_source != norm_target
+        and _is_icloud_caldav_origin(norm_source)
+        and _is_icloud_caldav_origin(norm_target)
+    )
+
+
+def _is_digest_auth(name: str, value: str) -> bool:
+    if name.lower() != "authorization":
+        return False
+    parts = value.lstrip().lower().split(None, 1)
+    return bool(parts and parts[0] == "digest")
 
 
 def has_header(headers: Mapping[str, str], name: str) -> bool:
@@ -99,23 +143,23 @@ def _prepare_redirect_hop(
     data: bytes | str | AsyncIterable[bytes] | None,
     *,
     cross_origin: bool,
+    trusted_partition: bool,
 ) -> tuple[str, dict[str, str], bytes | str | AsyncIterable[bytes] | None]:
     next_headers = (
-        drop_headers(headers, _CROSS_ORIGIN_STRIP_HEADERS)
+        drop_headers(
+            headers,
+            _PARTITION_STRIP_HEADERS
+            if trusted_partition
+            else _CROSS_ORIGIN_STRIP_HEADERS,
+        )
         if cross_origin
-        else {
-            # Drop URI/method-bound Digest headers on same-origin hops so the target re-challenges cleanly.
-            k: v
-            for k, v in headers.items()
-            if not (
-                k.lower() == "authorization"
-                and v.lstrip().lower().startswith("digest ")
-            )
-        }
+        else headers
     )
+    # Drop URI/method-bound Digest headers when forwarding auth so the target re-challenges cleanly.
+    next_headers = {k: v for k, v in next_headers.items() if not _is_digest_auth(k, v)}
     if status == 303 or (status in (301, 302) and method.upper() == "POST"):
         return HttpMethod.GET, drop_headers(next_headers, _BODY_HEADERS), None
-    if cross_origin and data is not None:
+    if cross_origin and not trusted_partition and data is not None:
         raise WebDavRedirectError(
             f"Refusing to replay request body across cross-origin {status} redirect"
         )
@@ -177,12 +221,18 @@ async def send_with_safe_redirects(
                 cur_url, location, require_https=require_https
             )
             cross_origin = cur_origin is None or next_origin != cur_origin
+            trusted_partition = (
+                cur_origin is not None
+                and cross_origin
+                and is_trusted_partition_origin(cur_origin, next_origin)
+            )
             cur_method, cur_headers, cur_data = _prepare_redirect_hop(
                 resp.status,
                 cur_method,
                 cur_headers,
                 cur_data,
                 cross_origin=cross_origin,
+                trusted_partition=trusted_partition,
             )
             cur_url = next_url
             cur_origin = next_origin
