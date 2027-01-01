@@ -9,7 +9,7 @@ from datetime import tzinfo
 from zoneinfo import ZoneInfo, available_timezones
 
 from ical.calendar import Calendar
-from ical.calendar_stream import IcsCalendarStream
+from ical.calendar_stream import EncodeOptions, IcsCalendarStream
 from ical.compat import CompatOptions
 from ical.exceptions import CalendarError
 from ical.parse_context import with_compat_options
@@ -34,6 +34,7 @@ _MEDIA_TYPE_RE = re.compile(
 )
 _PARAM_RE = re.compile(rf"\s*;\s*({_HTTP_TOKEN})=({_PARAM_VALUE})")
 _ALLOWED_CHARSETS = frozenset({"utf-8", "us-ascii", "ascii"})
+_CRLF_OPTIONS = EncodeOptions(crlf=True)
 
 
 def _extract_content_type_charsets(params_text: str) -> list[str] | None:
@@ -325,7 +326,9 @@ def build_calendar_timezone_ics(tzid: str) -> str:
         raise InvalidCalendarTimezoneIdError(
             f"Unsupported time zone identifier {tzid!r}: {err}"
         ) from err
-    return IcsCalendarStream.calendar_to_ics(Calendar(timezones=[tz]))
+    return IcsCalendarStream.calendar_to_ics(
+        Calendar(timezones=[tz]), options=_CRLF_OPTIONS
+    )
 
 
 def _parse_calendar_timezone_model(ics_data: str) -> Timezone:
@@ -423,7 +426,7 @@ def apply_caldav_timezones(ics_data: str, *, include_timezones: bool | None) -> 
         if len(kept) == len(vcal.components):
             return ics_data
         vcal.components = kept
-        return encode_content([vcal])
+        return encode_content([vcal], options=_CRLF_OPTIONS)
 
     defined_tzids = {
         tzid
@@ -444,4 +447,4 @@ def apply_caldav_timezones(ics_data: str, *, include_timezones: bool | None) -> 
         if tz_vcal is not None:
             synthesized.extend(tz_vcal.components)
     vcal.components = [*synthesized, *vcal.components]
-    return encode_content([vcal])
+    return encode_content([vcal], options=_CRLF_OPTIONS)
