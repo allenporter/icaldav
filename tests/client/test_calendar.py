@@ -1,5 +1,7 @@
 """Loopback and unit tests for stateless `CalDavCalendar` helpers."""
 
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from unittest.mock import patch
@@ -17,10 +19,12 @@ from ical.types import Range, Recur
 from icaldav.client.calendar import CalDavCalendar, CalendarItem
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
+    CalDavAuthError,
     CalDavError,
     CalDavNeedPrivilegesError,
     CalDavNotFoundError,
     CalDavPreconditionError,
+    CalDavUnsupportedReportError,
 )
 from icaldav.client.resources import (
     build_new_resource,
@@ -1100,3 +1104,333 @@ async def test_stateless_edit_and_delete_propagate_non_404_http_errors() -> None
         with pytest.raises(aiohttp.ClientResponseError) as del_err:
             await cal.delete_event("u1", href=f"{url}ev.ics", etag='"e1"')
         assert del_err.value.status == 500
+
+
+def _event_ics(uid: str, summary: str = "Test") -> str:
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        f"BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260601T090000Z\r\n"
+        "DTSTART:20260601T090000Z\r\nDTEND:20260601T100000Z\r\n"
+        f"SUMMARY:{summary}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+
+def _todo_ics(uid: str, summary: str = "Task") -> str:
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        f"BEGIN:VTODO\r\nUID:{uid}\r\nDTSTAMP:20260601T090000Z\r\n"
+        f"SUMMARY:{summary}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+    )
+
+
+def _report_multistatus(entries: list[tuple[str, str, str]]) -> str:
+    responses = "".join(
+        "<D:response>"
+        f"<D:href>{href}</D:href>"
+        '<D:propstat><D:prop><D:getetag>"'
+        f"{etag}"
+        '"</D:getetag>'
+        f"<C:calendar-data>{ics}</C:calendar-data></D:prop>"
+        "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+        for href, etag, ics in entries
+    )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        f"{responses}</D:multistatus>"
+    )
+
+
+@asynccontextmanager
+async def _uid_fallback_calendar(
+    handle_report: Callable[[web.Request], Awaitable[web.Response]],
+    handle_get: Callable[[web.Request], Awaitable[web.Response]],
+    *,
+    handle_put: Callable[[web.Request], Awaitable[web.Response]] | None = None,
+    handle_delete: Callable[[web.Request], Awaitable[web.Response]] | None = None,
+) -> AsyncGenerator[CalDavCalendar]:
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    app.router.add_get("/work/{name}", handle_get)
+    if handle_put is not None:
+        app.router.add_put("/work/{name}", handle_put)
+    if handle_delete is not None:
+        app.router.add_delete("/work/{name}", handle_delete)
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        yield CalDavCalendar(client, str(server.make_url("/work/")))
+
+
+def _uid_412_scan_report(
+    entries: list[tuple[str, str, str]],
+    requests: list[tuple[str, str, bool]],
+) -> Callable[[web.Request], Awaitable[web.Response]]:
+    async def handle_report(request: web.Request) -> web.Response:
+        has_uid_filter = 'prop-filter name="UID"' in await request.text()
+        requests.append((request.method, request.path, has_uid_filter))
+        if has_uid_filter:
+            return web.Response(status=412, text="Precondition Failed")
+        return web.Response(
+            status=207,
+            text=_report_multistatus(entries),
+            content_type="application/xml",
+        )
+
+    return handle_report
+
+
+async def test_get_event_compliant_uid_query_sends_no_extra_requests() -> None:
+    """Compliant servers returning UID calendar-query results incur zero GET or scan requests."""
+    requests: list[tuple[str, str]] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        assert 'prop-filter name="UID"' in await request.text()
+        requests.append((request.method, request.path))
+        return web.Response(
+            status=207,
+            text=_report_multistatus(
+                [("/work/other-name.ics", "e1", _event_ics("u1"))]
+            ),
+            content_type="application/xml",
+        )
+
+    async def handle_get(request: web.Request) -> web.Response:
+        requests.append((request.method, request.path))
+        return web.Response(status=500)
+
+    async with _uid_fallback_calendar(handle_report, handle_get) as cal:
+        item = await cal.get_event("u1")
+
+    assert item is not None
+    assert item.item.uid == "u1"
+    assert item.etag == "e1"
+    assert requests == [("REPORT", "/work/")]
+
+
+@pytest.mark.parametrize(
+    ("status_body", "uid", "expected_get_path"),
+    [
+        ("", "ev-1", "/work/ev-1.ics"),
+        (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            "<C:supported-filter/></D:error>",
+            "ev 1?a#b",
+            "/work/ev%201%3Fa%23b.ics",
+        ),
+    ],
+)
+async def test_uid_query_412_falls_back_to_quoted_uid_get(
+    status_body: str, uid: str, expected_get_path: str
+) -> None:
+    """HTTP 412 on UID calendar-query probes GET <quoted-uid>.ics without scanning."""
+    requests: list[tuple[str, str]] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        requests.append((request.method, request.raw_path))
+        return web.Response(
+            status=412,
+            text=status_body,
+            content_type="application/xml" if status_body else "text/plain",
+        )
+
+    async def handle_get(request: web.Request) -> web.Response:
+        requests.append((request.method, request.raw_path))
+        return web.Response(
+            text=_event_ics(uid, "Direct Hit"),
+            content_type="text/calendar",
+            headers={"ETag": '"direct-1"'},
+        )
+
+    async with _uid_fallback_calendar(handle_report, handle_get) as cal:
+        item = await cal.get_event(uid)
+
+    assert item is not None
+    assert item.item.uid == uid
+    assert item.item.summary == "Direct Hit"
+    assert item.etag == "direct-1"
+    assert requests == [("REPORT", "/work/"), ("GET", expected_get_path)]
+
+
+@pytest.mark.parametrize(
+    ("probe_status", "probe_body"),
+    [
+        (404, ""),
+        (200, _event_ics("different-uid")),
+        (200, _todo_ics("target-1")),
+        (200, "<html>not ical</html>"),
+    ],
+    ids=["404", "mismatched-uid", "mismatched-component", "non-icalendar"],
+)
+async def test_uid_query_412_falls_back_to_collection_scan(
+    probe_status: int, probe_body: str
+) -> None:
+    """HTTP 412 followed by 404 or mismatched 200 GET scans the collection for exact UID."""
+    requests: list[tuple[str, str, bool]] = []
+    handle_report = _uid_412_scan_report(
+        [
+            ("/work/sub.ics", "e-sub", _event_ics("target-100", "Substring")),
+            ("/work/todo.ics", "e-todo", _todo_ics("target-1", "Wrong Type")),
+            ("/work/random.ics", "e-real", _event_ics("target-1", "Real Match")),
+        ],
+        requests,
+    )
+
+    async def handle_get(request: web.Request) -> web.Response:
+        requests.append((request.method, request.path, False))
+        return web.Response(
+            status=probe_status,
+            text=probe_body,
+            content_type="text/calendar",
+            headers={"ETag": '"wrong"'},
+        )
+
+    async with _uid_fallback_calendar(handle_report, handle_get) as cal:
+        url = cal.collection_url
+        item = await cal.get_event("target-1")
+        missing = await cal.get_event("absent-uid")
+
+    assert item is not None
+    assert item.href == f"{url}random.ics"
+    assert item.item.summary == "Real Match"
+    assert item.etag == "e-real"
+    assert missing is None
+    assert requests == [
+        ("REPORT", "/work/", True),
+        ("GET", "/work/target-1.ics", False),
+        ("REPORT", "/work/", False),
+        ("REPORT", "/work/", True),
+        ("GET", "/work/absent-uid.ics", False),
+        ("REPORT", "/work/", False),
+    ]
+
+
+async def test_uid_query_412_unsafe_uid_skips_direct_get_probe() -> None:
+    """UIDs with encoded path separators skip GET probing and scan the collection directly."""
+    requests: list[tuple[str, str, bool]] = []
+    handle_report = _uid_412_scan_report(
+        [("/work/mapped.ics", "e1", _event_ics("team/sync-1", "Slash UID"))],
+        requests,
+    )
+
+    async def handle_get(request: web.Request) -> web.Response:
+        requests.append((request.method, request.raw_path, False))
+        return web.Response(status=400)
+
+    async with _uid_fallback_calendar(handle_report, handle_get) as cal:
+        item = await cal.get_event("team/sync-1")
+
+    assert item is not None
+    assert item.item.uid == "team/sync-1"
+    assert requests == [
+        ("REPORT", "/work/", True),
+        ("REPORT", "/work/", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "content_type", "exc_type"),
+    [
+        (401, "Unauthorized", "text/plain", CalDavAuthError),
+        (403, "Forbidden", "text/plain", CalDavAuthError),
+        (
+            403,
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<D:error xmlns:D="DAV:"><D:supported-report/></D:error>',
+            "application/xml",
+            CalDavPreconditionError,
+        ),
+        (
+            412,
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<D:error xmlns:D="DAV:"><D:supported-report/></D:error>',
+            "application/xml",
+            CalDavUnsupportedReportError,
+        ),
+        (500, "Server Error", "text/plain", aiohttp.ClientResponseError),
+    ],
+)
+async def test_uid_query_non_fallback_errors_propagate(
+    status: int,
+    body: str,
+    content_type: str,
+    exc_type: type[Exception],
+) -> None:
+    """Auth, non-412/unrelated precondition, and 5xx errors propagate without fallback."""
+    requests: list[tuple[str, str]] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        requests.append((request.method, request.path))
+        return web.Response(status=status, text=body, content_type=content_type)
+
+    async def handle_get(request: web.Request) -> web.Response:
+        requests.append((request.method, request.path))
+        return web.Response(status=200)
+
+    async with _uid_fallback_calendar(handle_report, handle_get) as cal:
+        with pytest.raises(exc_type):
+            await cal.get_event("u1")
+
+    assert requests == [("REPORT", "/work/")]
+
+
+@pytest.mark.parametrize(
+    ("status", "exc_type"),
+    [(403, CalDavAuthError), (500, aiohttp.ClientResponseError)],
+)
+async def test_uid_query_412_probe_non_404_error_propagates(
+    status: int, exc_type: type[Exception]
+) -> None:
+    """Non-404 errors from the direct <uid>.ics GET probe propagate without scanning."""
+    requests: list[tuple[str, str]] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        requests.append((request.method, request.path))
+        return web.Response(status=412)
+
+    async def handle_get(request: web.Request) -> web.Response:
+        requests.append((request.method, request.path))
+        return web.Response(status=status)
+
+    async with _uid_fallback_calendar(handle_report, handle_get) as cal:
+        with pytest.raises(exc_type):
+            await cal.get_event("u1")
+
+    assert requests == [("REPORT", "/work/"), ("GET", "/work/u1.ics")]
+
+
+async def test_uid_query_412_fallback_supports_edit_and_delete() -> None:
+    """edit_event and delete_event without href succeed via the 412 -> <uid>.ics fallback."""
+    ics_state = {"body": _event_ics("u1", "Original"), "etag": "e1"}
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        return web.Response(status=412)
+
+    async def handle_get(_request: web.Request) -> web.Response:
+        return web.Response(
+            text=ics_state["body"],
+            content_type="text/calendar",
+            headers={"ETag": f'"{ics_state["etag"]}"'},
+        )
+
+    async def handle_put(request: web.Request) -> web.Response:
+        assert request.headers["If-Match"] == f'"{ics_state["etag"]}"'
+        ics_state["body"] = await request.text()
+        ics_state["etag"] = "e2"
+        return web.Response(status=204, headers={"ETag": '"e2"'})
+
+    async def handle_delete(request: web.Request) -> web.Response:
+        assert request.headers["If-Match"] == f'"{ics_state["etag"]}"'
+        return web.Response(status=204)
+
+    async with _uid_fallback_calendar(
+        handle_report, handle_get, handle_put=handle_put, handle_delete=handle_delete
+    ) as cal:
+        edited = await cal.edit_event("u1", Event(summary="Updated"))
+        assert edited.href == f"{cal.collection_url}u1.ics"
+        assert edited.etag == "e2"
+        assert edited.item.summary == "Updated"
+        await cal.delete_event("u1")
