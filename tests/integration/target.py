@@ -79,6 +79,7 @@ class CalDavTarget:
 
     name: str
     client: CalDavClient
+    base_url: str
     collection_url: str
     collection_path: str
 
@@ -126,9 +127,11 @@ class InProcessCalDavTarget:
             self._client = CalDavClient(session=self._http_client.session)
             await self._client.__aenter__()
             collection_url = str(self._server.make_url(collection_path))
+            base_url = str(self._server.make_url("/")).rstrip("/")
             return CalDavTarget(
                 name=f"icaldav-{self._backend}",
                 client=self._client,
+                base_url=base_url,
                 collection_url=collection_url,
                 collection_path=collection_path,
             )
@@ -195,6 +198,7 @@ class ExternalCalDavTarget:
             return CalDavTarget(
                 name="live",
                 client=self._client,
+                base_url=self._config.base_url,
                 collection_url=collection_url,
                 collection_path=collection_path,
             )

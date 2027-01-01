@@ -319,7 +319,9 @@ class CalDavClient:
     ) -> tuple[str, str]:
         """Fetch raw iCalendar content and ETag from a calendar resource URL via HTTP GET."""
         headers: dict[str, str] = {
-            HttpHeader.ACCEPT: f"{CALENDAR_CONTENT_TYPE}, {MediaType.TEXT_PLAIN}, */*"
+            HttpHeader.ACCEPT: (
+                f"{CALENDAR_CONTENT_TYPE}, {MediaType.TEXT_PLAIN};q=0.8, */*;q=0.5"
+            )
         }
         _apply_timezones_header(headers, include_timezones)
         async with self.webdav.request(

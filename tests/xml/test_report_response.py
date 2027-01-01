@@ -451,6 +451,12 @@ def test_parse_sync_collection_page_507_structure(
             None,
             [],
         ),
+        (
+            "<d:href>/dav/cal/admin%40example.org/work/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            "http://example.com/dav/cal/admin@example.org/work/",
+            ["/dav/cal/admin%40example.org/work/del.ics"],
+        ),
     ],
 )
 def test_parse_sync_collection_page_deleted_hrefs(
