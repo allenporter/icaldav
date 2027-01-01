@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 import aiohttp
 import pytest
@@ -14,8 +15,10 @@ from icaldav.client.client import CalDavClient
 from icaldav.client.discovery import (
     CalendarInfo,
     _discovery_targets,
+    _DiscoveryState,
     _parse_http_url,
     _resolve_discovery_url,
+    _select_propfind_item,
 )
 from icaldav.client.exceptions import (
     CalDavAuthError,
@@ -28,9 +31,11 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import MemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.client.auth import AuthProvider, BasicAuth
+from icaldav.webdav.client.redirects import url_origin
 from icaldav.webdav.protocol import DAV
 from icaldav.webdav.server.auth import dict_basic_verifier
 from icaldav.webdav.store.types import CollectionPath
+from icaldav.xml.propfind import PropfindItem
 
 _MULTISTATUS_NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
 
@@ -190,6 +195,119 @@ async def test_discover_calendars_follows_redirects_preserving_propfind(
             ("PROPFIND", "/principals/alice/", "0"),
             ("PROPFIND", "/calendars/alice/", "1"),
         ]
+
+
+def test_discovery_state_advance_trusted_partition() -> None:
+    """Discovery keeps auth across iCloud HTTPS:443 partitions but permanently drops after untrusted hops."""
+    state = _DiscoveryState(
+        auth_origin=("https", "caldav.icloud.com", 443), require_https=True
+    )
+    on_p49 = state.advance(("https", "p49-caldav.icloud.com", 443))
+    assert on_p49.auth_allowed is True
+    assert on_p49.require_https is True
+
+    on_p50 = on_p49.advance(("https", "p50-caldav.icloud.com", 443))
+    assert on_p50.auth_allowed is True
+    assert on_p50.advance(("https", "caldav.icloud.com", 443)).auth_allowed is True
+
+    via_evil = on_p49.advance(("https", "evil.example", 443))
+    assert via_evil.auth_allowed is False
+    assert (
+        via_evil.advance(("https", "p49-caldav.icloud.com", 443)).auth_allowed is False
+    )
+
+    http_state = _DiscoveryState(
+        auth_origin=("http", "caldav.icloud.com", 80), require_https=False
+    )
+    assert (
+        http_state.advance(("https", "p49-caldav.icloud.com", 443)).auth_allowed
+        is False
+    )
+
+
+def test_select_propfind_item_trusted_partition() -> None:
+    """_select_propfind_item prefers exact-origin, falls back to trusted partition, and rejects untrusted hosts."""
+    target = _parse_http_url(
+        "https://p49-caldav.icloud.com/dav/",
+        exc_type=ValueError,
+        allow_fragment=False,
+    )
+    other = PropfindItem(href="https://caldav.icloud.com/other/", propstats=[])
+    front = PropfindItem(href="https://caldav.icloud.com/dav/", propstats=[])
+    exact = PropfindItem(href="https://p49-caldav.icloud.com/dav/", propstats=[])
+    evil = PropfindItem(href="https://evil.example/dav/", propstats=[])
+
+    assert _select_propfind_item([other, front, exact], target) is exact
+    assert _select_propfind_item([other, front], target) is front
+    with pytest.raises(CalDavError, match="did not include target resource"):
+        _select_propfind_item([other, evil], target)
+
+
+async def test_discover_calendars_keeps_auth_across_trusted_partition_redirect() -> (
+    None
+):
+    """Discovery keeps Authorization across a trusted partition redirect end to end."""
+    partition_auth: list[str | None] = []
+    partition_app = web.Application()
+    front_app = web.Application()
+
+    async def handle_dav(request: web.Request) -> web.Response:
+        partition_auth.append(request.headers.get("Authorization"))
+        return _multistatus(
+            _prop_response(
+                "/dav/",
+                "<d:current-user-principal><d:href>/123/principal/</d:href></d:current-user-principal>",
+            )
+        )
+
+    async def handle_principal(request: web.Request) -> web.Response:
+        partition_auth.append(request.headers.get("Authorization"))
+        return _multistatus(
+            _prop_response(
+                "/123/principal/",
+                "<c:calendar-home-set><d:href>/123/calendars/</d:href></c:calendar-home-set>",
+            )
+        )
+
+    async def handle_home(request: web.Request) -> web.Response:
+        partition_auth.append(request.headers.get("Authorization"))
+        return _multistatus(
+            _prop_response(
+                "/123/calendars/home/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                "<d:displayname>Home</d:displayname>",
+            )
+        )
+
+    partition_app.router.add_route("PROPFIND", "/dav/", handle_dav)
+    partition_app.router.add_route("PROPFIND", "/123/principal/", handle_principal)
+    partition_app.router.add_route("PROPFIND", "/123/calendars/", handle_home)
+
+    async with TestServer(partition_app) as partition_server:
+        partition_url = str(partition_server.make_url("/dav/"))
+        partition_origin = ("http", partition_server.host, partition_server.port)
+
+        async def handle_wk(request: web.Request) -> web.Response:
+            return web.Response(status=301, headers={"Location": partition_url})
+
+        front_app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
+        auth = _CountingAuth("Basic dXNlcjpwYXNz")
+        async with _client_for(front_app, auth=auth) as (client, base):
+            front_origin = url_origin(base)
+            with patch(
+                "icaldav.client.discovery.is_same_or_trusted_origin",
+                side_effect=lambda src, dst: src == dst
+                or {src, dst} == {front_origin, partition_origin},
+            ):
+                calendars = await client.discover_calendars(base)
+            assert calendars == [
+                CalendarInfo(
+                    url=str(partition_server.make_url("/123/calendars/home/")),
+                    displayname="Home",
+                )
+            ]
+            assert auth.calls == 4
+            assert partition_auth == ["Basic dXNlcjpwYXNz"] * 3
 
 
 @pytest.mark.parametrize(

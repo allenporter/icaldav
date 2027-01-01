@@ -27,6 +27,7 @@ from icaldav.client.resources import (
     parse_resource_components,
     resolve_resource_url,
 )
+from icaldav.engine.models import ReportResource
 from icaldav.protocol import ICalComponent
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
@@ -859,6 +860,119 @@ def test_resolve_resource_url_rejects_unsafe_hrefs(bad_href: str) -> None:
     """Reject cross-origin, escaping, dot-segment, encoded-separator, and bad-escape hrefs."""
     with pytest.raises(CalDavError):
         resolve_resource_url("/work/", None, "/work/", bad_href)
+
+
+_ICLOUD_PATH = "/123/calendars/home/"
+_ICLOUD_FRONT = f"https://caldav.icloud.com{_ICLOUD_PATH}"
+_ICLOUD_P49_URL = f"https://p49-caldav.icloud.com{_ICLOUD_PATH}"
+_ICLOUD_P49_ORIGIN = ("https", "p49-caldav.icloud.com", 443)
+
+
+@pytest.mark.parametrize(
+    ("collection_url", "origin", "raw_href", "expected"),
+    [
+        (
+            _ICLOUD_P49_URL,
+            _ICLOUD_P49_ORIGIN,
+            f"{_ICLOUD_FRONT}a.ics",
+            f"{_ICLOUD_P49_URL}a.ics",
+        ),
+        (
+            _ICLOUD_P49_URL,
+            _ICLOUD_P49_ORIGIN,
+            f"https://p50-caldav.icloud.com{_ICLOUD_PATH}a%20b.ics",
+            f"{_ICLOUD_P49_URL}a%20b.ics",
+        ),
+        (
+            _ICLOUD_FRONT,
+            ("https", "caldav.icloud.com", 443),
+            f"https://p49-caldav.icloud.com:443{_ICLOUD_PATH}a.ics",
+            f"{_ICLOUD_FRONT}a.ics",
+        ),
+        (
+            _ICLOUD_P49_URL,
+            _ICLOUD_P49_ORIGIN,
+            f"//caldav.icloud.com{_ICLOUD_PATH}a.ics",
+            f"{_ICLOUD_P49_URL}a.ics",
+        ),
+    ],
+)
+def test_resolve_resource_url_icloud_partitions(
+    collection_url: str,
+    origin: tuple[str, str, int],
+    raw_href: str,
+    expected: str,
+) -> None:
+    """Mixed iCloud front-door and partition hrefs normalize onto the collection origin."""
+    assert (
+        resolve_resource_url(collection_url, origin, _ICLOUD_PATH, raw_href) == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("collection_url", "origin", "bad_href"),
+    [
+        (
+            _ICLOUD_P49_URL,
+            _ICLOUD_P49_ORIGIN,
+            f"http://caldav.icloud.com{_ICLOUD_PATH}a.ics",
+        ),
+        (
+            _ICLOUD_P49_URL,
+            _ICLOUD_P49_ORIGIN,
+            f"https://caldav.icloud.com:8443{_ICLOUD_PATH}a.ics",
+        ),
+        (
+            _ICLOUD_P49_URL,
+            _ICLOUD_P49_ORIGIN,
+            f"https://p49-caldav.icloud.com.evil.com{_ICLOUD_PATH}a.ics",
+        ),
+        (_ICLOUD_P49_URL, _ICLOUD_P49_ORIGIN, "https://caldav.icloud.com/other/a.ics"),
+        (_ICLOUD_P49_URL, _ICLOUD_P49_ORIGIN, f"{_ICLOUD_FRONT}sub/a.ics"),
+        (_ICLOUD_PATH, None, f"{_ICLOUD_FRONT}a.ics"),
+    ],
+)
+def test_resolve_resource_url_rejects_untrusted_partition_variants(
+    collection_url: str,
+    origin: tuple[str, str, int] | None,
+    bad_href: str,
+) -> None:
+    """Reject HTTP downgrade, non-443 ports, spoofed hosts, wrong paths, nested paths, and relative bases."""
+    with pytest.raises(CalDavError):
+        resolve_resource_url(collection_url, origin, _ICLOUD_PATH, bad_href)
+
+
+async def test_calendar_list_events_normalizes_icloud_front_door_href() -> None:
+    """CalDavCalendar accepts front-door iCloud hrefs on a partition collection and normalizes them."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:icloud-1\r\nDTSTART:20260601T090000Z\r\n"
+        "DTEND:20260601T100000Z\r\nSUMMARY:iCloud Event\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    async with CalDavClient() as client:
+        cal = CalDavCalendar(
+            client, "https://p49-caldav.icloud.com/123/calendars/home/"
+        )
+        with patch.object(
+            client,
+            "calendar_query",
+            return_value=[
+                ReportResource(
+                    href="https://caldav.icloud.com/123/calendars/home/icloud-1.ics",
+                    etag='"e1"',
+                    ics_data=ics,
+                )
+            ],
+        ):
+            events = await cal.list_events()
+        assert len(events) == 1
+        assert (
+            events[0].href
+            == "https://p49-caldav.icloud.com/123/calendars/home/icloud-1.ics"
+        )
+        assert events[0].etag == "e1"
+        assert events[0].item.uid == "icloud-1"
 
 
 @pytest.mark.parametrize(

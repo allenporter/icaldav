@@ -56,7 +56,10 @@ from icaldav.webdav.client.exceptions import (
 from icaldav.webdav.client.lock import LockResult, validate_lock_timeout
 from icaldav.webdav.client.redirects import (
     _prepare_redirect_hop,
+    _RedirectScope,
+    is_same_or_trusted_origin,
     resolve_http_location,
+    url_origin,
 )
 from icaldav.webdav.client.transport import DEFAULT_HTTP_TIMEOUT, parse_retry_after
 from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
@@ -1715,13 +1718,170 @@ async def test_redirect_helpers_reject_downgrade_userinfo_and_streaming_body() -
     assert "secret" not in str(exc_info.value)
 
     with pytest.raises(WebDavError, match="replay request body"):
-        _prepare_redirect_hop(302, "PUT", {}, b"payload", cross_origin=True)
+        _prepare_redirect_hop(
+            302, "PUT", {}, b"payload", scope=_RedirectScope.CROSS_ORIGIN
+        )
 
     async def _gen() -> AsyncIterator[bytes]:
         yield b"chunk"
 
-    with pytest.raises(WebDavError, match="non-replayable"):
-        _prepare_redirect_hop(307, "PUT", {}, _gen(), cross_origin=False)
+    for scope in (_RedirectScope.SAME_ORIGIN, _RedirectScope.TRUSTED_PARTITION):
+        with pytest.raises(WebDavError, match="non-replayable"):
+            _prepare_redirect_hop(307, "PUT", {}, _gen(), scope=scope)
+
+
+_ICLOUD_ORIGIN = ("https", "caldav.icloud.com", 443)
+_ICLOUD_P49 = ("https", "p49-caldav.icloud.com", 443)
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "expected"),
+    [
+        (_ICLOUD_ORIGIN, _ICLOUD_ORIGIN, True),
+        (("http", "example.com", 80), ("http", "example.com", 80), True),
+        (_ICLOUD_ORIGIN, _ICLOUD_P49, True),
+        (_ICLOUD_P49, _ICLOUD_ORIGIN, True),
+        (
+            ("https", "p01-caldav.icloud.com", 443),
+            ("https", "p123-caldav.icloud.com", 443),
+            True,
+        ),
+        (
+            ("HTTPS", "CALDAV.ICLOUD.COM", 443),
+            ("https", "P49-CALDAV.ICLOUD.COM", 443),
+            True,
+        ),
+        (
+            ("http", "caldav.icloud.com", 80),
+            ("http", "p49-caldav.icloud.com", 80),
+            False,
+        ),
+        (("http", "caldav.icloud.com", 80), _ICLOUD_P49, False),
+        (_ICLOUD_ORIGIN, ("http", "p49-caldav.icloud.com", 80), False),
+        (_ICLOUD_ORIGIN, ("https", "p49-caldav.icloud.com", 8443), False),
+        (
+            ("https", "caldav.icloud.com", 8443),
+            ("https", "p49-caldav.icloud.com", 8443),
+            False,
+        ),
+        (_ICLOUD_ORIGIN, ("https", "p49-caldav.icloud.com.evil.com", 443), False),
+        (_ICLOUD_ORIGIN, ("https", "evil-p49-caldav.icloud.com", 443), False),
+        (_ICLOUD_ORIGIN, ("https", "sub.p49-caldav.icloud.com", 443), False),
+        (_ICLOUD_ORIGIN, ("https", "p-caldav.icloud.com", 443), False),
+        (_ICLOUD_ORIGIN, ("https", "p49-contacts.icloud.com", 443), False),
+        (_ICLOUD_ORIGIN, ("https", "p49.caldav.icloud.com", 443), False),
+        (_ICLOUD_ORIGIN, ("https", "p٤٩-caldav.icloud.com", 443), False),
+        (_ICLOUD_ORIGIN, ("https", "p49-caldav.icloud.com.", 443), False),
+        (_ICLOUD_ORIGIN, ("https", "evil.example", 443), False),
+    ],
+)
+def test_is_same_or_trusted_origin(
+    source: tuple[str, str, int],
+    target: tuple[str, str, int],
+    expected: bool,
+) -> None:
+    """Allow exact-origin matches and trusted HTTPS:443 partition groups only."""
+    assert is_same_or_trusted_origin(source, target) is expected
+
+
+def test_prepare_redirect_hop_trusted_partition_headers_and_body() -> None:
+    """Trusted partition redirects keep non-Digest auth and replayable bodies, stripping other sensitive headers."""
+    headers = {
+        "Authorization": "Basic dXNlcjpwYXNz",
+        "Cookie": "session=secret",
+        "Proxy-Authorization": "Basic proxy",
+        "Lock-Token": "<urn:uuid:abc>",
+        "If": "(<urn:uuid:abc>)",
+        "Destination": "https://caldav.icloud.com/dst",
+        "Content-Type": "text/calendar",
+    }
+    method, next_headers, body = _prepare_redirect_hop(
+        301,
+        "PUT",
+        headers,
+        b"BEGIN:VCALENDAR",
+        scope=_RedirectScope.TRUSTED_PARTITION,
+    )
+    assert method == "PUT"
+    assert body == b"BEGIN:VCALENDAR"
+    assert next_headers == {
+        "Authorization": "Basic dXNlcjpwYXNz",
+        "Content-Type": "text/calendar",
+    }
+
+    get_method, get_headers, get_body = _prepare_redirect_hop(
+        303,
+        "POST",
+        headers,
+        b"payload",
+        scope=_RedirectScope.TRUSTED_PARTITION,
+    )
+    assert get_method == "GET"
+    assert get_body is None
+    assert get_headers == {"Authorization": "Basic dXNlcjpwYXNz"}
+
+
+@pytest.mark.parametrize(
+    "digest_value", ['Digest realm="test"', 'Digest\trealm="test"', "Digest"]
+)
+def test_prepare_redirect_hop_trusted_partition_strips_digest(
+    digest_value: str,
+) -> None:
+    """Trusted partition redirects drop Digest Authorization headers for clean re-challenge."""
+    _, digest_headers, _ = _prepare_redirect_hop(
+        307,
+        "GET",
+        {"Authorization": digest_value},
+        None,
+        scope=_RedirectScope.TRUSTED_PARTITION,
+    )
+    assert "Authorization" not in digest_headers
+
+
+async def test_transport_trusted_partition_redirect_preserves_auth_and_body() -> None:
+    """Trusted partition redirect preserves Bearer auth and body replay, stripping Cookie/Lock-Token/If."""
+    seen: dict[str, Any] = {}
+
+    async def partition_handler(request: web.Request) -> web.Response:
+        seen["headers"] = {k.lower(): v for k, v in request.headers.items()}
+        seen["body"] = await request.read()
+        return web.Response(status=204)
+
+    partition_app = web.Application()
+    partition_app.router.add_put("/cal/evt.ics", partition_handler)
+
+    async with TestServer(partition_app) as partition_server:
+        partition_url = str(partition_server.make_url("/cal/evt.ics"))
+        partition_origin = ("http", partition_server.host, partition_server.port)
+
+        async def front_door_handler(request: web.Request) -> web.Response:
+            return web.Response(status=301, headers={"Location": partition_url})
+
+        async with _webdav_client(
+            front_door_handler,
+            method="*",
+            auth=BearerAuth("secret-tok", require_tls=False),
+        ) as (client, url, _session):
+            front_origin = url_origin(url)
+            with patch(
+                "icaldav.webdav.client.redirects.is_same_or_trusted_origin",
+                side_effect=lambda src, dst: src == dst
+                or {src, dst} == {front_origin, partition_origin},
+            ):
+                await client.put_stream(
+                    url,
+                    b"event-body",
+                    headers={
+                        "Cookie": "sid=1",
+                        "Lock-Token": "<urn:uuid:abc>",
+                        "If": "(<urn:uuid:abc>)",
+                    },
+                )
+            assert seen["body"] == b"event-body"
+            assert seen["headers"]["authorization"] == "Bearer secret-tok"
+            assert "cookie" not in seen["headers"]
+            assert "lock-token" not in seen["headers"]
+            assert "if" not in seen["headers"]
 
 
 async def test_propfind_parses_supportedlock_and_lockdiscovery() -> None:

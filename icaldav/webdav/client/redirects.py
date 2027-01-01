@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterable, Callable, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack
+from enum import StrEnum
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -31,7 +33,70 @@ _CROSS_ORIGIN_STRIP_HEADERS: frozenset[str] = frozenset(
         "destination",
     }
 )
+_PARTITION_STRIP_HEADERS: frozenset[str] = _CROSS_ORIGIN_STRIP_HEADERS - {
+    "authorization"
+}
 _BODY_HEADERS: frozenset[str] = frozenset({"content-length", "content-type"})
+
+
+_TRUSTED_PARTITION_HOST_GROUPS: tuple[re.Pattern[str], ...] = (
+    # Apple iCloud routes caldav.icloud.com to per-account pNN-caldav.icloud.com partitions.
+    re.compile(r"(?:p[0-9]+-)?caldav\.icloud\.com"),
+)
+
+
+class _RedirectScope(StrEnum):
+    SAME_ORIGIN = "same_origin"
+    TRUSTED_PARTITION = "trusted_partition"
+    CROSS_ORIGIN = "cross_origin"
+
+
+_STRIP_HEADERS_BY_SCOPE: dict[_RedirectScope, frozenset[str]] = {
+    _RedirectScope.TRUSTED_PARTITION: _PARTITION_STRIP_HEADERS,
+    _RedirectScope.CROSS_ORIGIN: _CROSS_ORIGIN_STRIP_HEADERS,
+}
+
+
+def is_same_or_trusted_origin(
+    source: tuple[str, str, int],
+    target: tuple[str, str, int],
+) -> bool:
+    """Return True when `source` and `target` match or share a trusted HTTPS:443 partition group.
+
+    Permits configured multi-partition providers (such as a front-door host and its
+    numbered partition hosts) to interoperate strictly over HTTPS on port 443 without
+    weakening cross-origin checks for arbitrary hosts, other ports, or plain HTTP.
+    """
+    src = (source[0].lower(), source[1].lower(), source[2])
+    dst = (target[0].lower(), target[1].lower(), target[2])
+    if src == dst:
+        return True
+    if src[0] != "https" or dst[0] != "https" or src[2] != 443 or dst[2] != 443:
+        return False
+    return any(
+        pattern.fullmatch(src[1]) is not None and pattern.fullmatch(dst[1]) is not None
+        for pattern in _TRUSTED_PARTITION_HOST_GROUPS
+    )
+
+
+def _is_digest_auth(name: str, value: str) -> bool:
+    if name.lower() != "authorization":
+        return False
+    parts = value.split(None, 1)
+    return bool(parts) and parts[0].lower() == "digest"
+
+
+def _redirect_scope(
+    cur_origin: tuple[str, str, int] | None,
+    next_origin: tuple[str, str, int],
+) -> _RedirectScope:
+    if cur_origin is None:
+        return _RedirectScope.CROSS_ORIGIN
+    if next_origin == cur_origin:
+        return _RedirectScope.SAME_ORIGIN
+    if is_same_or_trusted_origin(cur_origin, next_origin):
+        return _RedirectScope.TRUSTED_PARTITION
+    return _RedirectScope.CROSS_ORIGIN
 
 
 def has_header(headers: Mapping[str, str], name: str) -> bool:
@@ -98,24 +163,15 @@ def _prepare_redirect_hop(
     headers: dict[str, str],
     data: bytes | str | AsyncIterable[bytes] | None,
     *,
-    cross_origin: bool,
+    scope: _RedirectScope,
 ) -> tuple[str, dict[str, str], bytes | str | AsyncIterable[bytes] | None]:
-    next_headers = (
-        drop_headers(headers, _CROSS_ORIGIN_STRIP_HEADERS)
-        if cross_origin
-        else {
-            # Drop URI/method-bound Digest headers on same-origin hops so the target re-challenges cleanly.
-            k: v
-            for k, v in headers.items()
-            if not (
-                k.lower() == "authorization"
-                and v.lstrip().lower().startswith("digest ")
-            )
-        }
-    )
+    strip = _STRIP_HEADERS_BY_SCOPE.get(scope)
+    next_headers = drop_headers(headers, strip) if strip is not None else headers
+    # Drop URI/method-bound Digest headers when forwarding auth so the target re-challenges cleanly.
+    next_headers = {k: v for k, v in next_headers.items() if not _is_digest_auth(k, v)}
     if status == 303 or (status in (301, 302) and method.upper() == "POST"):
         return HttpMethod.GET, drop_headers(next_headers, _BODY_HEADERS), None
-    if cross_origin and data is not None:
+    if scope is _RedirectScope.CROSS_ORIGIN and data is not None:
         raise WebDavRedirectError(
             f"Refusing to replay request body across cross-origin {status} redirect"
         )
@@ -176,13 +232,12 @@ async def send_with_safe_redirects(
             next_url, next_origin = resolve_http_location(
                 cur_url, location, require_https=require_https
             )
-            cross_origin = cur_origin is None or next_origin != cur_origin
             cur_method, cur_headers, cur_data = _prepare_redirect_hop(
                 resp.status,
                 cur_method,
                 cur_headers,
                 cur_data,
-                cross_origin=cross_origin,
+                scope=_redirect_scope(cur_origin, next_origin),
             )
             cur_url = next_url
             cur_origin = next_origin
