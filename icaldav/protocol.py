@@ -295,6 +295,7 @@ class ICalProp(StrEnum):
 class ICalParam(StrEnum):
     """Standard iCalendar property parameter names (RFC 5545 §3.2)."""
 
+    FBTYPE = "FBTYPE"
     TZID = "TZID"
     VALUE = "VALUE"
     RANGE = "RANGE"

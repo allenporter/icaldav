@@ -9,12 +9,18 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from ical.event import Event
+from ical.event import Event, EventStatus
 from ical.journal import Journal
 from ical.todo import Todo, TodoStatus
 from ical.types import Range, Recur
+from ical.types.period import FreeBusyType
 
-from icaldav.client.calendar import CalDavCalendar, CalendarItem
+from icaldav.client.calendar import (
+    CalDavCalendar,
+    CalendarItem,
+    FreeBusyPeriod,
+    parse_free_busy,
+)
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
     CalDavError,
@@ -919,3 +925,241 @@ async def test_stateless_edit_and_delete_propagate_non_404_http_errors() -> None
         with pytest.raises(aiohttp.ClientResponseError) as del_err:
             await cal.delete_event("u1", href=f"{url}ev.ics", etag='"e1"')
         assert del_err.value.status == 500
+
+
+def _vcal(body: str) -> str:
+    return f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n{body}END:VCALENDAR\r\n"
+
+
+def test_parse_free_busy_start_end_duration_and_multi_period_lines() -> None:
+    """parse_free_busy handles start/end, start/duration, comma-separated, and folded lines."""
+    ics = _vcal(
+        "BEGIN:VFREEBUSY\r\n"
+        "UID:fb-1\r\n"
+        "DTSTAMP:20270101T000000Z\r\n"
+        "DTSTART:20270101T080000Z\r\n"
+        "DTEND:20270103T180000Z\r\n"
+        "FREEBUSY;FBTYPE=BUSY-UNAVAILABLE:20270101T140000Z/20270101T150000Z,\r\n"
+        " 20270101T160000Z/PT1H\r\n"
+        "FREEBUSY:20270101T090000Z/PT1H30M,20270101T110000Z/+PT45M\r\n"
+        "FREEBUSY:20270102T000000Z/P1D\r\n"
+        "END:VFREEBUSY\r\n"
+    )
+
+    assert parse_free_busy(ics) == [
+        FreeBusyPeriod(
+            datetime(2027, 1, 1, 9, 0, tzinfo=UTC),
+            datetime(2027, 1, 1, 10, 30, tzinfo=UTC),
+            FreeBusyType.BUSY,
+        ),
+        FreeBusyPeriod(
+            datetime(2027, 1, 1, 11, 0, tzinfo=UTC),
+            datetime(2027, 1, 1, 11, 45, tzinfo=UTC),
+            FreeBusyType.BUSY,
+        ),
+        FreeBusyPeriod(
+            datetime(2027, 1, 1, 14, 0, tzinfo=UTC),
+            datetime(2027, 1, 1, 15, 0, tzinfo=UTC),
+            FreeBusyType.BUSY_UNAVAILABLE,
+        ),
+        FreeBusyPeriod(
+            datetime(2027, 1, 1, 16, 0, tzinfo=UTC),
+            datetime(2027, 1, 1, 17, 0, tzinfo=UTC),
+            FreeBusyType.BUSY_UNAVAILABLE,
+        ),
+        FreeBusyPeriod(
+            datetime(2027, 1, 2, 0, 0, tzinfo=UTC),
+            datetime(2027, 1, 3, 0, 0, tzinfo=UTC),
+            FreeBusyType.BUSY,
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("fbtype_param", "expected_type", "expected_busy"),
+    [
+        ("", FreeBusyType.BUSY, True),
+        (";FBTYPE=FREE", FreeBusyType.FREE, False),
+        (";FBTYPE=BUSY", FreeBusyType.BUSY, True),
+        (";FBTYPE=BUSY-TENTATIVE", FreeBusyType.BUSY_TENTATIVE, True),
+        (";FBTYPE=BUSY-UNAVAILABLE", FreeBusyType.BUSY_UNAVAILABLE, True),
+        (";fbtype=busy-tentative", FreeBusyType.BUSY_TENTATIVE, True),
+        (";FBTYPE=X-CUSTOM-BUSY", FreeBusyType("X-CUSTOM-BUSY"), True),
+        (";FBTYPE=OUT-OF-OFFICE", FreeBusyType("OUT-OF-OFFICE"), True),
+    ],
+)
+def test_parse_free_busy_fbtype_variants(
+    fbtype_param: str, expected_type: FreeBusyType, expected_busy: bool
+) -> None:
+    """Known and x-name/iana-token FBTYPEs parse cleanly; unknown types are treated as busy."""
+    ics = _vcal(
+        f"BEGIN:VFREEBUSY\r\nFREEBUSY{fbtype_param}:20270101T100000Z/PT1H\r\nEND:VFREEBUSY\r\n"
+    )
+    periods = parse_free_busy(ics)
+    assert periods == [
+        FreeBusyPeriod(
+            datetime(2027, 1, 1, 10, 0, tzinfo=UTC),
+            datetime(2027, 1, 1, 11, 0, tzinfo=UTC),
+            expected_type,
+        )
+    ]
+    assert periods[0].is_busy is expected_busy
+
+
+@pytest.mark.parametrize(
+    "ics",
+    [
+        "",
+        "   \r\n\t ",
+        _vcal(""),
+        _vcal(
+            "BEGIN:VFREEBUSY\r\n"
+            "DTSTAMP:20270101T000000Z\r\n"
+            "DTSTART:20270101T080000Z\r\n"
+            "DTEND:20270101T180000Z\r\n"
+            "END:VFREEBUSY\r\n"
+        ),
+    ],
+    ids=["empty", "whitespace", "no-vfreebusy", "empty-rfc4791-vfreebusy"],
+)
+def test_parse_free_busy_empty_responses(ics: str) -> None:
+    """Empty payloads and standard RFC 4791 §7.10 empty VFREEBUSY responses return []."""
+    assert parse_free_busy(ics) == []
+
+
+def test_parse_free_busy_radicale_per_occurrence_quirk() -> None:
+    """Tolerate legacy servers emitting one VFREEBUSY per occurrence with DTSTART/DTEND/FBTYPE."""
+    ics = _vcal(
+        "BEGIN:VFREEBUSY\r\n"
+        "DTSTART:20270101T140000Z\r\n"
+        "DTEND:20270101T150000Z\r\n"
+        "FBTYPE:BUSY-TENTATIVE\r\n"
+        "END:VFREEBUSY\r\n"
+        "BEGIN:VFREEBUSY\r\n"
+        "DTSTART:20270101T090000Z\r\n"
+        "DTEND:20270101T100000Z\r\n"
+        "FBTYPE:X-RADICALE\r\n"
+        "END:VFREEBUSY\r\n"
+        "BEGIN:VFREEBUSY\r\n"
+        "DTSTART:20270101T100000Z\r\n"
+        "DTEND:20270101T110000Z\r\n"
+        "FBTYPE:FREE\r\n"
+        "END:VFREEBUSY\r\n"
+    )
+    periods = parse_free_busy(ics)
+    assert periods == [
+        FreeBusyPeriod(
+            datetime(2027, 1, 1, 9, 0, tzinfo=UTC),
+            datetime(2027, 1, 1, 10, 0, tzinfo=UTC),
+            FreeBusyType("X-RADICALE"),
+        ),
+        FreeBusyPeriod(
+            datetime(2027, 1, 1, 10, 0, tzinfo=UTC),
+            datetime(2027, 1, 1, 11, 0, tzinfo=UTC),
+            FreeBusyType.FREE,
+        ),
+        FreeBusyPeriod(
+            datetime(2027, 1, 1, 14, 0, tzinfo=UTC),
+            datetime(2027, 1, 1, 15, 0, tzinfo=UTC),
+            FreeBusyType.BUSY_TENTATIVE,
+        ),
+    ]
+    assert [p.is_busy for p in periods] == [True, False, True]
+
+
+@pytest.mark.parametrize(
+    "ics",
+    [
+        "not valid icalendar at all",
+        _vcal("BEGIN:VFREEBUSY\r\nFREEBUSY:not-a-period\r\nEND:VFREEBUSY\r\n"),
+        _vcal(
+            "BEGIN:VFREEBUSY\r\nFREEBUSY:20270101T110000Z/20270101T100000Z\r\nEND:VFREEBUSY\r\n"
+        ),
+        _vcal(
+            "BEGIN:VFREEBUSY\r\nFREEBUSY:20270101T110000Z/-PT1H\r\nEND:VFREEBUSY\r\n"
+        ),
+    ],
+    ids=["invalid-ics", "malformed-period", "inverted-end", "negative-duration"],
+)
+def test_parse_free_busy_rejects_invalid_payloads(ics: str) -> None:
+    """Invalid iCalendar or malformed FREEBUSY periods raise CalDavError."""
+    with pytest.raises(CalDavError):
+        parse_free_busy(ics)
+
+
+async def test_free_busy_query_roundtrip(harness: CalendarHarness) -> None:
+    """free_busy_query returns typed UTC periods for opaque confirmed and tentative events."""
+    window_start = datetime(2026, 6, 1, 8, 0, tzinfo=NY_TZ)
+    window_end = datetime(2026, 6, 1, 18, 0, tzinfo=NY_TZ)
+
+    assert await harness.cal.free_busy_query(window_start, window_end) == []
+
+    await harness.cal.add_event(
+        Event(
+            uid="fb-busy",
+            summary="Confirmed",
+            start=datetime(2026, 6, 1, 14, 0, tzinfo=UTC),
+            end=datetime(2026, 6, 1, 15, 0, tzinfo=UTC),
+        )
+    )
+    await harness.cal.add_event(
+        Event(
+            uid="fb-tentative",
+            summary="Maybe",
+            start=datetime(2026, 6, 1, 16, 0, tzinfo=UTC),
+            end=datetime(2026, 6, 1, 17, 0, tzinfo=UTC),
+            status=EventStatus.TENTATIVE,
+        )
+    )
+    await harness.cal.add_event(
+        Event(
+            uid="fb-transparent",
+            summary="Free Note",
+            start=datetime(2026, 6, 1, 18, 0, tzinfo=UTC),
+            end=datetime(2026, 6, 1, 19, 0, tzinfo=UTC),
+            transparency="TRANSPARENT",
+        )
+    )
+
+    periods = await harness.cal.free_busy_query(window_start, window_end)
+    assert periods == [
+        FreeBusyPeriod(
+            start=datetime(2026, 6, 1, 14, 0, tzinfo=UTC),
+            end=datetime(2026, 6, 1, 15, 0, tzinfo=UTC),
+            free_busy_type=FreeBusyType.BUSY,
+        ),
+        FreeBusyPeriod(
+            start=datetime(2026, 6, 1, 16, 0, tzinfo=UTC),
+            end=datetime(2026, 6, 1, 17, 0, tzinfo=UTC),
+            free_busy_type=FreeBusyType.BUSY_TENTATIVE,
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (
+            datetime.fromisoformat("2026-06-01T09:00:00"),
+            datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+        ),
+        (
+            datetime(2026, 6, 1, 9, 0, tzinfo=UTC),
+            datetime.fromisoformat("2026-06-01T10:00:00"),
+        ),
+        (
+            datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+            datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+        ),
+        (
+            datetime(2026, 6, 1, 11, 0, tzinfo=UTC),
+            datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+        ),
+    ],
+)
+async def test_free_busy_query_rejects_invalid_bounds(
+    harness: CalendarHarness, start: datetime, end: datetime
+) -> None:
+    """free_busy_query rejects naive datetimes and empty or inverted [start, end) ranges."""
+    with pytest.raises(ValueError):
+        await harness.cal.free_busy_query(start, end)

@@ -38,6 +38,7 @@ def test_store_type_exports() -> None:
                 "icaldav.client.calendar": (
                     "CalDavCalendar",
                     "CalendarItem",
+                    "FreeBusyPeriod",
                 ),
                 "icaldav.client.client": ("CalDavClient",),
                 "icaldav.client.discovery": ("CalendarInfo",),
