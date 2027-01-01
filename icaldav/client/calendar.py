@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Generic, TypeVar
 
 import aiohttp
+from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
+from ical.exceptions import CalendarError
 from ical.journal import Journal
 from ical.todo import Todo
 from ical.types import Range
+from ical.types.period import FreeBusyType
 
 from icaldav.client.client import CalDavClient
 from icaldav.client.commit import commit_edit_plan
@@ -32,9 +35,9 @@ from icaldav.client.resources import (
     validate_uid,
 )
 from icaldav.engine.validation import extract_calendar_uid
-from icaldav.protocol import ICalComponent
+from icaldav.protocol import ICalComponent, ICalParam
 
-__all__ = ["CalDavCalendar", "CalendarItem"]
+__all__ = ["CalDavCalendar", "CalendarItem", "FreeBusyPeriod", "parse_free_busy"]
 
 _ComponentT = TypeVar("_ComponentT", Event, Todo, Journal)
 
@@ -48,10 +51,87 @@ class CalendarItem(Generic[_ComponentT]):
     item: _ComponentT
 
 
+@dataclass(frozen=True, order=True)
+class FreeBusyPeriod:
+    """A single UTC free/busy interval parsed from a `VFREEBUSY` response."""
+
+    start: datetime
+    end: datetime
+    free_busy_type: FreeBusyType = FreeBusyType.BUSY
+
+    @property
+    def is_busy(self) -> bool:
+        """Return True unless this interval is explicitly marked `FREE`."""
+        return self.free_busy_type != FreeBusyType.FREE
+
+
+def _parse_fbtype_value(raw: str) -> FreeBusyType:
+    """Parse an `FBTYPE` value, defaulting blank or invalid tokens to `BUSY` (RFC 5545 §3.2.9)."""
+    try:
+        return FreeBusyType(raw.strip())
+    except ValueError:
+        return FreeBusyType.BUSY
+
+
+def parse_free_busy(ics_data: str) -> list[FreeBusyPeriod]:
+    """Parse a `VFREEBUSY` iCalendar payload into chronologically sorted UTC periods.
+
+    Supports RFC 5545 `FREEBUSY` properties (`start/end` and `start/duration`
+    forms, multiple comma-separated periods per line, and standard or `x-name` /
+    `iana-token` `FBTYPE` values) and tolerates legacy servers (such as older
+    Radicale releases) that emit one `VFREEBUSY` per interval with
+    `DTSTART`/`DTEND`/`FBTYPE` properties.
+
+    Raises:
+        CalDavError: If `ics_data` is not valid iCalendar or contains a malformed period.
+    """
+    if not ics_data.strip():
+        return []
+    try:
+        calendar = IcsCalendarStream.calendar_from_ics(ics_data)
+    except (CalendarError, ValueError) as err:
+        raise CalDavError(f"Invalid VFREEBUSY payload: {err}") from err
+
+    periods: list[FreeBusyPeriod] = []
+    for fb in calendar.freebusy:
+        if fb.freebusy:
+            for period in fb.freebusy:
+                periods.append(
+                    FreeBusyPeriod(
+                        start=period.start.astimezone(UTC),
+                        end=period.end_value.astimezone(UTC),
+                        free_busy_type=period.free_busy_type or FreeBusyType.BUSY,
+                    )
+                )
+            continue
+
+        # Standard RFC 4791 §7.10 empty responses carry DTSTART/DTEND without an FBTYPE
+        # property to describe the queried window; require FBTYPE for legacy quirks.
+        fbtype_extra = next(
+            (extra for extra in fb.extras if extra.name.upper() == ICalParam.FBTYPE),
+            None,
+        )
+        if (
+            fbtype_extra is not None
+            and fb.start_datetime is not None
+            and fb.end_datetime is not None
+        ):
+            periods.append(
+                FreeBusyPeriod(
+                    start=fb.start_datetime,
+                    end=fb.end_datetime,
+                    free_busy_type=_parse_fbtype_value(fbtype_extra.value),
+                )
+            )
+
+    periods.sort()
+    return periods
+
+
 class CalDavCalendar:
     """Stateless high-level CalDAV helper bound to one remote calendar collection.
 
-    Every read (`list_*`, `get_*`) and write (`add_*`, `edit_*`, `delete_*`)
+    Every read (`list_*`, `get_*`, `free_busy_query`) and write (`add_*`, `edit_*`, `delete_*`)
     issues live CalDAV requests against the server without maintaining a local
     cache. For local-first reads, offline `ical` timeline queries, and
     write-through sync, use `SyncedCalDavCalendar`.
@@ -72,6 +152,17 @@ class CalDavCalendar:
 
     def _new_resource_url(self) -> str:
         return f"{self.collection_url}{uuid.uuid4()}.ics"
+
+    async def free_busy_query(
+        self, start: datetime, end: datetime
+    ) -> list[FreeBusyPeriod]:
+        """Run a live CalDAV `free-busy-query` REPORT over `[start, end)` and return typed UTC periods."""
+        time_start, time_end = format_time_range(start, end)
+        assert time_start is not None and time_end is not None
+        ics_data = await self.client.free_busy_query(
+            self.collection_url, time_start=time_start, time_end=time_end
+        )
+        return parse_free_busy(ics_data)
 
     async def _list_items(
         self,
