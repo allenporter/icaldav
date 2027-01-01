@@ -1100,6 +1100,7 @@ async def test_sync_falls_back_to_etag_diff_on_http_error(
         (409, "valid-sync-token"),
         (412, "valid-sync-token"),
         (403, "supported-report"),
+        (415, "supported-report"),
     ],
 )
 async def test_sync_falls_back_to_etag_diff_on_sync_precondition(
@@ -1107,7 +1108,7 @@ async def test_sync_falls_back_to_etag_diff_on_sync_precondition(
     condition: str,
     local_store: MemorySyncCache,
 ) -> None:
-    """RFC 6578 valid-sync-token (403/409/412) and supported-report (403) trigger ETag diff fallback."""
+    """RFC 6578 valid-sync-token (403/409/412) and supported-report (403/415) trigger ETag diff fallback."""
 
     async def handle_sync(_request: web.Request) -> web.Response:
         return web.Response(
