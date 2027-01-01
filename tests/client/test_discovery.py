@@ -192,7 +192,30 @@ async def test_discover_calendars_follows_redirects_preserving_propfind(
         ]
 
 
-async def test_discover_calendars_deduplicates_homes_and_calendars() -> None:
+@pytest.mark.parametrize(
+    ("home_href", "home_dup_href", "cal_href", "cal_dup_href"),
+    [
+        (
+            "/calendars/alice/",
+            "/calendars/alice",
+            "/calendars/alice/work/",
+            "/calendars/alice/work",
+        ),
+        (
+            "/calendars/alice@example.com/",
+            "/calendars/alice%40example.com",
+            "/calendars/alice%40example.com/work/",
+            "/calendars/alice@example.com/work",
+        ),
+    ],
+    ids=["trailing-slash", "percent-encoded-at"],
+)
+async def test_discover_calendars_deduplicates_homes_and_calendars(
+    home_href: str,
+    home_dup_href: str,
+    cal_href: str,
+    cal_dup_href: str,
+) -> None:
     """Equivalent home-set hrefs are fetched once and duplicate calendars are returned once."""
     home_a_hits = 0
 
@@ -209,8 +232,8 @@ async def test_discover_calendars_deduplicates_homes_and_calendars() -> None:
             _prop_response(
                 "/principals/alice/",
                 "<c:calendar-home-set>"
-                "<d:href>/calendars/alice/</d:href>"
-                "<d:href>/calendars/alice</d:href>"
+                f"<d:href>{home_href}</d:href>"
+                f"<d:href>{home_dup_href}</d:href>"
                 "<d:href>/calendars/shared/</d:href>"
                 "</c:calendar-home-set>",
             )
@@ -221,7 +244,7 @@ async def test_discover_calendars_deduplicates_homes_and_calendars() -> None:
         home_a_hits += 1
         return _multistatus(
             _prop_response(
-                "/calendars/alice/work/",
+                cal_href,
                 "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname>",
             )
         )
@@ -229,7 +252,7 @@ async def test_discover_calendars_deduplicates_homes_and_calendars() -> None:
     async def handle_shared_home(request: web.Request) -> web.Response:
         return _multistatus(
             _prop_response(
-                "/calendars/alice/work",
+                cal_dup_href,
                 "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work Dup</d:displayname>",
             )
             + _prop_response(
@@ -241,13 +264,13 @@ async def test_discover_calendars_deduplicates_homes_and_calendars() -> None:
     app = web.Application()
     app.router.add_route("PROPFIND", "/dav/", handle_dav)
     app.router.add_route("PROPFIND", "/principals/alice/", handle_principal)
-    app.router.add_route("PROPFIND", "/calendars/alice/", handle_alice_home)
+    app.router.add_route("PROPFIND", home_href, handle_alice_home)
     app.router.add_route("PROPFIND", "/calendars/shared/", handle_shared_home)
 
     async with _client_for(app) as (client, base):
         calendars = await client.discover_calendars(f"{base}/dav/")
         assert calendars == [
-            CalendarInfo(url=f"{base}/calendars/alice/work/", displayname="Work"),
+            CalendarInfo(url=f"{base}{cal_href}", displayname="Work"),
             CalendarInfo(
                 url=f"{base}/calendars/shared/", displayname="Shared Calendar"
             ),
@@ -937,6 +960,71 @@ def test_url_match_key_normalizes_origin_and_trailing_slash() -> None:
         "https://example.com/cal", exc_type=ValueError, allow_fragment=False
     )
     assert a.key == b.key
+
+
+@pytest.mark.parametrize(
+    ("path_a", "path_b"),
+    [
+        (
+            "/principals/users/alice@example.com/",
+            "/principals/users/alice%40example.com",
+        ),
+        ("/calendars/my%2fcal/", "/calendars/my%2Fcal"),
+        ("/calendars/na%c3%afve/", "/calendars/na%C3%AFve"),
+        ("/calendars/alice%7e1/", "/calendars/alice~1"),
+    ],
+)
+def test_url_match_key_normalizes_percent_encoding(path_a: str, path_b: str) -> None:
+    """Equivalent percent-encoded paths normalize to the same comparison key."""
+    a = _parse_http_url(
+        f"https://example.com{path_a}", exc_type=ValueError, allow_fragment=False
+    )
+    b = _parse_http_url(
+        f"https://example.com{path_b}", exc_type=ValueError, allow_fragment=False
+    )
+    assert a.key == b.key
+
+
+def test_url_match_key_keeps_encoded_slash_distinct() -> None:
+    """Percent-encoded `%2F` does not collide with a literal `/` path separator."""
+    encoded = _parse_http_url(
+        "https://example.com/calendars/a%2Fb/",
+        exc_type=ValueError,
+        allow_fragment=False,
+    )
+    literal = _parse_http_url(
+        "https://example.com/calendars/a/b/",
+        exc_type=ValueError,
+        allow_fragment=False,
+    )
+    assert encoded.key != literal.key
+
+
+async def test_discover_principal_matches_percent_encoded_href_in_multistatus() -> None:
+    """discover_principal matches `%40` in DAV:href against `@` in the requested URL."""
+    app = web.Application()
+
+    async def handle_principal(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/principals/users/other/",
+                "<d:current-user-principal><d:href>/principals/other/</d:href></d:current-user-principal>",
+            ),
+            _prop_response(
+                "/principals/users/alice%40example.com/",
+                "<d:current-user-principal><d:href>/principals/users/alice%40example.com/</d:href></d:current-user-principal>",
+            ),
+        )
+
+    app.router.add_route("PROPFIND", "/principals/users/{user}/", handle_principal)
+
+    async with _client_for(app) as (client, base):
+        assert (
+            await client.discover_principal(
+                f"{base}/principals/users/alice@example.com/"
+            )
+            == f"{base}/principals/users/alice%40example.com/"
+        )
 
 
 def test_ipv6_discovery_targets() -> None:

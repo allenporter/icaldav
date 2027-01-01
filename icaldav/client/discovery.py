@@ -12,7 +12,11 @@ from yarl import URL
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import CALDAV, WELL_KNOWN_CALDAV, CalDavProp
 from icaldav.webdav.client.transport import WebDavTransport
-from icaldav.webdav.engine.paths import format_origin, normalized_origin
+from icaldav.webdav.engine.paths import (
+    canonicalize_raw_path,
+    format_origin,
+    normalized_origin,
+)
 from icaldav.webdav.protocol import DAV, DavProp, HttpHeader, HttpMethod, MediaType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.propfind import build_propfind_xml
@@ -62,8 +66,8 @@ class _ValidatedUrl:
 
     @property
     def key(self) -> _UrlKey:
-        """Return a canonical `(origin, path_without_trailing_slash, query)` key."""
-        return self.origin, self.path.rstrip("/") or "/", self.query
+        """Return a canonical `(origin, normalized_path, query)` key."""
+        return self.origin, canonicalize_raw_path(self.path), self.query
 
 
 @dataclass(frozen=True)

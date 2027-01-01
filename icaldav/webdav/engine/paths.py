@@ -236,7 +236,8 @@ def _normalize_pct(match: re.Match[str]) -> str:
     return ch if ch in _PATH_PCHAR_CHARS else f"%{hex_digits.upper()}"
 
 
-def _canonicalize_raw_path(path: str) -> str:
+def canonicalize_raw_path(path: str) -> str:
+    """Normalize percent-encoding of safe `pchar` bytes and strip trailing slashes."""
     quoted = quote(path, safe="/:@!$&'()*+,;=-._~%")
     normalized = _PCT_OR_BARE_RE.sub(_normalize_pct, quoted)
     if not normalized.startswith("/"):
@@ -272,7 +273,7 @@ def parse_href_target(raw: str) -> HrefTarget | None:
         scheme=scheme,
         host=host,
         port=norm_port,
-        path=_canonicalize_raw_path(parsed.path),
+        path=canonicalize_raw_path(parsed.path),
     )
 
 
