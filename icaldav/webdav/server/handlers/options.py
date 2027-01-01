@@ -102,10 +102,11 @@ def build_allow_methods(ctx: WebDavContext) -> str:
 
 
 def build_dav_header(ctx: WebDavContext) -> str:
-    """Build the `DAV:` compliance class header (RFC 4918 §18.1, RFC 5689 §3.1)."""
+    """Build the `DAV:` compliance class header (RFC 4918 §18.1–§18.3, RFC 5689 §3.1)."""
     caps: list[str] = [DavCompliance.CLASS_1]
     if ctx.lock_store is not None:
         caps.append(DavCompliance.CLASS_2)
+    caps.append(DavCompliance.CLASS_3)
     if ctx.acl_store is not None:
         caps.append(DavCompliance.ACCESS_CONTROL)
     caps.append(DavCompliance.EXTENDED_MKCOL)
