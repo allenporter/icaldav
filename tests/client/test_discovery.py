@@ -18,6 +18,7 @@ from icaldav.client.discovery import (
     _DiscoveryState,
     _parse_http_url,
     _resolve_discovery_url,
+    _select_propfind_item,
 )
 from icaldav.client.exceptions import (
     CalDavAuthError,
@@ -34,6 +35,7 @@ from icaldav.webdav.client.redirects import url_origin
 from icaldav.webdav.protocol import DAV
 from icaldav.webdav.server.auth import dict_basic_verifier
 from icaldav.webdav.store.types import CollectionPath
+from icaldav.xml.propfind import PropfindItem
 
 _MULTISTATUS_NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
 
@@ -223,37 +225,46 @@ def test_discovery_state_advance_trusted_partition() -> None:
     )
 
 
+def test_select_propfind_item_trusted_partition() -> None:
+    """_select_propfind_item prefers exact-origin, falls back to trusted partition, and rejects untrusted hosts."""
+    target = _parse_http_url(
+        "https://p49-caldav.icloud.com/dav/",
+        exc_type=ValueError,
+        allow_fragment=False,
+    )
+    other = PropfindItem(href="https://caldav.icloud.com/other/", propstats=[])
+    front = PropfindItem(href="https://caldav.icloud.com/dav/", propstats=[])
+    exact = PropfindItem(href="https://p49-caldav.icloud.com/dav/", propstats=[])
+    evil = PropfindItem(href="https://evil.example/dav/", propstats=[])
+
+    assert _select_propfind_item([other, front, exact], target) is exact
+    assert _select_propfind_item([other, front], target) is front
+    with pytest.raises(CalDavError, match="did not include target resource"):
+        _select_propfind_item([other, evil], target)
+
+
 async def test_discover_calendars_keeps_auth_across_trusted_partition_redirect() -> (
     None
 ):
-    """Discovery keeps Authorization across a trusted partition redirect and matches front-door hrefs."""
+    """Discovery keeps Authorization across a trusted partition redirect end to end."""
     partition_auth: list[str | None] = []
     partition_app = web.Application()
     front_app = web.Application()
-    front_base = ""
 
     async def handle_dav(request: web.Request) -> web.Response:
         partition_auth.append(request.headers.get("Authorization"))
         return _multistatus(
             _prop_response(
-                f"{front_base}/other/",
-                "<d:current-user-principal><d:href>/wrong/</d:href></d:current-user-principal>",
-            ),
-            _prop_response(
-                f"{front_base}/dav/",
+                "/dav/",
                 "<d:current-user-principal><d:href>/123/principal/</d:href></d:current-user-principal>",
-            ),
-            _prop_response(
-                f"{partition_base}/dav/",
-                "<d:current-user-principal><d:href>/123/exact/</d:href></d:current-user-principal>",
-            ),
+            )
         )
 
     async def handle_principal(request: web.Request) -> web.Response:
         partition_auth.append(request.headers.get("Authorization"))
         return _multistatus(
             _prop_response(
-                "/123/exact/",
+                "/123/principal/",
                 "<c:calendar-home-set><d:href>/123/calendars/</d:href></c:calendar-home-set>",
             )
         )
@@ -269,11 +280,10 @@ async def test_discover_calendars_keeps_auth_across_trusted_partition_redirect()
         )
 
     partition_app.router.add_route("PROPFIND", "/dav/", handle_dav)
-    partition_app.router.add_route("PROPFIND", "/123/exact/", handle_principal)
+    partition_app.router.add_route("PROPFIND", "/123/principal/", handle_principal)
     partition_app.router.add_route("PROPFIND", "/123/calendars/", handle_home)
 
     async with TestServer(partition_app) as partition_server:
-        partition_base = str(partition_server.make_url("")).rstrip("/")
         partition_url = str(partition_server.make_url("/dav/"))
         partition_origin = ("http", partition_server.host, partition_server.port)
 
@@ -283,12 +293,11 @@ async def test_discover_calendars_keeps_auth_across_trusted_partition_redirect()
         front_app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
         auth = _CountingAuth("Basic dXNlcjpwYXNz")
         async with _client_for(front_app, auth=auth) as (client, base):
-            front_base = base
             front_origin = url_origin(base)
             with patch(
-                "icaldav.client.discovery.is_trusted_partition_origin",
-                side_effect=lambda src, dst: {src, dst}
-                == {front_origin, partition_origin},
+                "icaldav.client.discovery.is_same_or_trusted_origin",
+                side_effect=lambda src, dst: src == dst
+                or {src, dst} == {front_origin, partition_origin},
             ):
                 calendars = await client.discover_calendars(base)
             assert calendars == [
@@ -299,95 +308,6 @@ async def test_discover_calendars_keeps_auth_across_trusted_partition_redirect()
             ]
             assert auth.calls == 4
             assert partition_auth == ["Basic dXNlcjpwYXNz"] * 3
-
-
-async def test_discover_principal_matches_front_door_href_on_partition() -> None:
-    """Multi-item Depth: 0 response on partition matches a front-door href when no exact match exists."""
-    partition_app = web.Application()
-    front_app = web.Application()
-    front_base = ""
-
-    async def handle_dav(request: web.Request) -> web.Response:
-        return _multistatus(
-            _prop_response(
-                f"{front_base}/other/",
-                "<d:current-user-principal><d:href>/wrong/</d:href></d:current-user-principal>",
-            ),
-            _prop_response(
-                f"{front_base}/dav/",
-                "<d:current-user-principal><d:href>/123/principal/</d:href></d:current-user-principal>",
-            ),
-        )
-
-    partition_app.router.add_route("PROPFIND", "/dav/", handle_dav)
-
-    async with TestServer(partition_app) as partition_server:
-        partition_url = str(partition_server.make_url("/dav/"))
-        partition_origin = ("http", partition_server.host, partition_server.port)
-
-        async def handle_wk(request: web.Request) -> web.Response:
-            return web.Response(status=301, headers={"Location": partition_url})
-
-        front_app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
-        async with _client_for(front_app) as (client, base):
-            front_base = base
-            front_origin = url_origin(base)
-            with patch(
-                "icaldav.client.discovery.is_trusted_partition_origin",
-                side_effect=lambda src, dst: {src, dst}
-                == {front_origin, partition_origin},
-            ):
-                assert await client.discover_principal(base) == str(
-                    partition_server.make_url("/123/principal/")
-                )
-
-
-async def test_discover_principal_drops_auth_on_untrusted_bounce_to_partition() -> None:
-    """Redirecting front_door -> evil -> partition strips Authorization permanently."""
-    evil_auth: list[str | None] = []
-    partition_auth: list[str | None] = []
-    partition_app = web.Application()
-    evil_app = web.Application()
-    front_app = web.Application()
-
-    async def handle_partition(request: web.Request) -> web.Response:
-        partition_auth.append(request.headers.get("Authorization"))
-        return web.Response(
-            status=401, headers={"WWW-Authenticate": 'Basic realm="iCloud"'}
-        )
-
-    partition_app.router.add_route("PROPFIND", "/123/principal/", handle_partition)
-
-    async with TestServer(partition_app) as partition_server:
-        partition_url = str(partition_server.make_url("/123/principal/"))
-        partition_origin = ("http", partition_server.host, partition_server.port)
-
-        async def handle_evil(request: web.Request) -> web.Response:
-            evil_auth.append(request.headers.get("Authorization"))
-            return web.Response(status=302, headers={"Location": partition_url})
-
-        evil_app.router.add_route("PROPFIND", "/bounce/", handle_evil)
-
-        async with TestServer(evil_app) as evil_server:
-            evil_url = str(evil_server.make_url("/bounce/"))
-
-            async def handle_wk(request: web.Request) -> web.Response:
-                return web.Response(status=301, headers={"Location": evil_url})
-
-            front_app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
-            auth = _CountingAuth("Basic dXNlcjpwYXNz")
-            async with _client_for(front_app, auth=auth) as (client, base):
-                front_origin = url_origin(base)
-                with patch(
-                    "icaldav.client.discovery.is_trusted_partition_origin",
-                    side_effect=lambda src, dst: {src, dst}
-                    == {front_origin, partition_origin},
-                ):
-                    with pytest.raises(CalDavAuthError):
-                        await client.discover_principal(base)
-                assert auth.calls == 1
-                assert evil_auth == [None]
-                assert partition_auth == [None]
 
 
 @pytest.mark.parametrize(

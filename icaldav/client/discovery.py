@@ -11,7 +11,7 @@ from yarl import URL
 
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import CALDAV, WELL_KNOWN_CALDAV, CalDavProp
-from icaldav.webdav.client.redirects import is_trusted_partition_origin
+from icaldav.webdav.client.redirects import is_same_or_trusted_origin
 from icaldav.webdav.client.transport import WebDavTransport
 from icaldav.webdav.engine.paths import (
     canonicalize_raw_path,
@@ -85,10 +85,7 @@ class _DiscoveryState:
             auth_origin=self.auth_origin,
             require_https=self.require_https or next_origin[0] == "https",
             auth_allowed=self.auth_allowed
-            and (
-                next_origin == self.auth_origin
-                or is_trusted_partition_origin(self.auth_origin, next_origin)
-            ),
+            and is_same_or_trusted_origin(self.auth_origin, next_origin),
         )
 
 
@@ -192,7 +189,7 @@ def _select_propfind_item(
         if (
             partition_match is None
             and resolved.key[1:] == target_key[1:]
-            and is_trusted_partition_origin(final_target.origin, resolved.origin)
+            and is_same_or_trusted_origin(final_target.origin, resolved.origin)
         ):
             partition_match = item
     if partition_match is not None:

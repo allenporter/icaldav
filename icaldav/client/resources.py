@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timezone
 from typing import Any, Literal, cast
-from urllib.parse import urljoin
+from urllib.parse import SplitResult, urljoin
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
@@ -23,7 +23,7 @@ from ical.types import Range, RecurrenceId
 
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import ICalComponent, ICalParam
-from icaldav.webdav.client.redirects import is_trusted_partition_origin
+from icaldav.webdav.client.redirects import is_same_or_trusted_origin
 from icaldav.webdav.engine.paths import (
     format_origin,
     normalized_origin,
@@ -133,22 +133,19 @@ def parse_collection_url(collection_url: str) -> tuple[str, Origin | None, str]:
 
 
 def _normalize_resource_origin(
-    joined: str,
-    joined_path: str,
-    joined_origin: Origin | None,
+    parsed_joined: SplitResult,
     origin: Origin,
     raw_href: str,
 ) -> str:
-    """Validate `joined_origin` against `origin`, rewriting trusted partition hrefs onto `origin`."""
-    if joined_origin == origin:
-        return joined
-    if joined_origin is None or not is_trusted_partition_origin(origin, joined_origin):
+    """Validate `parsed_joined` against `origin` and canonicalize onto `origin`."""
+    joined_origin = normalized_origin(
+        parsed_joined.scheme, parsed_joined.hostname, parsed_joined.port
+    )
+    if joined_origin is None or not is_same_or_trusted_origin(origin, joined_origin):
         raise CalDavError(
             f"Resource href {raw_href!r} resolves outside collection origin"
         )
-    # Rewrite mixed partition/front-door hrefs onto the collection origin so
-    # returned URLs stay within collection_url and avoid extra redirects.
-    return f"{format_origin(*origin)}{joined_path}"
+    return f"{format_origin(*origin)}{parsed_joined.path}"
 
 
 def resolve_resource_url(
@@ -183,12 +180,7 @@ def resolve_resource_url(
         raise CalDavError(f"Invalid resolved resource URL: {joined!r}")
     path = parsed_joined.path
     if origin is not None:
-        joined_origin = normalized_origin(
-            parsed_joined.scheme, parsed_joined.hostname, parsed_joined.port
-        )
-        joined = _normalize_resource_origin(
-            joined, path, joined_origin, origin, raw_href
-        )
+        joined = _normalize_resource_origin(parsed_joined, origin, raw_href)
     if not path.startswith(collection_path):
         raise CalDavError(
             f"Resource href {raw_href!r} resolves outside collection {collection_path!r}"
