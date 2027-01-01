@@ -159,8 +159,9 @@ def resolve_resource_url(
 ) -> str:
     """Resolve a server- or caller-supplied href strictly within a calendar collection.
 
-    Mixed Apple iCloud HTTPS:443 front-door (`caldav.icloud.com`) and partition
-    (`pNN-caldav.icloud.com`) hrefs are accepted and rewritten onto `origin`.
+    Mixed HTTPS:443 front-door and partition hrefs belonging to the same trusted
+    partition group (for example `caldav.icloud.com` and `pNN-caldav.icloud.com`)
+    are accepted and rewritten onto `origin`.
     """
     parsed_raw = parse_safe_href(raw_href)
     if parsed_raw is None:

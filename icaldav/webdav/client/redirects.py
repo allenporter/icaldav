@@ -6,6 +6,7 @@ import re
 from collections.abc import AsyncIterable, Callable, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -36,38 +37,54 @@ _PARTITION_STRIP_HEADERS: frozenset[str] = _CROSS_ORIGIN_STRIP_HEADERS - {
     "authorization"
 }
 _BODY_HEADERS: frozenset[str] = frozenset({"content-length", "content-type"})
-_ICLOUD_CANONICAL_HOST = "caldav.icloud.com"
-_ICLOUD_PARTITION_HOST_RE = re.compile(r"p[0-9]+-caldav\.icloud\.com")
 
 
-def _is_icloud_caldav_origin(origin: tuple[str, str, int]) -> bool:
-    """Return True if `origin` is Apple iCloud's HTTPS CalDAV front door or partition."""
-    scheme, host, port = origin
-    if scheme.lower() != "https" or port != 443:
-        return False
-    norm_host = host.lower()
-    return (
-        norm_host == _ICLOUD_CANONICAL_HOST
-        or _ICLOUD_PARTITION_HOST_RE.fullmatch(norm_host) is not None
-    )
+@dataclass(frozen=True)
+class _TrustedPartitionGroup:
+    """HTTPS:443 host group whose front-door and partition hosts share one trust boundary."""
+
+    canonical_host: str
+    partition_pattern: re.Pattern[str]
+
+    def matches(self, host: str) -> bool:
+        return (
+            host == self.canonical_host
+            or self.partition_pattern.fullmatch(host) is not None
+        )
+
+
+_TRUSTED_PARTITION_GROUPS: tuple[_TrustedPartitionGroup, ...] = (
+    # Apple iCloud routes caldav.icloud.com to per-account pNN-caldav.icloud.com partitions.
+    _TrustedPartitionGroup(
+        canonical_host="caldav.icloud.com",
+        partition_pattern=re.compile(r"p[0-9]+-caldav\.icloud\.com"),
+    ),
+)
 
 
 def is_trusted_partition_origin(
     source: tuple[str, str, int],
     target: tuple[str, str, int],
 ) -> bool:
-    """Return True when `source` and `target` are distinct hosts in the same HTTPS partition group.
+    """Return True when `source` and `target` are distinct hosts in one trusted HTTPS partition group.
 
-    Allows Apple iCloud's CalDAV front door (`caldav.icloud.com`) and partition
-    hosts (`pNN-caldav.icloud.com`) to interoperate over HTTPS on port 443 without
+    Permits configured multi-partition providers (such as a front-door host and its
+    numbered partition hosts) to interoperate strictly over HTTPS on port 443 without
     weakening cross-origin checks for arbitrary hosts, other ports, or plain HTTP.
     """
-    norm_source = (source[0].lower(), source[1].lower(), source[2])
-    norm_target = (target[0].lower(), target[1].lower(), target[2])
-    return (
-        norm_source != norm_target
-        and _is_icloud_caldav_origin(norm_source)
-        and _is_icloud_caldav_origin(norm_target)
+    src_scheme, src_host, src_port = source[0].lower(), source[1].lower(), source[2]
+    dst_scheme, dst_host, dst_port = target[0].lower(), target[1].lower(), target[2]
+    if (
+        (src_scheme, src_host, src_port) == (dst_scheme, dst_host, dst_port)
+        or src_scheme != "https"
+        or dst_scheme != "https"
+        or src_port != 443
+        or dst_port != 443
+    ):
+        return False
+    return any(
+        group.matches(src_host) and group.matches(dst_host)
+        for group in _TRUSTED_PARTITION_GROUPS
     )
 
 
