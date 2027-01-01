@@ -218,8 +218,12 @@ class HrefTarget(NamedTuple):
         return self.scheme is not None or self.host is not None
 
 
-_UNRESERVED_CHARS = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+# RFC 3986 §3.3 `pchar` minus percent-encoding: safe literal characters within
+# a single HTTP/WebDAV path segment (excludes '/', '?', '#', '\\', '%').
+# Decoding these ensures `%40` in server `<DAV:href>` values (e.g. Stalwart)
+# matches `@` in `aiohttp`/`yarl`-normalized `collection_url` values.
+_PATH_PCHAR_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:@!$&'()*+,;="
 )
 _PCT_OR_BARE_RE = re.compile(r"%(?:([0-9a-fA-F]{2})|)")
 
@@ -229,7 +233,7 @@ def _normalize_pct(match: re.Match[str]) -> str:
     if hex_digits is None:
         return "%25"
     ch = chr(int(hex_digits, 16))
-    return ch if ch in _UNRESERVED_CHARS else f"%{hex_digits.upper()}"
+    return ch if ch in _PATH_PCHAR_CHARS else f"%{hex_digits.upper()}"
 
 
 def _canonicalize_raw_path(path: str) -> str:

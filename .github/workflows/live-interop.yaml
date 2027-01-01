@@ -33,6 +33,25 @@ jobs:
         run: |
           python script/check-live-server --server radicale --suite interop
 
+  xandikos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: "requirements_dev.txt"
+          activate-environment: true
+      - name: Install dependencies
+        run: |
+          uv pip install -r requirements_dev.txt
+      - name: Run client interop tests against Xandikos
+        run: |
+          python script/check-live-server --server xandikos --suite interop
+
   baikal:
     runs-on: ubuntu-latest
     timeout-minutes: 10

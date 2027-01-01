@@ -21,17 +21,23 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -45,6 +51,14 @@ from tests.spec.oracle_policy import (  # noqa: E402
 )
 
 _RADICALE_VERSION = "3.9.4"
+_XANDIKOS_VERSION = "0.4.11"
+_XANDIKOS_HOME_PATH = "/user/calendars/"
+_BAIKAL_IMAGE = "ckulka/baikal:0.10.1-nginx"
+_DAVIS_IMAGE = "ghcr.io/tchapi/davis-standalone:latest"
+_STALWART_IMAGE = "ghcr.io/stalwartlabs/stalwart:latest"
+_K8S_SERVERS = frozenset({"baikal", "davis", "stalwart"})
+_K8S_SA_TOKEN = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
+_K8S_SA_CA = Path("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
 
 _SPEC_LIVE_SUITES = [
     "tests/spec/compliance/test_caldav_precond_compliance.py",
@@ -101,9 +115,18 @@ def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     )
     parser.add_argument(
         "--server",
-        choices=("radicale",),
+        choices=("radicale", "xandikos", "baikal", "davis", "stalwart"),
         default="radicale",
-        help="Managed local server to launch via uvx when --url is not set (default: radicale).",
+        help=(
+            "Managed server to launch when --url is not set: 'radicale' or 'xandikos' "
+            "via uvx, or 'baikal', 'davis', or 'stalwart' as an ephemeral Kubernetes "
+            "Pod (default: radicale)."
+        ),
+    )
+    parser.add_argument(
+        "--k8s-namespace",
+        default=os.environ.get("ICALDAV_K8S_NAMESPACE", "caldav-test"),
+        help="Kubernetes namespace for ephemeral test Pods (default: caldav-test).",
     )
     parser.add_argument(
         "--url",
@@ -182,9 +205,11 @@ def _apply_policy_env(args: argparse.Namespace, env: dict[str, str]) -> None:
         if not args.policy_mode:
             env.pop("ICALDAV_SPEC_LIVE_POLICY_MODES", None)
     elif not args.url:
-        env["ICALDAV_SPEC_LIVE_POLICY"] = (
-            env.get("ICALDAV_SPEC_LIVE_POLICY", "").strip() or args.server
-        )
+        existing = env.get("ICALDAV_SPEC_LIVE_POLICY", "").strip()
+        if existing:
+            env["ICALDAV_SPEC_LIVE_POLICY"] = existing
+        elif args.server in SERVER_POLICY_PROFILES:
+            env["ICALDAV_SPEC_LIVE_POLICY"] = args.server
 
     if args.policy_mode:
         cli_modes = parse_policy_mode_overrides(args.policy_mode)
@@ -207,34 +232,47 @@ def _resolve_target(args: argparse.Namespace) -> tuple[str, str, int | None]:
     if args.url:
         base_url = args.url.rstrip("/")
         return base_url, f"external ({base_url})", None
+    if args.server in _K8S_SERVERS:
+        return "", f"k8s {args.server} (ns={args.k8s_namespace})", None
     port = args.port or _pick_free_port()
     base_url = f"http://127.0.0.1:{port}"
     return base_url, f"uvx {args.server} ({base_url})", port
 
 
+def _effective_home_path(args: argparse.Namespace) -> str | None:
+    if args.home_path:
+        return str(args.home_path)
+    if args.url:
+        return None
+    if args.server == "xandikos":
+        return _XANDIKOS_HOME_PATH
+    if args.server in ("baikal", "davis"):
+        return f"/calendars/{args.username}/"
+    if args.server == "stalwart":
+        return f"/dav/cal/{urllib.parse.quote(args.username, safe='')}/"
+    return None
+
+
 def _build_env(args: argparse.Namespace, base_url: str) -> dict[str, str]:
     env = os.environ.copy()
+    home_path = _effective_home_path(args)
     env["ICALDAV_LIVE_URL"] = base_url
     env["ICALDAV_LIVE_USERNAME"] = args.username
     env["ICALDAV_LIVE_PASSWORD"] = args.password
-    if args.home_path:
-        env["ICALDAV_LIVE_HOME_PATH"] = args.home_path
+    if home_path:
+        env["ICALDAV_LIVE_HOME_PATH"] = home_path
+        env["ICALDAV_SPEC_LIVE_PREFIX"] = home_path
     else:
         env.pop("ICALDAV_LIVE_HOME_PATH", None)
+        env.pop("ICALDAV_SPEC_LIVE_PREFIX", None)
 
     env["ICALDAV_SPEC_LIVE_URL"] = base_url
     env["ICALDAV_SPEC_LIVE_PASSWORD"] = args.password
-    if args.url:
+    if args.url or args.server in _K8S_SERVERS:
         env["ICALDAV_SPEC_LIVE_USERNAME"] = args.username
-        if args.home_path:
-            env["ICALDAV_SPEC_LIVE_PREFIX"] = args.home_path
-        else:
-            env.pop("ICALDAV_SPEC_LIVE_PREFIX", None)
     else:
-        # Managed Radicale runs with --auth-type none, so let each spec test allocate
-        # an isolated /spec-<uuid> user namespace without inheriting stale env vars.
+        # Managed Radicale/Xandikos run unauthenticated; clear any inherited username.
         env.pop("ICALDAV_SPEC_LIVE_USERNAME", None)
-        env.pop("ICALDAV_SPEC_LIVE_PREFIX", None)
 
     if args.include_in_process:
         env.pop("ICALDAV_LIVE_ONLY", None)
@@ -276,6 +314,419 @@ def _start_radicale(
         )
 
 
+def _start_xandikos(
+    port: int, storage_dir: Path, log_path: Path
+) -> subprocess.Popen[bytes]:
+    uvx = shutil.which("uvx")
+    if not uvx:
+        raise FileNotFoundError(
+            "`uvx` is required to auto-launch Xandikos. "
+            "Install uv or pass --url to target an already-running server."
+        )
+    state_dir = storage_dir.parent / "state"
+    state_dir.mkdir(exist_ok=True)
+    with log_path.open("wb") as log_file:
+        return subprocess.Popen(
+            [
+                uvx,
+                "--from",
+                f"xandikos=={_XANDIKOS_VERSION}",
+                "xandikos",
+                "serve",
+                "--defaults",
+                "-d",
+                str(storage_dir),
+                "--state-dir",
+                str(state_dir),
+                "-l",
+                "127.0.0.1",
+                "-p",
+                str(port),
+            ],
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+def _start_managed_server(
+    server: str, port: int, storage_dir: Path, log_path: Path
+) -> subprocess.Popen[bytes]:
+    if server == "radicale":
+        return _start_radicale(port, storage_dir, log_path)
+    if server == "xandikos":
+        return _start_xandikos(port, storage_dir, log_path)
+    raise ValueError(f"Unsupported managed server: {server!r}")
+
+
+class _K8sPodLauncher:
+    """Minimal stdlib Kubernetes REST client for ephemeral test Pods."""
+
+    def __init__(self, namespace: str) -> None:
+        host = os.environ.get("KUBERNETES_SERVICE_HOST", "").strip()
+        port = os.environ.get("KUBERNETES_SERVICE_PORT", "").strip()
+        if (
+            not host
+            or not port
+            or not _K8S_SA_TOKEN.exists()
+            or not _K8S_SA_CA.exists()
+        ):
+            raise RuntimeError(
+                "In-cluster Kubernetes credentials not found. Run inside a Kubernetes "
+                "Pod with access to the test namespace or pass --url instead."
+            )
+        self.namespace = namespace
+        self._base_url = f"https://{host}:{port}"
+        self._token = _K8S_SA_TOKEN.read_text(encoding="utf-8").strip()
+        ssl_ctx = ssl.create_default_context(cafile=str(_K8S_SA_CA))
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=ssl_ctx),
+        )
+
+    def _request(
+        self, method: str, path: str, body: dict[str, Any] | None = None
+    ) -> bytes:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Authorization": f"Bearer {self._token}"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(
+            f"{self._base_url}{path}", data=data, headers=headers, method=method
+        )
+        try:
+            with self._opener.open(req, timeout=15.0) as resp:
+                return bytes(resp.read())
+        except urllib.error.HTTPError as err:
+            if method == "DELETE" and err.code == 404:
+                raise
+            detail = err.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(
+                f"Kubernetes API {method} {path} failed with HTTP {err.code}: {detail}"
+            ) from err
+
+    def create_pod(self, spec: dict[str, Any]) -> None:
+        self._request("POST", f"/api/v1/namespaces/{self.namespace}/pods", spec)
+
+    def wait_ready(self, pod_name: str, timeout_s: float = 90.0) -> str:
+        deadline = time.monotonic() + timeout_s
+        path = f"/api/v1/namespaces/{self.namespace}/pods/{pod_name}"
+        while time.monotonic() < deadline:
+            pod = json.loads(self._request("GET", path))
+            status = pod.get("status", {})
+            phase = status.get("phase")
+            if phase in ("Failed", "Succeeded"):
+                raise RuntimeError(
+                    f"Pod {self.namespace}/{pod_name} entered phase {phase!r}"
+                )
+            pod_ip = status.get("podIP")
+            conditions = status.get("conditions", [])
+            ready = any(
+                c.get("type") == "Ready" and c.get("status") == "True"
+                for c in conditions
+            )
+            if ready and pod_ip:
+                return str(pod_ip)
+            time.sleep(1.0)
+        raise TimeoutError(
+            f"Pod {self.namespace}/{pod_name} did not become Ready within {timeout_s:.0f}s"
+        )
+
+    def pod_logs(
+        self,
+        pod_name: str,
+        *,
+        container: str | None = None,
+        fallback_container: str | None = None,
+    ) -> str:
+        candidates = [container] if container else [None, fallback_container]
+        for ctr in candidates:
+            query = f"?container={ctr}" if ctr else ""
+            try:
+                raw = self._request(
+                    "GET",
+                    f"/api/v1/namespaces/{self.namespace}/pods/{pod_name}/log{query}",
+                )
+                if text := raw.decode("utf-8", errors="replace"):
+                    return text
+            except (RuntimeError, urllib.error.URLError, OSError):
+                continue
+        return ""
+
+    def delete_pod(self, pod_name: str) -> None:
+        try:
+            self._request(
+                "DELETE", f"/api/v1/namespaces/{self.namespace}/pods/{pod_name}"
+            )
+        except urllib.error.HTTPError as err:
+            if err.code != 404:
+                raise
+
+
+def _k8s_default_resources() -> dict[str, Any]:
+    return {
+        "requests": {"cpu": "100m", "memory": "256Mi"},
+        "limits": {"cpu": "1", "memory": "1Gi"},
+    }
+
+
+def _build_k8s_pod_spec(
+    *,
+    pod_name: str,
+    server: str,
+    image: str,
+    port: int,
+    volumes: list[dict[str, Any]],
+    init_container: dict[str, Any],
+    mounts: list[dict[str, Any]],
+    args: list[str] | None = None,
+    env: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    resources = _k8s_default_resources()
+    main_container: dict[str, Any] = {
+        "name": server,
+        "image": image,
+        "ports": [{"containerPort": port}],
+        "volumeMounts": mounts,
+        "readinessProbe": {
+            "tcpSocket": {"port": port},
+            "initialDelaySeconds": 1,
+            "periodSeconds": 1,
+        },
+        "resources": resources,
+    }
+    if args:
+        main_container["args"] = args
+    if env:
+        main_container["env"] = env
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": pod_name,
+            "labels": {"app": "icaldav-live-test", "caldav-server": server},
+        },
+        "spec": {
+            "restartPolicy": "Never",
+            "activeDeadlineSeconds": 1800,
+            "volumes": volumes,
+            "initContainers": [
+                {**init_container, "volumeMounts": mounts, "resources": resources}
+            ],
+            "containers": [main_container],
+        },
+    }
+
+
+def _baikal_pod_spec(pod_name: str, username: str, password: str) -> dict[str, Any]:
+    provision_php = r"""
+        $user = getenv("BAIKAL_USER");
+        $pass = getenv("BAIKAL_PASS");
+        include "/var/www/baikal/Core/Distrib.php";
+        $ver = BAIKAL_VERSION;
+        $enc = bin2hex(random_bytes(16));
+        $adm = bin2hex(random_bytes(16));
+        @mkdir("/var/www/baikal/Specific/db", 0777, true);
+        $yaml = "system:\n"
+            . "  configured_version: '{$ver}'\n"
+            . "  timezone: 'UTC'\n"
+            . "  card_enabled: false\n"
+            . "  cal_enabled: true\n"
+            . "  invite_from: 'noreply@localhost'\n"
+            . "  dav_auth_type: 'Basic'\n"
+            . "  admin_passwordhash: '{$adm}'\n"
+            . "  failed_access_message: 'user %u authentication failure for Baikal'\n"
+            . "  auth_realm: 'BaikalDAV'\n"
+            . "  base_uri: ''\n"
+            . "database:\n"
+            . "  encryption_key: '{$enc}'\n"
+            . "  backend: 'sqlite'\n"
+            . "  sqlite_file: '/var/www/baikal/Specific/db/db.sqlite'\n"
+            . "  mysql_host: ''\n"
+            . "  mysql_dbname: ''\n"
+            . "  mysql_username: ''\n"
+            . "  mysql_password: ''\n";
+        file_put_contents("/var/www/baikal/config/baikal.yaml", $yaml);
+        $db = new PDO("sqlite:/var/www/baikal/Specific/db/db.sqlite");
+        $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $db->exec(file_get_contents("/var/www/baikal/Core/Resources/Db/SQLite/db.sql"));
+        $hash = md5($user . ":BaikalDAV:" . $pass);
+        $stmt = $db->prepare("INSERT INTO users (username, digesta1) VALUES (?, ?)");
+        $stmt->execute([$user, $hash]);
+        $stmt = $db->prepare("INSERT INTO principals (uri, email, displayname) VALUES (?, ?, ?)");
+        $stmt->execute(["principals/" . $user, $user . "@example.com", $user]);
+        $stmt->execute(["principals/" . $user . "/calendar-proxy-read", null, null]);
+        $stmt->execute(["principals/" . $user . "/calendar-proxy-write", null, null]);
+        chmod("/var/www/baikal/config/baikal.yaml", 0666);
+        chmod("/var/www/baikal/Specific/db", 0777);
+        chmod("/var/www/baikal/Specific/db/db.sqlite", 0666);
+    """
+    mounts = [
+        {"name": "config", "mountPath": "/var/www/baikal/config"},
+        {"name": "specific", "mountPath": "/var/www/baikal/Specific"},
+    ]
+    return _build_k8s_pod_spec(
+        pod_name=pod_name,
+        server="baikal",
+        image=_BAIKAL_IMAGE,
+        port=80,
+        volumes=[
+            {"name": "config", "emptyDir": {}},
+            {"name": "specific", "emptyDir": {}},
+        ],
+        init_container={
+            "name": "provision",
+            "image": _BAIKAL_IMAGE,
+            "command": ["php", "-r", provision_php],
+            "env": [
+                {"name": "BAIKAL_USER", "value": username},
+                {"name": "BAIKAL_PASS", "value": password},
+            ],
+        },
+        mounts=mounts,
+    )
+
+
+def _davis_pod_spec(pod_name: str, username: str, password: str) -> dict[str, Any]:
+    provision_php = r"""
+        $user = getenv("DAVIS_TEST_USER");
+        $pass = getenv("DAVIS_TEST_PASS");
+        $db_path = "/var/www/davis/var/db/davis.db";
+        @mkdir("/var/www/davis/var/db", 0777, true);
+        passthru("cd /var/www/davis && php bin/console doctrine:migrations:migrate --no-interaction", $rc);
+        if ($rc !== 0) { exit($rc); }
+        $db = new PDO("sqlite:" . $db_path);
+        $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $hash = md5($user . ":Davis:" . $pass);
+        $db->prepare("INSERT INTO users (username, digesta1) VALUES (?, ?)")->execute([$user, $hash]);
+        $stmt = $db->prepare("INSERT INTO principals (uri, email, displayname, is_main, is_admin) VALUES (?, ?, ?, ?, ?)");
+        $stmt->execute(["principals/" . $user, $user . "@example.com", $user, 1, 0]);
+        $stmt->execute(["principals/" . $user . "/calendar-proxy-read", null, null, 0, 0]);
+        $stmt->execute(["principals/" . $user . "/calendar-proxy-write", null, null, 0, 0]);
+        chmod($db_path, 0666);
+        chmod("/var/www/davis/var/db", 0777);
+    """
+    davis_env = [
+        {"name": "APP_ENV", "value": "prod"},
+        {"name": "DATABASE_DRIVER", "value": "sqlite"},
+        {
+            "name": "DATABASE_URL",
+            "value": "sqlite:///%kernel.project_dir%/var/db/davis.db",
+        },
+        {"name": "ADMIN_LOGIN", "value": "admin"},
+        {"name": "ADMIN_PASSWORD", "value": "adminpass"},
+        {"name": "AUTH_METHOD", "value": "Basic"},
+        {"name": "AUTH_REALM", "value": "Davis"},
+        {"name": "CALDAV_ENABLED", "value": "true"},
+        {"name": "CARDDAV_ENABLED", "value": "false"},
+        {"name": "WEBDAV_ENABLED", "value": "false"},
+        {"name": "APP_TIMEZONE", "value": "UTC"},
+    ]
+    return _build_k8s_pod_spec(
+        pod_name=pod_name,
+        server="davis",
+        image=_DAVIS_IMAGE,
+        port=9000,
+        volumes=[{"name": "db", "emptyDir": {}}],
+        init_container={
+            "name": "provision",
+            "image": _DAVIS_IMAGE,
+            "command": ["php", "-r", provision_php],
+            "env": [
+                *davis_env,
+                {"name": "DAVIS_TEST_USER", "value": username},
+                {"name": "DAVIS_TEST_PASS", "value": password},
+            ],
+        },
+        mounts=[{"name": "db", "mountPath": "/var/www/davis/var/db"}],
+        env=davis_env,
+    )
+
+
+def _stalwart_pod_spec(pod_name: str) -> dict[str, Any]:
+    bootstrap_sh = """
+set -e
+/usr/local/bin/stalwart --config=/opt/stalwart/etc/config.json &
+PID=$!
+for _ in $(seq 1 30); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" != "000" ]; then
+    break
+  fi
+  sleep 0.5
+done
+RESP=$(curl -sf -u admin:adminpass -H 'Content-Type: application/json' \
+  -d '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:Bootstrap/set",{"update":{"singleton":{"defaultHostname":"caldav.example.org","defaultDomain":"example.org","requestTlsCertificate":false,"generateDkimKeys":false}}},"b1"]]}' \
+  http://127.0.0.1:8080/jmap/)
+echo "BOOTSTRAP_JSON=$RESP"
+kill $PID && wait $PID || true
+"""
+    return _build_k8s_pod_spec(
+        pod_name=pod_name,
+        server="stalwart",
+        image=_STALWART_IMAGE,
+        port=8080,
+        volumes=[
+            {"name": "etc", "emptyDir": {}},
+            {"name": "lib", "emptyDir": {}},
+        ],
+        init_container={
+            "name": "bootstrap",
+            "image": _STALWART_IMAGE,
+            "command": ["sh", "-c", bootstrap_sh],
+            "env": [{"name": "STALWART_RECOVERY_ADMIN", "value": "admin:adminpass"}],
+        },
+        mounts=[
+            {"name": "etc", "mountPath": "/opt/stalwart/etc"},
+            {"name": "lib", "mountPath": "/var/lib/stalwart"},
+        ],
+        args=["--config=/opt/stalwart/etc/config.json"],
+    )
+
+
+def _k8s_pod_spec_for_server(args: argparse.Namespace, pod_name: str) -> dict[str, Any]:
+    if args.server == "baikal":
+        return _baikal_pod_spec(pod_name, args.username, args.password)
+    if args.server == "davis":
+        return _davis_pod_spec(pod_name, args.username, args.password)
+    if args.server == "stalwart":
+        return _stalwart_pod_spec(pod_name)
+    raise ValueError(f"Unsupported Kubernetes server: {args.server!r}")
+
+
+def _k8s_connection_details(
+    args: argparse.Namespace,
+    launcher: _K8sPodLauncher,
+    pod_name: str,
+    pod_ip: str,
+) -> tuple[str, argparse.Namespace]:
+    if args.server == "baikal":
+        return f"http://{pod_ip}/dav.php", args
+    if args.server == "davis":
+        return f"http://{pod_ip}:9000/dav", args
+    if args.server == "stalwart":
+        init_log = launcher.pod_logs(pod_name, container="bootstrap")
+        match = re.search(r"BOOTSTRAP_JSON=(.+)", init_log)
+        if not match:
+            raise RuntimeError(
+                f"Failed to parse Stalwart bootstrap credentials from init log:\n{init_log}"
+            )
+        try:
+            creds = json.loads(match.group(1))["methodResponses"][0][1]["updated"][
+                "singleton"
+            ]
+            username = str(creds["username"])
+            password = str(creds["secret"])
+        except (ValueError, KeyError, IndexError, TypeError) as err:
+            raise RuntimeError(
+                f"Malformed Stalwart bootstrap JSON ({err}):\n{init_log}"
+            ) from err
+        updated = argparse.Namespace(**vars(args))
+        updated.username = username
+        updated.password = password
+        return f"http://{pod_ip}:8080", updated
+    raise ValueError(f"Unsupported Kubernetes server: {args.server!r}")
+
+
 def _stop_process(proc: subprocess.Popen[bytes] | None) -> None:
     if proc is None or proc.poll() is not None:
         return
@@ -293,12 +744,128 @@ def _stop_process(proc: subprocess.Popen[bytes] | None) -> None:
         proc.wait(timeout=5)
 
 
+def _run_pytest_suite(
+    repo_root: Path,
+    targets: list[str],
+    pytest_args: list[str],
+    env: dict[str, str],
+    server_label: str,
+    suite: str,
+) -> int:
+    cmd = _pytest_command(targets, pytest_args)
+    print("==========================================================================")
+    print(f"  Live CalDAV Harness | target: {server_label} | suite: {suite}")
+    print("==========================================================================")
+    return subprocess.run(cmd, cwd=repo_root, env=env, check=False).returncode
+
+
+def _print_k8s_logs(
+    launcher: _K8sPodLauncher,
+    pod_name: str,
+    init_name: str,
+    label: str | None = None,
+) -> None:
+    if logs := launcher.pod_logs(pod_name, fallback_container=init_name):
+        if label:
+            print(f"==> {label} log:", file=sys.stderr)
+        print(logs, file=sys.stderr)
+
+
+def _run_with_k8s(
+    args: argparse.Namespace,
+    repo_root: Path,
+    targets: list[str],
+    pytest_args: list[str],
+    server_label: str,
+) -> int:
+    try:
+        launcher = _K8sPodLauncher(args.k8s_namespace)
+    except RuntimeError as err:
+        print(f"[ERROR] {err}", file=sys.stderr)
+        return 2
+    pod_name = f"icaldav-{args.server}-{uuid.uuid4().hex[:8]}"
+    pod_spec = _k8s_pod_spec_for_server(args, pod_name)
+    init_name = pod_spec["spec"]["initContainers"][0]["name"]
+    pod_created = False
+    print(f"==> Starting {server_label} pod {args.k8s_namespace}/{pod_name} ...")
+    try:
+        try:
+            launcher.create_pod(pod_spec)
+            pod_created = True
+            pod_ip = launcher.wait_ready(pod_name)
+            base_url, effective_args = _k8s_connection_details(
+                args, launcher, pod_name, pod_ip
+            )
+        except (RuntimeError, TimeoutError, urllib.error.URLError, OSError) as err:
+            print(f"[ERROR] {err}", file=sys.stderr)
+            if pod_created:
+                _print_k8s_logs(launcher, pod_name, init_name)
+            return 1
+        live_label = f"k8s {args.server} ({base_url})"
+        if not _wait_for_http(f"{base_url}/"):
+            print(f"[ERROR] {live_label} failed HTTP readiness check.", file=sys.stderr)
+            _print_k8s_logs(launcher, pod_name, init_name)
+            return 1
+        env = _build_env(effective_args, base_url)
+        rc = _run_pytest_suite(
+            repo_root, targets, pytest_args, env, live_label, args.suite
+        )
+        if rc != 0:
+            _print_k8s_logs(launcher, pod_name, init_name, label=live_label)
+        return rc
+    finally:
+        if pod_created:
+            try:
+                launcher.delete_pod(pod_name)
+            except (RuntimeError, urllib.error.URLError, OSError) as err:
+                print(f"[WARN] Failed to delete pod {pod_name}: {err}", file=sys.stderr)
+
+
+def _run_with_uvx(
+    args: argparse.Namespace,
+    repo_root: Path,
+    targets: list[str],
+    pytest_args: list[str],
+    env: dict[str, str],
+    base_url: str,
+    server_label: str,
+    port: int,
+) -> int:
+    proc: subprocess.Popen[bytes] | None = None
+    with tempfile.TemporaryDirectory(prefix=f"icaldav-{args.server}-") as tmp:
+        storage_dir = Path(tmp) / "data"
+        storage_dir.mkdir()
+        log_path = Path(tmp) / f"{args.server}.log"
+        print(f"==> Starting {server_label} ...")
+        try:
+            proc = _start_managed_server(args.server, port, storage_dir, log_path)
+        except FileNotFoundError as err:
+            print(f"[ERROR] {err}", file=sys.stderr)
+            return 2
+        try:
+            if not _wait_for_http(f"{base_url}/", proc=proc):
+                print(
+                    f"[ERROR] {server_label} failed to become ready.", file=sys.stderr
+                )
+                if log_path.exists():
+                    print(log_path.read_text(errors="replace"), file=sys.stderr)
+                return 1
+            rc = _run_pytest_suite(
+                repo_root, targets, pytest_args, env, server_label, args.suite
+            )
+            if rc != 0 and log_path.exists():
+                print(f"==> {server_label} log:", file=sys.stderr)
+                print(log_path.read_text(errors="replace"), file=sys.stderr)
+            return rc
+        finally:
+            _stop_process(proc)
+
+
 def main(argv: list[str] | None = None) -> int:
     args, extra_pytest_args = _parse_args(sys.argv[1:] if argv is None else argv)
     repo_root = Path(__file__).resolve().parent.parent
     targets = _resolve_targets(args.suite)
     pytest_args = extra_pytest_args or ["-v"]
-
     base_url, server_label, port = _resolve_target(args)
 
     try:
@@ -307,49 +874,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ERROR] {err}", file=sys.stderr)
         return 2
 
-    proc: subprocess.Popen[bytes] | None = None
-    temp_dir: tempfile.TemporaryDirectory[str] | None = None
-    log_path: Path | None = None
-
-    try:
-        if port is not None:
-            temp_dir = tempfile.TemporaryDirectory(prefix="icaldav-radicale-")
-            storage_dir = Path(temp_dir.name) / "data"
-            storage_dir.mkdir()
-            log_path = Path(temp_dir.name) / "radicale.log"
-
-            print(f"==> Starting {server_label} ...")
-            try:
-                proc = _start_radicale(port, storage_dir, log_path)
-            except FileNotFoundError as err:
-                print(f"[ERROR] {err}", file=sys.stderr)
-                return 2
-
-            if not _wait_for_http(f"{base_url}/", proc=proc):
-                print(
-                    f"[ERROR] {server_label} failed to become ready.", file=sys.stderr
-                )
-                if log_path.exists():
-                    print(log_path.read_text(errors="replace"), file=sys.stderr)
-                return 1
-
-        cmd = _pytest_command(targets, pytest_args)
-        print(
-            "=========================================================================="
+    if not args.url and args.server in _K8S_SERVERS:
+        return _run_with_k8s(args, repo_root, targets, pytest_args, server_label)
+    if port is not None:
+        return _run_with_uvx(
+            args, repo_root, targets, pytest_args, env, base_url, server_label, port
         )
-        print(f"  Live CalDAV Harness | target: {server_label} | suite: {args.suite}")
-        print(
-            "=========================================================================="
-        )
-        res = subprocess.run(cmd, cwd=repo_root, env=env, check=False)
-        if res.returncode != 0 and log_path is not None and log_path.exists():
-            print(f"==> {server_label} log:", file=sys.stderr)
-            print(log_path.read_text(errors="replace"), file=sys.stderr)
-        return res.returncode
-    finally:
-        _stop_process(proc)
-        if temp_dir is not None:
-            temp_dir.cleanup()
+    return _run_pytest_suite(
+        repo_root, targets, pytest_args, env, server_label, args.suite
+    )
 
 
 if __name__ == "__main__":

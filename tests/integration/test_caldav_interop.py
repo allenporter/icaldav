@@ -9,19 +9,28 @@ CalDAV server.
 from __future__ import annotations
 
 import os
+from datetime import UTC, date, datetime
 from unittest.mock import patch
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from aiohttp.typedefs import Handler
 from ical.calendar_stream import CalendarStream
+from ical.event import Event
+from ical.recurrence import Recur
+from ical.todo import Todo
 
+from icaldav.client.exceptions import CalDavPreconditionError
 from icaldav.client.sync import CalDavSyncManager, SyncPath
+from icaldav.client.synced_calendar import SyncedCalDavCalendar
 from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
+from icaldav.webdav.protocol import DAV, DavProp
+from icaldav.webdav.store.types import PropertyTag
 
 from .target import (
     CalDavTarget,
@@ -86,10 +95,69 @@ VTODO_TASK = (
     "END:VCALENDAR\r\n"
 )
 
+VEVENT_RECURRING_TZ = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:-//icaldav//InteropTest//EN\r\n"
+    "BEGIN:VTIMEZONE\r\n"
+    "TZID:America/New_York\r\n"
+    "BEGIN:DAYLIGHT\r\n"
+    "TZOFFSETFROM:-0500\r\n"
+    "TZOFFSETTO:-0400\r\n"
+    "TZNAME:EDT\r\n"
+    "DTSTART:19700308T020000\r\n"
+    "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\n"
+    "END:DAYLIGHT\r\n"
+    "BEGIN:STANDARD\r\n"
+    "TZOFFSETFROM:-0400\r\n"
+    "TZOFFSETTO:-0500\r\n"
+    "TZNAME:EST\r\n"
+    "DTSTART:19701101T020000\r\n"
+    "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\n"
+    "END:STANDARD\r\n"
+    "END:VTIMEZONE\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:interop-recur@example.com\r\n"
+    "DTSTAMP:20260701T000000Z\r\n"
+    "DTSTART;TZID=America/New_York:20260706T090000\r\n"
+    "DTEND;TZID=America/New_York:20260706T100000\r\n"
+    "RRULE:FREQ=WEEKLY;COUNT=4\r\n"
+    "SUMMARY:Weekly NY Standup\r\n"
+    "END:VEVENT\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:interop-recur@example.com\r\n"
+    "RECURRENCE-ID;TZID=America/New_York:20260720T090000\r\n"
+    "DTSTAMP:20260702T000000Z\r\n"
+    "DTSTART;TZID=America/New_York:20260720T110000\r\n"
+    "DTEND;TZID=America/New_York:20260720T120000\r\n"
+    "SUMMARY:Weekly NY Standup (Rescheduled)\r\n"
+    "END:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+
+VEVENT_ALLDAY_UNICODE = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:-//icaldav//InteropTest//EN\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:interop-allday@example.com\r\n"
+    "DTSTAMP:20260701T000000Z\r\n"
+    "DTSTART;VALUE=DATE:20260725\r\n"
+    "DTEND;VALUE=DATE:20260726\r\n"
+    "SUMMARY:Café Launch 🚀\r\n"
+    "END:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+
 
 def _norm_path(href: str) -> str:
     """Extract normalized path component from a relative or absolute href."""
     return urlparse(href).path
+
+
+def _decoded_path(href: str) -> str:
+    """Extract percent-decoded path without trailing slash for cross-server comparisons."""
+    return unquote(urlparse(href).path).rstrip("/")
 
 
 async def test_propfind_empty_collection(caldav_target: CalDavTarget) -> None:
@@ -259,6 +327,217 @@ async def test_sync_manager_incremental_delete(
 
         res2 = await sync_mgr.sync()
         assert res2.deleted == 1
+    finally:
+        await local_store.close()
+
+
+async def test_discover_calendars_finds_collection(
+    caldav_target: CalDavTarget,
+) -> None:
+    """Full autodiscovery locates the authenticated user's calendar collection."""
+    calendars = await caldav_target.client.discover_calendars(
+        f"{caldav_target.base_url}/"
+    )
+    discovered_paths = {_decoded_path(cal.url) for cal in calendars}
+    assert _decoded_path(caldav_target.collection_path) in discovered_paths
+
+
+async def test_conditional_put_and_delete_etags(
+    caldav_target: CalDavTarget,
+) -> None:
+    """If-None-Match: * and If-Match enforce optimistic concurrency on PUT and DELETE."""
+    client = caldav_target.client
+    event_url = caldav_target.resource_url("conditional.ics")
+
+    etag1 = await client.put_resource(event_url, VEVENT_JULY, if_none_match="*")
+    assert etag1 != ""
+
+    with pytest.raises((aiohttp.ClientResponseError, CalDavPreconditionError)) as exc1:
+        await client.put_resource(event_url, VEVENT_JULY_UPDATED, if_none_match="*")
+    assert exc1.value.status == 412
+
+    etag2 = await client.put_resource(event_url, VEVENT_JULY_UPDATED, etag=etag1)
+    assert etag2 != ""
+    assert etag2 != etag1
+
+    with pytest.raises((aiohttp.ClientResponseError, CalDavPreconditionError)) as exc2:
+        await client.put_resource(event_url, VEVENT_JULY, etag=etag1)
+    assert exc2.value.status == 412
+
+    with pytest.raises((aiohttp.ClientResponseError, CalDavPreconditionError)) as exc3:
+        await client.delete_resource(event_url, etag=etag1)
+    assert exc3.value.status == 412
+
+    await client.delete_resource(event_url, etag=etag2)
+
+
+async def test_proppatch_calendar_displayname(
+    caldav_target: CalDavTarget,
+) -> None:
+    """PROPPATCH updates DAV:displayname on a calendar collection."""
+    client = caldav_target.client
+    await client.proppatch(
+        caldav_target.collection_url,
+        set_props={PropertyTag(DAV, DavProp.DISPLAYNAME): "Team Interop Calendar"},
+    )
+    items = await client.propfind(
+        caldav_target.collection_url,
+        depth=0,
+        props=[f"{{{DAV}}}{DavProp.DISPLAYNAME}"],
+    )
+    assert len(items) == 1
+    assert items[0].displayname == "Team Interop Calendar"
+
+
+async def test_recurring_timezone_allday_and_unicode_queries(
+    caldav_target: CalDavTarget,
+) -> None:
+    """Recurring TZID events with overrides and Unicode all-day events round-trip and query."""
+    client = caldav_target.client
+    recur_url = caldav_target.resource_url("recur.ics")
+    allday_url = caldav_target.resource_url("allday.ics")
+    await client.put_resource(recur_url, VEVENT_RECURRING_TZ)
+    await client.put_resource(allday_url, VEVENT_ALLDAY_UNICODE)
+
+    # Query specifically for the 4th weekly occurrence (July 27) — after DTSTART (July 6).
+    late_july = await client.calendar_query(
+        caldav_target.collection_url,
+        component="VEVENT",
+        time_start="20260727T000000Z",
+        time_end="20260728T000000Z",
+    )
+    assert {_decoded_path(r.href) for r in late_july} == {_decoded_path(recur_url)}
+
+    # Query specifically for the all-day event on July 25.
+    allday_hits = await client.calendar_query(
+        caldav_target.collection_url,
+        component="VEVENT",
+        time_start="20260725T000000Z",
+        time_end="20260726T000000Z",
+    )
+    assert {_decoded_path(r.href) for r in allday_hits} == {_decoded_path(allday_url)}
+
+    fetched = await client.calendar_multiget(
+        caldav_target.collection_url,
+        hrefs=[
+            caldav_target.resource_path("recur.ics"),
+            caldav_target.resource_path("allday.ics"),
+        ],
+    )
+    by_path = {_decoded_path(r.href): r.ics_data for r in fetched}
+    assert by_path[_decoded_path(allday_url)] is not None
+    allday_cal = CalendarStream.from_ics(
+        by_path[_decoded_path(allday_url)] or ""
+    ).calendars[0]
+    assert allday_cal.events[0].summary == "Café Launch 🚀"
+    assert allday_cal.events[0].start == date(2026, 7, 25)
+
+    recur_cal = CalendarStream.from_ics(
+        by_path[_decoded_path(recur_url)] or ""
+    ).calendars[0]
+    assert len(recur_cal.events) == 2
+    assert {e.summary for e in recur_cal.events} == {
+        "Weekly NY Standup",
+        "Weekly NY Standup (Rescheduled)",
+    }
+
+
+async def test_caldav_calendar_sync_edit_delete_resync(
+    caldav_target: CalDavTarget,
+) -> None:
+    """CalDavCalendar handles local-first sync, CRUD, recurrence override, and remote convergence."""
+    client = caldav_target.client
+    local_store = MemorySyncCache()
+    try:
+        cal = SyncedCalDavCalendar(client, caldav_target.collection_url, local_store)
+
+        # 1. Seed initial items through CalDavCalendar (write-through to local cache).
+        added_event = await cal.add_event(
+            Event(
+                uid="cal-single@example.com",
+                summary="Initial Sync Event",
+                start=datetime(2026, 7, 10, 14, 0, tzinfo=UTC),
+                end=datetime(2026, 7, 10, 15, 0, tzinfo=UTC),
+            )
+        )
+        added_recur = await cal.add_event(
+            Event(
+                uid="cal-recur@example.com",
+                summary="Weekly Sync",
+                start=datetime(2026, 7, 6, 9, 0, tzinfo=UTC),
+                end=datetime(2026, 7, 6, 10, 0, tzinfo=UTC),
+                rrule=Recur.from_rrule("FREQ=WEEKLY;COUNT=3"),
+            )
+        )
+        added_todo = await cal.add_todo(
+            Todo(
+                uid="cal-todo@example.com",
+                summary="Review PR",
+                dtstart=datetime(2026, 7, 10, 10, 0, tzinfo=UTC),
+                due=datetime(2026, 7, 11, 10, 0, tzinfo=UTC),
+            )
+        )
+        assert added_event.etag != ""
+        assert added_recur.etag != ""
+        assert added_todo.etag != ""
+
+        # 2. Sync into a fresh client cache (simulating initial sync on a second device).
+        device2_store = MemorySyncCache()
+        try:
+            cal2 = SyncedCalDavCalendar(
+                client, caldav_target.collection_url, device2_store
+            )
+            sync1 = await cal2.sync()
+            assert sync1.added == 3
+            local_cal = await cal2.get_calendar()
+            assert {e.summary for e in local_cal.events} == {
+                "Initial Sync Event",
+                "Weekly Sync",
+            }
+            assert [t.summary for t in local_cal.todos] == ["Review PR"]
+
+            # 3. Edit single event + edit one recurrence instance + edit todo via cal.
+            await cal.edit_event(
+                "cal-single@example.com",
+                Event(summary="Updated Sync Event"),
+            )
+            await cal.edit_event(
+                "cal-recur@example.com",
+                Event(
+                    summary="Weekly Sync (Moved)",
+                    start=datetime(2026, 7, 13, 11, 0, tzinfo=UTC),
+                    end=datetime(2026, 7, 13, 12, 0, tzinfo=UTC),
+                ),
+                recurrence_id="20260713T090000Z",
+            )
+            await cal.edit_todo(
+                "cal-todo@example.com",
+                Todo(summary="Review PR (Done)"),
+            )
+
+            # 4. Re-sync on device2 and verify edits converged cleanly.
+            sync2 = await cal2.sync()
+            assert sync2.updated == 3
+            assert sync2.deleted == 0
+            local_cal2 = await cal2.get_calendar()
+            assert {e.summary for e in local_cal2.events} == {
+                "Updated Sync Event",
+                "Weekly Sync",
+                "Weekly Sync (Moved)",
+            }
+            assert [t.summary for t in local_cal2.todos] == ["Review PR (Done)"]
+
+            # 5. Delete event + todo via cal, then re-sync device2 and verify deletions.
+            await cal.delete_event("cal-single@example.com")
+            await cal.delete_todo("cal-todo@example.com")
+
+            sync3 = await cal2.sync()
+            assert sync3.deleted == 2
+            local_cal3 = await cal2.get_calendar()
+            assert {e.uid for e in local_cal3.events} == {"cal-recur@example.com"}
+            assert local_cal3.todos == []
+        finally:
+            await device2_store.close()
     finally:
         await local_store.close()
 

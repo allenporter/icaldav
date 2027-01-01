@@ -1,6 +1,6 @@
 # Integration Testing with Live CalDAV Servers
 
-Local integration tests against real CalDAV servers such as [Radicale](https://radicale.org/) or [Baïkal](https://sabre.io/baikal/). GitHub Actions runs `--suite interop` against `uvx`-launched Radicale and Dockerized Baïkal in `.github/workflows/live-interop.yaml`; `--suite spec` remains manual because third-party servers still fail mandatory RFC checks even with per-server policy profiles.
+Local integration tests against real CalDAV servers such as [Radicale](https://radicale.org/), [Xandikos](https://www.xandikos.org/), or [Baïkal](https://sabre.io/baikal/). GitHub Actions runs `--suite interop` against `uvx`-launched Radicale and Xandikos and Dockerized Baïkal in `.github/workflows/live-interop.yaml`; `--suite spec` remains manual because third-party servers still fail mandatory RFC checks even with per-server policy profiles.
 
 ## Prerequisites
 
@@ -29,6 +29,14 @@ Use [`script/check-live-server`](../../script/check-live-server) to run either t
 ```bash
 # Auto-launch Radicale via uvx (no Docker required) and run client interop tests:
 ./script/check-live-server
+
+# Auto-launch Xandikos via uvx (no Docker required) and run client interop tests:
+./script/check-live-server --server xandikos
+
+# Auto-launch Baïkal, Davis, or Stalwart as an ephemeral Kubernetes Pod (in `caldav-test`):
+./script/check-live-server --server baikal
+./script/check-live-server --server davis
+./script/check-live-server --server stalwart
 
 # Run the raw HTTP/XML RFC compliance suites against auto-launched Radicale (defaults to --policy radicale):
 ./script/check-live-server --suite spec
