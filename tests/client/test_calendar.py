@@ -597,8 +597,16 @@ async def test_store_errors_translated_to_caldav_error(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
         "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260602T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
-        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=America/New_York:20260601T090000\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Invalid/NoSuchZone:20260601T090000\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Custom/Broken\r\nEND:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Custom/Broken:20260601T090000\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260601T090000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nDESCRIPTION:bad\r\n"
+        "END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     ],
     ids=[
         "missing-version",
@@ -611,13 +619,72 @@ async def test_store_errors_translated_to_caldav_error(
         "vtimezone-only",
         "top-level-x-custom",
         "multiple-vcalendars",
-        "missing-vtimezone",
+        "unknown-tzid",
+        "broken-vtimezone",
+        "audio-alarm-with-description",
     ],
 )
 def test_parse_resource_components_enforces_rfc4791_object_rules(bad_ics: str) -> None:
     """Reject missing/non-2.0 VERSION, forbidden METHOD, invalid UIDs, and non-matching calendars."""
     with pytest.raises(CalDavError):
         parse_resource_components(bad_ics, ICalComponent.VEVENT)
+
+
+def test_parse_resource_components_accepts_missing_vtimezone() -> None:
+    """Accept known IANA TZID references even when VTIMEZONE is omitted."""
+    ics_data = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:tz-1\r\nDTSTAMP:20270101T000000Z\r\n"
+        "DTSTART;TZID=Europe/Berlin:20270120T090000\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    components, timezones = parse_resource_components(ics_data, ICalComponent.VEVENT)
+    assert timezones == []
+    assert len(components) == 1
+    assert components[0].start.tzinfo == ZoneInfo("Europe/Berlin")
+
+
+def test_parse_resource_components_accepts_display_alarm_without_description() -> None:
+    """Accept DISPLAY alarms missing DESCRIPTION, defaulting description to empty string."""
+    ics_data = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:al-1\r\nDTSTAMP:20270101T000000Z\r\n"
+        "DTSTART:20270120T090000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=START:-PT15M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    components, _ = parse_resource_components(ics_data, ICalComponent.VEVENT)
+    assert len(components) == 1
+    assert len(components[0].alarm) == 1
+    assert components[0].alarm[0].description == ""
+
+
+async def test_caldav_calendar_reads_and_edits_missing_vtimezone_event(
+    harness: CalendarHarness,
+) -> None:
+    """CalDavCalendar lists, gets, edits, and deletes an event stored without VTIMEZONE."""
+    raw_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:no-vtz\r\nDTSTAMP:20270101T000000Z\r\n"
+        "SUMMARY:Berlin Call\r\nDTSTART;TZID=Europe/Berlin:20270120T090000\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    await harness.client.put_resource(f"{harness.collection_url}no-vtz.ics", raw_ics)
+
+    listed = await harness.cal.list_events()
+    assert [item.item.uid for item in listed] == ["no-vtz"]
+    assert isinstance(listed[0].item.start, datetime)
+    assert listed[0].item.start.tzinfo == ZoneInfo("Europe/Berlin")
+
+    fetched = await harness.cal.get_event("no-vtz")
+    assert fetched is not None
+    assert fetched.item.summary == "Berlin Call"
+
+    edited = await harness.cal.edit_event("no-vtz", Event(summary="Updated Call"))
+    assert edited.item.summary == "Updated Call"
+
+    await harness.cal.delete_event("no-vtz")
+    assert await harness.cal.get_event("no-vtz") is None
 
 
 async def test_weak_etag_refused_before_split(harness: CalendarHarness) -> None:

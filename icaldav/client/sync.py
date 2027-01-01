@@ -55,6 +55,7 @@ import aiohttp
 from ical.calendar import Calendar
 from ical.calendar_stream import CalendarStream
 from ical.exceptions import CalendarError
+from ical.parse_context import CompatOptions, with_compat_options
 
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
@@ -76,6 +77,12 @@ from icaldav.xml.report import SyncCollectionPage
 _LOGGER = logging.getLogger(__name__)
 _SYNC_FALLBACK_STATUSES = frozenset({400, 404, 405, 409, 412, 501})
 _SYNC_PRECONDITION_TAGS = frozenset({DAV_VALID_SYNC_TOKEN, DAV_SUPPORTED_REPORT})
+# Keep lenient stream defaults; explicitly enable missing/duplicate/empty
+# VTIMEZONE/TZID (matching ical defaults) and missing DISPLAY alarm DESCRIPTION.
+_SYNC_COMPAT_OPTIONS = CompatOptions(
+    allow_missing_vtimezone=True,
+    allow_missing_alarm_description=True,
+)
 
 
 class SyncPath(StrEnum):
@@ -140,7 +147,8 @@ class _SaveOutcome:
 
 def _parse_calendar_stream(ics_data: str) -> CalendarStream:
     """Parse raw iCalendar text and require at least one VCALENDAR component."""
-    stream = CalendarStream.from_ics(ics_data)
+    with with_compat_options(_SYNC_COMPAT_OPTIONS):
+        stream = CalendarStream.from_ics(ics_data)
     if not stream.calendars:
         raise ValueError("Payload contains no VCALENDAR component")
     return stream
