@@ -25,6 +25,7 @@ from icaldav.webdav.engine.paths import (
 )
 from icaldav.webdav.protocol import (
     DAV,
+    DavError,
     DavPrivilege,
     DavProp,
     decode_wire_path_segments,
@@ -57,11 +58,11 @@ class PrincipalMatchKind(StrEnum):
 class AclPrecondition(StrEnum):
     """RFC 3744 §8.1.1 ACL precondition error condition names."""
 
-    RECOGNIZED_PRINCIPAL = "recognized-principal"
-    ALLOWED_PRINCIPAL = "allowed-principal"
-    NOT_SUPPORTED_PRIVILEGE = "not-supported-privilege"
-    NO_ABSTRACT = "no-abstract"
-    NO_PROTECTED_ACE_CONFLICT = "no-protected-ace-conflict"
+    RECOGNIZED_PRINCIPAL = DavError.RECOGNIZED_PRINCIPAL
+    ALLOWED_PRINCIPAL = DavError.ALLOWED_PRINCIPAL
+    NOT_SUPPORTED_PRIVILEGE = DavError.NOT_SUPPORTED_PRIVILEGE
+    NO_ABSTRACT = DavError.NO_ABSTRACT
+    NO_PROTECTED_ACE_CONFLICT = DavError.NO_PROTECTED_ACE_CONFLICT
 
 
 class AclPreconditionError(ValueError):

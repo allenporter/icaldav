@@ -100,11 +100,11 @@ def test_store_type_exports() -> None:
             {
                 "icaldav.webdav.client.client": (
                     "AddMemberResult",
-                    "OptionsResult",
                     "WebDavClient",
                     "WebDavStreamResponse",
                 ),
                 "icaldav.webdav.client.lock": ("LockResult",),
+                "icaldav.webdav.client.options": ("OptionsResult",),
                 "icaldav.webdav.client.transport": ("RetryPolicy",),
             },
             ("auth", "exceptions"),

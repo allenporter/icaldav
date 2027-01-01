@@ -3,7 +3,7 @@
 from collections.abc import Mapping, Sequence
 
 from icaldav.webdav.auth import parse_www_authenticate
-from icaldav.webdav.protocol import DAV
+from icaldav.webdav.protocol import DAV, DavError
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import (
     DAV_NEED_PRIVILEGES,
@@ -199,13 +199,27 @@ class WebDavNeedPrivilegesError(WebDavAuthError):
 
 
 WEBDAV_ERROR_CLASSES: dict[PropertyTag, type[WebDavPreconditionError]] = {
-    PropertyTag(DAV, "lock-token-submitted"): WebDavLockError,
-    PropertyTag(DAV, "no-conflicting-lock"): WebDavLockError,
-    PropertyTag(DAV, "lock-token-matches-request-uri"): WebDavLockError,
-    PropertyTag(DAV, "cannot-modify-protected-property"): WebDavProtectedPropertyError,
+    PropertyTag(DAV, DavError.LOCK_TOKEN_SUBMITTED): WebDavLockError,
+    PropertyTag(DAV, DavError.NO_CONFLICTING_LOCK): WebDavLockError,
+    PropertyTag(DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI): WebDavLockError,
+    PropertyTag(
+        DAV, DavError.CANNOT_MODIFY_PROTECTED_PROPERTY
+    ): WebDavProtectedPropertyError,
     DAV_VALID_SYNC_TOKEN: WebDavSyncTokenError,
     DAV_SUPPORTED_REPORT: WebDavUnsupportedReportError,
-    PropertyTag(DAV, "propfind-finite-depth"): WebDavPropfindDepthError,
+    PropertyTag(DAV, DavError.PROPFIND_FINITE_DEPTH): WebDavPropfindDepthError,
+    PropertyTag(DAV, DavError.NO_ACE_CONFLICT): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.NO_PROTECTED_ACE_CONFLICT): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.NO_INHERITED_ACE_CONFLICT): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.LIMITED_NUMBER_OF_ACES): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.DENY_BEFORE_GRANT): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.GRANT_ONLY): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.NO_INVERT): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.NO_ABSTRACT): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.NOT_SUPPORTED_PRIVILEGE): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.MISSING_REQUIRED_PRINCIPAL): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.RECOGNIZED_PRINCIPAL): WebDavPreconditionError,
+    PropertyTag(DAV, DavError.ALLOWED_PRINCIPAL): WebDavPreconditionError,
 }
 
 

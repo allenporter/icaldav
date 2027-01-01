@@ -21,6 +21,7 @@ from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from icaldav.webdav.client import acl as acl_ops
 from icaldav.webdav.client.exceptions import (
     WebDavError,
     WebDavMultiStatusError,
@@ -32,6 +33,7 @@ from icaldav.webdav.client.lock import (
     refresh_lock_resource,
     unlock_resource,
 )
+from icaldav.webdav.client.options import OptionsResult, fetch_options
 from icaldav.webdav.client.redirects import has_header, set_header
 from icaldav.webdav.client.sync import paginate_sync_collection
 from icaldav.webdav.client.transport import (
@@ -44,6 +46,7 @@ from icaldav.webdav.client.upload import (
     add_member_resource,
     prepare_upload_headers,
 )
+from icaldav.webdav.engine.acl import AccessControlEntry, SupportedPrivilege
 from icaldav.webdav.protocol import (
     DAV,
     DavProp,
@@ -70,7 +73,7 @@ from icaldav.webdav.xml.sync import (
     parse_sync_collection_page,
 )
 
-__all__ = ["AddMemberResult", "OptionsResult", "WebDavClient", "WebDavStreamResponse"]
+__all__ = ["AddMemberResult", "WebDavClient", "WebDavStreamResponse"]
 
 _DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
     PropertyTag(DAV, DavProp.RESOURCETYPE),
@@ -79,54 +82,8 @@ _DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
 )
 _GET_OK_STATUSES = frozenset({200, 204})
 _GET_RANGE_STATUSES = frozenset({200, 206})
-_OPTIONS_OK_STATUSES = frozenset({200, 204})
 _COPYMOVE_STATUSES = frozenset({201, 204, 207})
 _COPY_COLLECTION_DEPTHS = frozenset({Depth.ZERO, Depth.INFINITY})
-
-
-@dataclass(frozen=True)
-class OptionsResult:
-    """Parsed HTTP `OPTIONS` capability discovery response (RFC 9110 §9.3.7, RFC 4918 §10.1)."""
-
-    allow: frozenset[str]
-    dav: frozenset[str]
-    status: int
-
-
-def _split_dav_tokens(value: str) -> list[str]:
-    """Split a `DAV` header line on commas outside well-formed `<...>` Coded-URLs."""
-    parts: list[str] = []
-    idx = 0
-    start = 0
-    length = len(value)
-    while idx < length:
-        ch = value[idx]
-        if ch == "<":
-            close = value.find(">", idx + 1)
-            if close != -1 and not any(c in " \t<" for c in value[idx + 1 : close]):
-                idx = close + 1
-                continue
-        elif ch == ",":
-            parts.append(value[start:idx])
-            start = idx + 1
-        idx += 1
-    parts.append(value[start:])
-    return parts
-
-
-def _parse_header_tokens(
-    values: Sequence[str], *, allow_coded_urls: bool = False
-) -> frozenset[str]:
-    """Split comma-separated header values into case-preserved tokens.
-
-    When `allow_coded_urls` is True (RFC 4918 §10.1 `DAV` header), commas inside
-    well-formed `<...>` URIs (no whitespace or nested `<`) do not split tokens.
-    """
-    tokens: set[str] = set()
-    for value in values:
-        parts = _split_dav_tokens(value) if allow_coded_urls else value.split(",")
-        tokens.update(t for part in parts if (t := part.strip(" \t")))
-    return frozenset(tokens)
 
 
 @dataclass(frozen=True)
@@ -187,16 +144,7 @@ class WebDavClient(WebDavTransport):
 
     async def options(self, url: str) -> OptionsResult:
         """Query server-advertised HTTP methods and WebDAV compliance classes via OPTIONS."""
-        async with self.request(
-            HttpMethod.OPTIONS, url, expected_status=_OPTIONS_OK_STATUSES
-        ) as resp:
-            return OptionsResult(
-                allow=_parse_header_tokens(resp.headers.getall(HttpHeader.ALLOW, ())),
-                dav=_parse_header_tokens(
-                    resp.headers.getall(HttpHeader.DAV, ()), allow_coded_urls=True
-                ),
-                status=resp.status,
-            )
+        return await fetch_options(self, url)
 
     async def propfind(
         self,
@@ -572,6 +520,37 @@ class WebDavClient(WebDavTransport):
     async def unlock(self, url: str, lock_token: str) -> None:
         """Release an existing WebDAV lock via UNLOCK (RFC 4918 §9.11)."""
         await unlock_resource(self, url, lock_token)
+
+    async def get_owner(self, url: str) -> str | None:
+        """Fetch `DAV:owner` principal href on `url`, returning `None` if empty (RFC 3744 §5.1)."""
+        return await acl_ops.get_owner(self, url)
+
+    async def get_current_user_privilege_set(self, url: str) -> list[PropertyTag]:
+        """Fetch privileges granted to the current user on `url` (RFC 3744 §5.4)."""
+        return await acl_ops.get_current_user_privilege_set(self, url)
+
+    async def get_supported_privilege_set(self, url: str) -> list[SupportedPrivilege]:
+        """Fetch the supported privilege tree on `url` (RFC 3744 §5.3)."""
+        return await acl_ops.get_supported_privilege_set(self, url)
+
+    async def get_acl(self, url: str) -> list[AccessControlEntry]:
+        """Fetch ordered `DAV:acl` entries on `url` (RFC 3744 §5.5)."""
+        return await acl_ops.get_acl(self, url)
+
+    async def set_acl(
+        self,
+        url: str,
+        aces: Sequence[AccessControlEntry],
+        *,
+        if_header: str | None = None,
+    ) -> int:
+        """Replace mutable ACEs on `url` via RFC 3744 §8.1 `ACL`, returning HTTP 200 or 204.
+
+        Filter out entries with `protected=True` or `inherited_href is not None`
+        before submitting. To avoid overwriting concurrent updates, acquire a
+        WebDAV lock first and pass its token via `if_header` (RFC 3744 §8.1).
+        """
+        return await acl_ops.set_acl(self, url, aces, if_header=if_header)
 
     async def principal_property_search(
         self,

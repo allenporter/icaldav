@@ -26,6 +26,7 @@ import aiohttp
 from icaldav.client import discovery
 from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CALDAV_ERROR_CLASSES, CalDavError
+from icaldav.client.mkcalendar import mkcalendar_resource
 from icaldav.client.resources import coerce_query_timestamp
 from icaldav.engine.models import ReportResource
 from icaldav.engine.validation import apply_caldav_timezones
@@ -39,15 +40,15 @@ from icaldav.protocol import (
     ICalComponent,
 )
 from icaldav.webdav.client.auth import AuthProvider
-from icaldav.webdav.client.client import AddMemberResult, OptionsResult, WebDavClient
+from icaldav.webdav.client.client import AddMemberResult, WebDavClient
+from icaldav.webdav.client.options import OptionsResult
 from icaldav.webdav.client.transport import (
     DEFAULT_MAX_XML_RESPONSE_BYTES,
     RetryPolicy,
-    apply_precondition_headers,
     read_bounded_body,
 )
+from icaldav.webdav.engine.acl import AccessControlEntry, SupportedPrivilege
 from icaldav.webdav.protocol import (
-    DAV,
     DavProp,
     Depth,
     HttpHeader,
@@ -57,12 +58,7 @@ from icaldav.webdav.protocol import (
     unquote_etag,
 )
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.xml.codec import normalize_component_name
 from icaldav.xml.propfind import CALDAV_HREF_SET_PROPS, PropfindItem
-from icaldav.xml.proppatch import (
-    build_mkcalendar_xml,
-    encode_supported_calendar_component_set,
-)
 from icaldav.xml.report import (
     DEFAULT_MAX_MULTIGET_HREFS,
     SyncCollectionPage,
@@ -75,24 +71,6 @@ from icaldav.xml.report import (
 __all__ = ["CalDavClient"]
 
 _CALDAV_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
-_CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
-_CALDAV_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)
-_CALDAV_TIMEZONE_ID_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID)
-_CALDAV_COMPONENT_SET_TAG = PropertyTag(
-    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
-)
-_DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
-
-
-def _normalize_supported_components(components: Sequence[str]) -> tuple[str, ...]:
-    """Validate and uppercase non-empty ASCII calendar component names preserving order."""
-    if isinstance(components, (str, bytes)):
-        raise TypeError(
-            "supported_components must be a sequence of strings, not str or bytes"
-        )
-    if not components:
-        raise ValueError("supported_components must contain at least one component")
-    return tuple(dict.fromkeys(normalize_component_name(raw) for raw in components))
 
 
 def _parse_report_response_or_raise(content: bytes) -> list[ReportResource]:
@@ -108,49 +86,6 @@ def _apply_timezones_header(
 ) -> None:
     if include_timezones is not None:
         headers[CALDAV_TIMEZONES_HEADER] = "T" if include_timezones else "F"
-
-
-def _build_mkcalendar_props(
-    *,
-    displayname: str | None,
-    description: str | None,
-    supported_components: Sequence[str] | None,
-    timezone: str | None,
-    timezone_id: str | None,
-    set_props: Mapping[PropertyTag, str] | None,
-) -> dict[PropertyTag, str]:
-    """Merge convenience MKCALENDAR properties with `set_props`, rejecting duplicates."""
-    if timezone_id is not None and (
-        not timezone_id or timezone_id != timezone_id.strip()
-    ):
-        raise ValueError(
-            "timezone_id must be non-empty without leading or trailing whitespace"
-        )
-    convenience: dict[PropertyTag, str] = {
-        tag: value
-        for tag, value in (
-            (_DAV_DISPLAYNAME_TAG, displayname),
-            (_CALDAV_DESCRIPTION_TAG, description),
-            (_CALDAV_TIMEZONE_TAG, timezone),
-            (_CALDAV_TIMEZONE_ID_TAG, timezone_id),
-        )
-        if value is not None
-    }
-    if supported_components is not None:
-        convenience[_CALDAV_COMPONENT_SET_TAG] = (
-            encode_supported_calendar_component_set(
-                _normalize_supported_components(supported_components)
-            )
-        )
-    merged = convenience if set_props is None else {**convenience, **set_props}
-    if set_props is not None and (overlap := convenience.keys() & set_props.keys()):
-        tags = ", ".join(f"{{{t.namespace}}}{t.name}" for t in overlap)
-        raise ValueError(
-            f"Duplicate MKCALENDAR properties in kwargs and set_props: {tags}"
-        )
-    if {_CALDAV_TIMEZONE_TAG, _CALDAV_TIMEZONE_ID_TAG} <= merged.keys():
-        raise ValueError("Cannot specify both timezone and timezone_id on MKCALENDAR")
-    return merged
 
 
 class CalDavClient:
@@ -238,28 +173,17 @@ class CalDavClient:
         Omits the request body when no properties are provided. Expects HTTP 201 so
         a `207 Multi-Status` failure response (collection not created) raises loudly.
         """
-        props = _build_mkcalendar_props(
+        return await mkcalendar_resource(
+            self.webdav,
+            url,
             displayname=displayname,
             description=description,
             supported_components=supported_components,
             timezone=timezone,
             timezone_id=timezone_id,
             set_props=set_props,
+            if_header=if_header,
         )
-        headers: dict[str, str] = {}
-        body: bytes | None = None
-        if props:
-            body = build_mkcalendar_xml(props)
-            headers[HttpHeader.CONTENT_TYPE] = MediaType.XML_UTF8
-        apply_precondition_headers(headers, if_header=if_header)
-        async with self.webdav.request(
-            HttpMethod.MKCALENDAR,
-            url,
-            data=body,
-            headers=headers,
-            expected_status=201,
-        ) as resp:
-            return resp.status
 
     async def discover_principal(self, url: str) -> str:
         """Discover the authenticated user's principal URL (RFC 6764 §5–§6, RFC 5397 §3)."""
@@ -616,6 +540,37 @@ class CalDavClient:
             extra_href_set_props=CALDAV_HREF_SET_PROPS,
         )
         return [PropfindItem(href=i.href, propstats=i.propstats) for i in items]
+
+    async def get_owner(self, url: str) -> str | None:
+        """Fetch `DAV:owner` principal href on `url`, returning `None` if empty (RFC 3744 §5.1)."""
+        return await self.webdav.get_owner(url)
+
+    async def get_current_user_privilege_set(self, url: str) -> list[PropertyTag]:
+        """Fetch privileges granted to the current user on `url` (RFC 3744 §5.4)."""
+        return await self.webdav.get_current_user_privilege_set(url)
+
+    async def get_supported_privilege_set(self, url: str) -> list[SupportedPrivilege]:
+        """Fetch the supported privilege tree on `url` (RFC 3744 §5.3)."""
+        return await self.webdav.get_supported_privilege_set(url)
+
+    async def get_acl(self, url: str) -> list[AccessControlEntry]:
+        """Fetch ordered `DAV:acl` entries on `url` (RFC 3744 §5.5)."""
+        return await self.webdav.get_acl(url)
+
+    async def set_acl(
+        self,
+        url: str,
+        aces: Sequence[AccessControlEntry],
+        *,
+        if_header: str | None = None,
+    ) -> int:
+        """Replace mutable ACEs on `url` via RFC 3744 §8.1 `ACL`, returning HTTP 200 or 204.
+
+        Filter out entries with `protected=True` or `inherited_href is not None`
+        before submitting. To avoid overwriting concurrent updates, acquire a
+        WebDAV lock via `self.webdav.lock()` first and pass its token via `if_header`.
+        """
+        return await self.webdav.set_acl(url, aces, if_header=if_header)
 
     async def sync_collection(
         self,

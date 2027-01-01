@@ -1,12 +1,26 @@
 """Unit tests for RFC 3744 §8.1 ACL request XML parsing."""
 
+import xml.etree.ElementTree as ET
+
 import pytest
 
 from icaldav.protocol import CALDAV, CalDavPrivilege
-from icaldav.webdav.engine.acl import PrincipalMatchKind
-from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    PrincipalMatchKind,
+    SupportedPrivilege,
+)
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, qname
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.acl import parse_acl_request
+from icaldav.webdav.xml.acl import (
+    build_acl_request_xml,
+    parse_acl_element,
+    parse_acl_request,
+    parse_current_user_privilege_set_element,
+    parse_dav_acl_property,
+    parse_supported_privilege_set_element,
+)
+from icaldav.webdav.xml.codec import parse_xml
 
 
 def test_parse_acl_request_empty_acl() -> None:
@@ -193,3 +207,221 @@ def test_parse_acl_request_ignores_foreign_extensions_in_empty_elements() -> Non
     )
     with pytest.raises(ValueError, match="Unexpected child element"):
         parse_acl_request(bad_dav_inside_empty)
+
+
+def test_parse_acl_element_reads_protected_and_inherited_metadata() -> None:
+    """parse_acl_element parses RFC 3744 §5.5 protected and inherited ACE elements."""
+    elem = parse_xml(
+        b'<D:acl xmlns:D="DAV:">'
+        b"  <D:ace>"
+        b"    <D:principal><D:href>/principals/alice%20smith/</D:href></D:principal>"
+        b"    <D:grant><D:privilege><D:all/></D:privilege></D:grant>"
+        b"    <D:protected/>"
+        b"  </D:ace>"
+        b"  <D:ace>"
+        b"    <D:principal><D:authenticated/></D:principal>"
+        b"    <D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+        b"    <D:inherited><D:href>/shared/</D:href></D:inherited>"
+        b"  </D:ace>"
+        b"</D:acl>"
+    )
+    aces = parse_acl_element(elem)
+    assert aces == [
+        AccessControlEntry(
+            principal_href="/principals/alice%20smith/",
+            grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+            protected=True,
+        ),
+        AccessControlEntry(
+            principal_kind=PrincipalMatchKind.AUTHENTICATED,
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            inherited_href="/shared/",
+        ),
+    ]
+
+
+def test_build_acl_request_xml_round_trip_and_preserves_percent_encoding() -> None:
+    """build_acl_request_xml round-trips all ACE kinds and preserves `%XX` escapes."""
+    aces = [
+        AccessControlEntry(
+            principal_href="/dav/principals/alice%20smith/",
+            grant=(
+                PropertyTag(DAV, DavPrivilege.READ),
+                PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),
+            ),
+        ),
+        AccessControlEntry(
+            principal_kind=PrincipalMatchKind.PROPERTY,
+            principal_property=PropertyTag(DAV, DavProp.OWNER),
+            invert=True,
+            deny=(PropertyTag(DAV, DavPrivilege.WRITE),),
+        ),
+        AccessControlEntry(
+            principal_kind=PrincipalMatchKind.SELF,
+            grant=(PropertyTag(DAV, DavPrivilege.READ_ACL),),
+        ),
+    ]
+    xml_bytes = build_acl_request_xml(aces)
+    assert b"/dav/principals/alice%20smith/" in xml_bytes
+    assert b"%2520" not in xml_bytes
+    assert parse_acl_request(xml_bytes) == aces
+
+
+def test_build_acl_request_xml_encodes_spaces_and_unicode_without_double_encoding() -> (
+    None
+):
+    """Literal spaces and non-ASCII characters are encoded once while `%C3%A9` stays intact."""
+    aces = [
+        AccessControlEntry(
+            principal_href="/principals/rené user/",
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        ),
+        AccessControlEntry(
+            principal_href="/principals/ren%C3%A9%20user/",
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        ),
+    ]
+    xml_bytes = build_acl_request_xml(aces)
+    parsed = parse_acl_request(xml_bytes)
+    assert parsed[0].principal_href == "/principals/ren%C3%A9%20user/"
+    assert parsed[1].principal_href == "/principals/ren%C3%A9%20user/"
+
+
+@pytest.mark.parametrize(
+    ("ace", "match"),
+    [
+        (
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.ALL,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                protected=True,
+            ),
+            "protected ACE",
+        ),
+        (
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.ALL,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                inherited_href="/parent/",
+            ),
+            "inherited ACE",
+        ),
+        (
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.ALL,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                inherited_href="",
+            ),
+            "inherited ACE",
+        ),
+        (
+            AccessControlEntry(
+                principal_href="   ",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            "non-empty",
+        ),
+        (
+            AccessControlEntry(
+                principal_href="/principals/alice\r\n/",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            "control characters",
+        ),
+    ],
+    ids=[
+        "protected",
+        "inherited",
+        "inherited-empty",
+        "whitespace-href",
+        "control-char-href",
+    ],
+)
+def test_build_acl_request_xml_rejects_invalid_aces(
+    ace: AccessControlEntry, match: str
+) -> None:
+    """build_acl_request_xml rejects immutable ACEs and invalid principal hrefs."""
+    with pytest.raises(ValueError, match=match):
+        build_acl_request_xml([ace])
+
+
+def test_parse_current_user_privilege_set_element_deduplicates_and_ignores_ext() -> (
+    None
+):
+    """Parses unique privileges in order and ignores foreign-namespace siblings."""
+    elem = parse_xml(
+        b'<D:current-user-privilege-set xmlns:D="DAV:" '
+        b'xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example:ext">'
+        b"  <X:meta/>"
+        b"  <D:privilege><D:read/></D:privilege>"
+        b"  <D:privilege><C:read-free-busy/></D:privilege>"
+        b"  <D:privilege><D:read/></D:privilege>"
+        b"</D:current-user-privilege-set>"
+    )
+    assert parse_current_user_privilege_set_element(elem) == [
+        PropertyTag(DAV, DavPrivilege.READ),
+        PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),
+    ]
+
+
+def test_parse_supported_privilege_set_element_handles_order_and_empty() -> None:
+    """Accepts `<D:description>` before `<D:abstract/>` (RFC 3744 §5.3.1) and empty sets."""
+    empty = parse_xml(b'<D:supported-privilege-set xmlns:D="DAV:"/>')
+    assert parse_supported_privilege_set_element(empty) == []
+
+    elem = parse_xml(
+        b'<D:supported-privilege-set xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+        b"  <X:ext/>"
+        b"  <D:supported-privilege>"
+        b"    <D:privilege><D:all/></D:privilege>"
+        b'    <D:description xml:lang="en">Any operation</D:description>'
+        b"    <D:abstract/>"
+        b"    <D:supported-privilege>"
+        b"      <D:privilege><D:read/></D:privilege>"
+        b'      <D:description xml:lang="en"/>'
+        b"    </D:supported-privilege>"
+        b"  </D:supported-privilege>"
+        b"</D:supported-privilege-set>"
+    )
+    assert parse_supported_privilege_set_element(elem) == [
+        SupportedPrivilege(
+            tag=PropertyTag(DAV, DavPrivilege.ALL),
+            description="Any operation",
+            abstract=True,
+            children=(
+                SupportedPrivilege(
+                    tag=PropertyTag(DAV, DavPrivilege.READ),
+                    description="",
+                ),
+            ),
+        )
+    ]
+
+
+def test_parse_supported_privilege_set_element_enforces_recursion_budget() -> None:
+    """Deeply nested supported-privilege trees exceeding the budget raise ValueError."""
+    root = ET.Element(qname(DAV, DavProp.SUPPORTED_PRIVILEGE_SET))
+    parent = root
+    for _ in range(35):
+        node = ET.SubElement(parent, qname(DAV, "supported-privilege"))
+        priv = ET.SubElement(node, qname(DAV, "privilege"))
+        ET.SubElement(priv, qname(DAV, DavPrivilege.READ))
+        desc = ET.SubElement(node, qname(DAV, "description"))
+        desc.text = "level"
+        parent = node
+    with pytest.raises(ValueError, match="nesting depth exceeds limit"):
+        parse_supported_privilege_set_element(root)
+
+
+def test_parse_dav_acl_property_dispatches_and_gates_on_200() -> None:
+    """parse_dav_acl_property returns [] on non-200 status and None for non-ACL tags."""
+    acl_el = parse_xml(
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal>'
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>"
+    )
+    assert parse_dav_acl_property(acl_el, status_code=403) == []
+    assert len(parse_dav_acl_property(acl_el, status_code=200) or []) == 1
+    assert (
+        parse_dav_acl_property(parse_xml(b'<D:owner xmlns:D="DAV:"/>'), status_code=200)
+        is None
+    )
