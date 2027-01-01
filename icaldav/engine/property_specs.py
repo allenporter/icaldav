@@ -115,6 +115,7 @@ DEFAULT_SUPPORTED_COMPONENTS = (
     ICalComponent.VEVENT,
     ICalComponent.VTODO,
     ICalComponent.VJOURNAL,
+    ICalComponent.VFREEBUSY,
 )
 DEFAULT_SUPPORTED_CALENDAR_DATA: tuple[tuple[str, str], ...] = (
     (CALENDAR_CONTENT_TYPE, ICAL_VERSION),

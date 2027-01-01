@@ -97,7 +97,7 @@ sections:
         maturity: "production_grade"
         invariants: ["I-CALPROP-002"]
         diff_pbt_not_applicable: "Static component-set advertisement and single-step write rejection; deterministic compliance matrix suffices."
-        details: "Supports initializing CALDAV:supported-calendar-component-set on MKCALENDAR (VEVENT, VTODO, VJOURNAL, VFREEBUSY; canonicalized and persisted in properties), protects it from PROPPATCH (403 cannot-modify-protected-property), excludes it from bare DAV:allprop (RFC 4791 §5.2.3 SHOULD NOT), returns the stored set on explicit PROPFIND or allprop+include (defaulting to VEVENT/VTODO/VJOURNAL when omitted), and enforces CALDAV:supported-calendar-component against the advertised set on PUT/COPY/MOVE."
+        details: "Supports initializing CALDAV:supported-calendar-component-set on MKCALENDAR (VEVENT, VTODO, VJOURNAL, VFREEBUSY; canonicalized and persisted in properties), protects it from PROPPATCH (403 cannot-modify-protected-property), excludes it from bare DAV:allprop (RFC 4791 §5.2.3 SHOULD NOT), returns the stored set on explicit PROPFIND or allprop+include (defaulting to VEVENT/VTODO/VJOURNAL/VFREEBUSY when omitted), and enforces CALDAV:supported-calendar-component against the advertised set on PUT/COPY/MOVE."
 
   - id: "5.2.4"
     title: "CALDAV:supported-calendar-data Property"

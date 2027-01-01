@@ -1404,19 +1404,38 @@ async def test_i_calprop_002_default_calendar_enforces_advertised_component_set(
     bridge: CalDavWireBridge,
     spec_policy: PolicyConfig,
 ) -> None:
-    """I-CALPROP-002: default calendar rejects VFREEBUSY on PUT/COPY/MOVE per its advertised set."""
+    """I-CALPROP-002: default calendar advertises and accepts VFREEBUSY; restricted calendars reject it on PUT/COPY/MOVE."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     _, entry = await _propfind_prop(
         bridge, "/cal/", "<C:supported-calendar-component-set/>"
     )
     _, prop_xml, _ = _prop_info(entry, _COMP_SET_TAG)
     advertised, _ = _parse_component_set(prop_xml)
-    assert "VFREEBUSY" not in advertised
+    assert set(advertised) == {"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY"}
+    assert (
+        await bridge.request(
+            "PUT", "/cal/fb.ics", headers=ICS_HEADERS, body=_VFREEBUSY_ICS
+        )
+    ).status == 201
+
+    mk_events = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<C:mkcalendar xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
+        "<D:set><D:prop><C:supported-calendar-component-set>"
+        '<C:comp name="VEVENT"/>'
+        "</C:supported-calendar-component-set></D:prop></D:set>"
+        "</C:mkcalendar>"
+    ).encode()
+    assert (
+        await bridge.request(
+            "MKCALENDAR", "/events-only/", headers=XML_HEADERS, body=mk_events
+        )
+    ).status == 201
 
     put_fb = await bridge.request(
-        "PUT", "/cal/fb.ics", headers=ICS_HEADERS, body=_VFREEBUSY_ICS
+        "PUT", "/events-only/fb.ics", headers=ICS_HEADERS, body=_VFREEBUSY_ICS
     )
-    probe = await bridge.request("GET", "/cal/fb.ics")
+    probe = await bridge.request("GET", "/events-only/fb.ics")
     assert (
         evaluate_raw(
             "calprop_supported_component_set",
@@ -1436,28 +1455,12 @@ async def test_i_calprop_002_default_calendar_enforces_advertised_component_set(
         == []
     )
 
-    mk_fb = (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        f'<C:mkcalendar xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
-        "<D:set><D:prop><C:supported-calendar-component-set>"
-        '<C:comp name="VFREEBUSY"/>'
-        "</C:supported-calendar-component-set></D:prop></D:set>"
-        "</C:mkcalendar>"
-    ).encode()
-    assert (
-        await bridge.request("MKCALENDAR", "/fb-src/", headers=XML_HEADERS, body=mk_fb)
-    ).status == 201
-    assert (
-        await bridge.request(
-            "PUT", "/fb-src/fb.ics", headers=ICS_HEADERS, body=_VFREEBUSY_ICS
-        )
-    ).status == 201
     for method, dest in (
-        ("COPY", "/cal/copied-fb.ics"),
-        ("MOVE", "/cal/moved-fb.ics"),
+        ("COPY", "/events-only/copied-fb.ics"),
+        ("MOVE", "/events-only/moved-fb.ics"),
     ):
         resp = await bridge.request(
-            method, "/fb-src/fb.ics", headers={"Destination": dest}
+            method, "/cal/fb.ics", headers={"Destination": dest}
         )
         dest_probe = await bridge.request("GET", dest)
         assert (
@@ -1478,7 +1481,7 @@ async def test_i_calprop_002_default_calendar_enforces_advertised_component_set(
             )
             == []
         )
-    assert (await bridge.request("GET", "/fb-src/fb.ics")).status == 200
+    assert (await bridge.request("GET", "/cal/fb.ics")).status == 200
 
 
 def _parse_supported_calendar_data(
