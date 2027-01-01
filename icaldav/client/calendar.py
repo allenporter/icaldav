@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, TypeVar
+from urllib.parse import quote
 
 import aiohttp
 from ical.event import Event
@@ -15,7 +16,11 @@ from ical.types import Range
 
 from icaldav.client.client import CalDavClient
 from icaldav.client.commit import commit_edit_plan
-from icaldav.client.exceptions import CalDavError, CalDavNotFoundError
+from icaldav.client.exceptions import (
+    CalDavError,
+    CalDavNotFoundError,
+    CalDavPreconditionError,
+)
 from icaldav.client.resources import (
     MutableComponentType,
     SerializedItem,
@@ -99,18 +104,48 @@ class CalDavCalendar:
                 )
         return items
 
+    async def _probe_by_uid_href(
+        self, component_type: ICalComponent, uid: str
+    ) -> tuple[str, str, str] | None:
+        try:
+            candidate_url = self._resolve_resource_url(f"{quote(uid, safe='')}.ics")
+        except CalDavError:
+            return None
+        try:
+            ics_data, etag = await self.client.get_resource(candidate_url)
+        except aiohttp.ClientResponseError as err:
+            if err.status == 404:
+                return None
+            raise
+        if extract_calendar_uid(ics_data, component_type=component_type) != uid:
+            return None
+        return candidate_url, etag, ics_data
+
     async def _fetch_by_uid(
         self, component_type: ICalComponent, uid: str
     ) -> tuple[str, str, str] | None:
         clean_uid = validate_uid(uid)
-        resources = await self.client.calendar_query(
-            self.collection_url, component=component_type, uid=clean_uid
-        )
+        try:
+            resources = await self.client.calendar_query(
+                self.collection_url, component=component_type, uid=clean_uid
+            )
+        except CalDavPreconditionError as err:
+            if err.status != 412 or type(err) is not CalDavPreconditionError:
+                raise
+            # Some servers (e.g. Apple iCloud) reject UID prop-filter queries with HTTP 412.
+            if (
+                probed := await self._probe_by_uid_href(component_type, clean_uid)
+            ) is not None:
+                return probed
+            resources = await self.client.calendar_query(
+                self.collection_url, component=component_type
+            )
         matches = [
             res
             for res in resources
             if res.ics_data is not None
-            and extract_calendar_uid(res.ics_data) == clean_uid
+            and extract_calendar_uid(res.ics_data, component_type=component_type)
+            == clean_uid
         ]
         if not matches:
             return None
