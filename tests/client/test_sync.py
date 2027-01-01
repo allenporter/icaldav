@@ -2001,32 +2001,42 @@ async def test_delete_and_empty_token_absence_clear_failed_etag_tracking(
     assert await local_store.get_resource("/work/e2.ics") is not None
 
 
-async def test_sync_accepts_iana_tzid_and_x_subcomponent(
+@pytest.mark.parametrize(
+    ("href", "ics_data", "expected_summary", "expected_alarm_descs"),
+    [
+        (
+            "/work/ext.ics",
+            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Test//EN\n"
+            "X-WR-CALNAME:Work\nBEGIN:VEVENT\nUID:ext-1@example.com\n"
+            "SUMMARY:TZ Event\nDTSTART;TZID=America/New_York:20260810T090000\n"
+            "BEGIN:X-CUSTOM\nFOO:bar\nEND:X-CUSTOM\nEND:VEVENT\nEND:VCALENDAR",
+            "TZ Event",
+            [],
+        ),
+        (
+            "/work/alarm.ics",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:alarm-1@example.com\r\nDTSTAMP:20270101T000000Z\r\n"
+            "SUMMARY:Reminder Event\r\nDTSTART:20270120T090000Z\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=START:-PT15M\r\n"
+            "END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            "Reminder Event",
+            [""],
+        ),
+    ],
+    ids=["iana-tzid-and-x-subcomponent", "display-alarm-without-description"],
+)
+async def test_sync_accepts_real_world_compat_payloads(
     local_store: MemorySyncCache,
+    href: str,
+    ics_data: str,
+    expected_summary: str,
+    expected_alarm_descs: list[str],
 ) -> None:
-    """Real-world ICS with IANA TZID (no VTIMEZONE) and X- subcomponents syncs without error."""
-    ics_with_extensions = (
-        "BEGIN:VCALENDAR\n"
-        "VERSION:2.0\n"
-        "PRODID:-//Test//EN\n"
-        "X-WR-CALNAME:Work\n"
-        "BEGIN:VEVENT\n"
-        "UID:ext-1@example.com\n"
-        "SUMMARY:TZ Event\n"
-        "DTSTART;TZID=America/New_York:20260810T090000\n"
-        "BEGIN:X-CUSTOM\n"
-        "FOO:bar\n"
-        "END:X-CUSTOM\n"
-        "END:VEVENT\n"
-        "END:VCALENDAR"
-    )
+    """Real-world ICS with missing VTIMEZONE, X- subcomponents, or missing alarm DESCRIPTION syncs cleanly."""
     app = _report_pages_app(
         ReportMultiStatus(
-            responses=[
-                ReportResource(
-                    href="/work/ext.ics", etag="e1", ics_data=ics_with_extensions
-                )
-            ],
+            responses=[ReportResource(href=href, etag="e1", ics_data=ics_data)],
             sync_token="https://example.com/sync/1",
         )
     )
@@ -2037,7 +2047,8 @@ async def test_sync_accepts_iana_tzid_and_x_subcomponent(
 
     assert result.added == 1
     assert result.errors == ()
-    assert [e.summary for e in cal.events] == ["TZ Event"]
+    assert [e.summary for e in cal.events] == [expected_summary]
+    assert [a.description for a in cal.events[0].alarm] == expected_alarm_descs
 
 
 async def test_get_calendar_isolates_malformed_and_vcard_cached_resources(

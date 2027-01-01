@@ -5,9 +5,10 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import pytest
@@ -929,9 +930,9 @@ async def test_synced_calendar_list_and_get_read_locally_without_http(
 
 
 async def test_synced_calendar_mixed_components_and_malformed_cache_entries(
-    harness: SyncedHarness,
+    harness: SyncedHarness, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Local get_* filters by component type and list_* skips other types and malformed .ics."""
+    """Local get_* filters by component type and list_* warns on malformed .ics only."""
     await harness.cal.add_event(_make_event("ev-1", "Event One"))
     await harness.cal.add_todo(Todo(uid="todo-1", summary="Task One"))
     await harness.local_store.save_resource(
@@ -945,8 +946,114 @@ async def test_synced_calendar_mixed_components_and_malformed_cache_entries(
 
     assert await harness.cal.get_event("todo-1") is None
     assert await harness.cal.get_todo("ev-1") is None
-    assert [item.item.uid for item in await harness.cal.list_events()] == ["ev-1"]
-    assert [item.item.uid for item in await harness.cal.list_todos()] == ["todo-1"]
+    with caplog.at_level("WARNING", logger="icaldav.client.synced_calendar"):
+        events = await harness.cal.list_events()
+        todos = await harness.cal.list_todos()
+    assert [item.item.uid for item in events] == ["ev-1"]
+    assert [item.item.uid for item in todos] == ["todo-1"]
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert all("corrupt.ics" in msg for msg in warnings)
+
+
+async def test_synced_calendar_list_events_warns_on_invalid_outside_time_range(
+    harness: SyncedHarness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Validation warnings fire even when a time-range filter would exclude the resource."""
+    mixed_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:m1\r\nDTSTAMP:20270101T000000Z\r\n"
+        "DTSTART:20200101T090000Z\r\nEND:VEVENT\r\n"
+        "BEGIN:VTODO\r\nUID:m1\r\nDTSTAMP:20270101T000000Z\r\nEND:VTODO\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    await harness.local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath("/work/mixed.ics"), etag="m1", ics_data=mixed_ics
+        )
+    )
+    with caplog.at_level("WARNING", logger="icaldav.client.synced_calendar"):
+        events = await harness.cal.list_events(
+            start=datetime(2027, 1, 1, 0, 0, tzinfo=UTC),
+            end=datetime(2027, 1, 2, 0, 0, tzinfo=UTC),
+        )
+    assert events == []
+    assert any(
+        "mixed.ics" in r.message for r in caplog.records if r.levelname == "WARNING"
+    )
+
+
+@pytest.mark.parametrize(
+    ("uid", "body", "expected_tz", "expected_alarm_descs"),
+    [
+        (
+            "no-vtz",
+            "DTSTART;TZID=Europe/Berlin:20270120T090000\r\n"
+            "DTEND;TZID=Europe/Berlin:20270120T100000\r\n",
+            ZoneInfo("Europe/Berlin"),
+            [],
+        ),
+        (
+            "no-alarm-desc",
+            "DTSTART:20270120T090000Z\r\n"
+            "DTEND:20270120T100000Z\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=START:-PT15M\r\nEND:VALARM\r\n",
+            UTC,
+            [""],
+        ),
+    ],
+    ids=["missing-vtimezone", "missing-alarm-description"],
+)
+async def test_synced_calendar_handles_missing_vtimezone_and_alarm_desc(
+    harness: SyncedHarness,
+    uid: str,
+    body: str,
+    expected_tz: tzinfo,
+    expected_alarm_descs: list[str],
+) -> None:
+    """SyncedCalDavCalendar lists (with/without time range), gets, edits, and deletes legacy events."""
+    ics_data = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        f"BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20270101T000000Z\r\n"
+        f"SUMMARY:Legacy\r\n{body}END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    await harness.local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath(f"/work/{uid}.ics"),
+            etag="e1",
+            ics_data=ics_data,
+            uid=uid,
+        )
+    )
+    await harness.server_store.save_resource(
+        CalendarResource(
+            path=ResourcePath(f"/work/{uid}.ics"),
+            etag='"e1"',
+            ics_data=ics_data,
+            uid=uid,
+        )
+    )
+
+    assert [item.item.uid for item in await harness.cal.list_events()] == [uid]
+    ranged = await harness.cal.list_events(
+        start=datetime(2027, 1, 20, 0, 0, tzinfo=UTC),
+        end=datetime(2027, 1, 21, 0, 0, tzinfo=UTC),
+    )
+    assert [item.item.uid for item in ranged] == [uid]
+    assert [ev.uid for ev in (await harness.cal.get_calendar()).events] == [uid]
+
+    fetched = await harness.cal.get_event(uid)
+    assert fetched is not None
+    assert fetched.item.summary == "Legacy"
+    assert isinstance(fetched.item.start, datetime)
+    assert fetched.item.start.tzinfo == expected_tz
+    assert [alarm.description for alarm in fetched.item.alarm] == expected_alarm_descs
+
+    edited = await harness.cal.edit_event(uid, Event(summary="Updated Legacy"))
+    assert edited.item.summary == "Updated Legacy"
+
+    await harness.cal.delete_event(uid)
+    assert await harness.cal.get_event(uid) is None
 
 
 async def test_synced_calendar_get_event_recurrence_override(

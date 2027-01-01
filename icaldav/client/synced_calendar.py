@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import TypeVar
@@ -9,7 +10,6 @@ from urllib.parse import quote
 
 import aiohttp
 from ical.calendar import Calendar
-from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
 from ical.journal import Journal
@@ -30,10 +30,13 @@ from icaldav.client.resources import (
     apply_delete,
     apply_edit,
     build_new_resource,
+    extract_validated_components,
     format_time_range,
     is_weak_etag,
     parse_collection_url,
+    parse_resource_calendar,
     parse_resource_components,
+    present_component_types,
     require_non_empty_etag,
     resolve_resource_url,
     select_component,
@@ -51,6 +54,15 @@ from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 __all__ = ["SyncedCalDavCalendar"]
 
+_LOGGER = logging.getLogger(__name__)
+_CALENDAR_OBJECT_TYPES = frozenset(
+    {
+        ICalComponent.VEVENT,
+        ICalComponent.VTODO,
+        ICalComponent.VJOURNAL,
+        ICalComponent.VFREEBUSY,
+    }
+)
 _ComponentT = TypeVar("_ComponentT", Event, Todo, Journal)
 
 
@@ -144,18 +156,30 @@ class SyncedCalDavCalendar:
             if res.path.collection_path != self.collection_path:
                 continue
             try:
-                if time_bounds is not None:
-                    cal = IcsCalendarStream.calendar_from_ics(res.ics_data)
-                    if not matches_comp_time_range(
-                        cal,
-                        component_type.value,
-                        time_bounds[0],
-                        time_bounds[1],
-                        UTC,
-                    ):
-                        continue
-                components, _ = parse_resource_components(res.ics_data, component_type)
-            except (CalendarError, CalDavError, ValueError):
+                cal = parse_resource_calendar(res.ics_data)
+                present = present_component_types(cal)
+                if (
+                    cal.method is None
+                    and len(present) == 1
+                    and component_type not in present
+                    and next(iter(present)) in _CALENDAR_OBJECT_TYPES
+                ):
+                    continue
+                components, _ = extract_validated_components(cal, component_type)
+                if time_bounds is not None and not matches_comp_time_range(
+                    cal,
+                    component_type.value,
+                    time_bounds[0],
+                    time_bounds[1],
+                    UTC,
+                ):
+                    continue
+            except (CalendarError, CalDavError, ValueError) as err:
+                _LOGGER.warning(
+                    "Skipping unreadable cached resource %s: %s",
+                    res.path.canonical,
+                    err,
+                )
                 continue
             href = self._cached_resource_url(res)
             for comp in components:

@@ -43,6 +43,14 @@ _COMPONENT_ATTR: dict[ICalComponent, str] = {
     ICalComponent.VJOURNAL: "journal",
 }
 _CRLF_OPTIONS = EncodeOptions(crlf=True)
+# Allow missing, duplicate, or empty VTIMEZONE/TZID (matching sync() and ical
+# defaults) and missing DISPLAY alarm DESCRIPTION from real-world clients/servers.
+_READ_COMPAT_OPTIONS = CompatOptions.strict().merge(
+    CompatOptions(
+        allow_missing_vtimezone=True,
+        allow_missing_alarm_description=True,
+    )
+)
 
 
 @dataclass(frozen=True)
@@ -209,20 +217,8 @@ def _component_list(calendar: Calendar, component_type: ICalComponent) -> list[A
     return getattr(calendar, _COMPONENT_ATTR[component_type])
 
 
-def _require_single_component_calendar(
-    ics_data: str,
-    component_type: ICalComponent,
-    expected_uid: str | None = None,
-) -> tuple[Calendar, str]:
-    """Strictly parse `ics_data`, requiring RFC 4791 §4.1 version, no METHOD, single UID, and `component_type`."""
-    try:
-        with with_compat_options(CompatOptions.strict()):
-            calendar = IcsCalendarStream.calendar_from_ics(ics_data)
-    except (CalendarError, ValueError) as err:
-        raise CalDavError(f"Invalid calendar resource payload: {err}") from err
-    if calendar.method is not None:
-        raise CalDavError("Calendar object resource must not contain METHOD")
-
+def present_component_types(calendar: Calendar) -> set[str]:
+    """Return the uppercase component type names present on a parsed `Calendar`."""
     present_types: set[str] = {
         ctype for ctype in _COMPONENT_ATTR if _component_list(calendar, ctype)
     }
@@ -230,13 +226,37 @@ def _require_single_component_calendar(
         present_types.add(ICalComponent.VFREEBUSY)
     if calendar.extra_components:
         present_types.update(comp.name.upper() for comp in calendar.extra_components)
+    return present_types
+
+
+def parse_resource_calendar(ics_data: str) -> Calendar:
+    """Parse a calendar resource allowing missing, duplicate, or empty VTIMEZONE/TZID and missing DISPLAY alarm DESCRIPTION."""
+    try:
+        with with_compat_options(_READ_COMPAT_OPTIONS):
+            return IcsCalendarStream.calendar_from_ics(ics_data)
+    except (CalendarError, ValueError) as err:
+        raise CalDavError(f"Invalid calendar resource payload: {err}") from err
+
+
+def extract_validated_components(
+    calendar: Calendar,
+    component_type: ICalComponent,
+    *,
+    expected_uid: str | None = None,
+) -> tuple[list[Any], str]:
+    """Validate RFC 4791 §4.1 no-METHOD, component-type, and single-UID rules on `calendar`."""
+    if calendar.method is not None:
+        raise CalDavError("Calendar object resource must not contain METHOD")
+
+    present_types = present_component_types(calendar)
     if present_types != {component_type}:
         found = ", ".join(sorted(present_types)) or "none"
         raise CalDavError(
             f"Expected {component_type} resource, found component type(s): {found}"
         )
 
-    uids = {comp.uid.strip() for comp in _component_list(calendar, component_type)}
+    components = list(_component_list(calendar, component_type))
+    uids = {comp.uid.strip() for comp in components}
     if len(uids) != 1:
         raise CalDavError("Calendar resource does not contain a single valid UID")
     uid = next(iter(uids))
@@ -244,6 +264,19 @@ def _require_single_component_calendar(
         raise CalDavError(
             f"Calendar resource UID {uid!r} does not match expected {expected_uid!r}"
         )
+    return components, uid
+
+
+def _require_single_component_calendar(
+    ics_data: str,
+    component_type: ICalComponent,
+    expected_uid: str | None = None,
+) -> tuple[Calendar, str]:
+    """Parse `ics_data` enforcing RFC 4791 §4.1 rules while allowing missing/duplicate/empty VTIMEZONE/TZID and missing DISPLAY alarm DESCRIPTION."""
+    calendar = parse_resource_calendar(ics_data)
+    _, uid = extract_validated_components(
+        calendar, component_type, expected_uid=expected_uid
+    )
     return calendar, uid
 
 
