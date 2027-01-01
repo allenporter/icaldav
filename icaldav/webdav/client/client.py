@@ -383,9 +383,9 @@ class WebDavClient(WebDavTransport):
     ) -> None:
         """Delete a resource or collection via HTTP DELETE (RFC 4918 §9.6).
 
-        Optional custom `headers` are sent with the request; explicit `etag`,
-        `if_none_match`, and `if_header` preconditions take precedence over any
-        case-insensitive duplicates in `headers`.
+        Some WebDAV/CalDAV servers accept extra delete parameters via custom
+        `headers`. Explicit `etag`, `if_none_match`, and `if_header`
+        preconditions take precedence over case-insensitive duplicates in `headers`.
         """
         req_headers = dict(headers) if headers else {}
         apply_precondition_headers(

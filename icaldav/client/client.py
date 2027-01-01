@@ -381,9 +381,9 @@ class CalDavClient:
     ) -> None:
         """Delete a calendar resource via HTTP DELETE.
 
-        Optional custom `headers` are sent with the request; explicit `etag`,
-        `if_none_match`, and `if_header` preconditions take precedence over any
-        case-insensitive duplicates in `headers`.
+        Some CalDAV servers accept extra delete parameters via custom `headers`.
+        Explicit `etag`, `if_none_match`, and `if_header` preconditions take
+        precedence over case-insensitive duplicates in `headers`.
         """
         await self.webdav.delete_resource(
             url,
