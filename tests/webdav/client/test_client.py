@@ -1664,6 +1664,52 @@ async def test_put_stream_if_none_match_replaces_case_insensitive_header() -> No
     assert seen == [(["*"], []), ([], ['"e0"']), (['W/"v1"'], [])]
 
 
+async def test_delete_resource_custom_headers_and_precondition_precedence() -> None:
+    """delete_resource merges custom headers and lets explicit preconditions override duplicates."""
+    seen: list[tuple[str | None, list[str], list[str], list[str]]] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        seen.append(
+            (
+                request.headers.get("X-NC-CalDAV-No-Trashbin"),
+                list(request.headers.getall("If-Match", ())),
+                list(request.headers.getall("If-None-Match", ())),
+                list(request.headers.getall("If", ())),
+            )
+        )
+        return web.Response(status=204)
+
+    caller_headers = {
+        "X-NC-CalDAV-No-Trashbin": "1",
+        "if-match": '"stale"',
+        "if-none-match": '"old-inm"',
+        "if": "(<urn:uuid:old>)",
+    }
+    async with _webdav_client(handle, method="DELETE") as (client, url, _session):
+        await client.delete_resource(
+            url,
+            etag="e1",
+            if_none_match="*",
+            if_header="(<urn:uuid:new>)",
+            headers=caller_headers,
+        )
+        await client.delete_resource(
+            url,
+            headers={"X-NC-CalDAV-No-Trashbin": "1"},
+        )
+
+    assert caller_headers == {
+        "X-NC-CalDAV-No-Trashbin": "1",
+        "if-match": '"stale"',
+        "if-none-match": '"old-inm"',
+        "if": "(<urn:uuid:old>)",
+    }
+    assert seen == [
+        ("1", ['"e1"'], ["*"], ["(<urn:uuid:new>)"]),
+        ("1", [], [], []),
+    ]
+
+
 async def test_transport_cross_origin_redirect_strips_sensitive_headers_and_blocks_body_replay() -> (
     None
 ):

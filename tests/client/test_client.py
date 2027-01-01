@@ -1226,6 +1226,53 @@ async def test_client_rejects_whitespace_only_etag_in_if_match() -> None:
         await client.delete_resource("http://example.test/item.ics", etag="  \t ")
 
 
+async def test_caldav_delete_resource_forwards_custom_headers_and_preconditions() -> (
+    None
+):
+    """CalDavClient.delete_resource sends custom headers alongside precondition headers."""
+    seen: list[tuple[str | None, list[str], list[str], list[str]]] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        seen.append(
+            (
+                request.headers.get("X-NC-CalDAV-No-Trashbin"),
+                list(request.headers.getall("If-Match", ())),
+                list(request.headers.getall("If-None-Match", ())),
+                list(request.headers.getall("If", ())),
+            )
+        )
+        return web.Response(status=204)
+
+    app = web.Application()
+    app.router.add_route("DELETE", "/cal/", handle)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/cal/"))
+        await client.delete_resource(
+            url,
+            etag="e1",
+            if_none_match="*",
+            if_header="(<urn:uuid:new>)",
+            headers={
+                "X-NC-CalDAV-No-Trashbin": "1",
+                "if-match": '"stale"',
+            },
+        )
+        await client.delete_resource(
+            url,
+            headers={"X-NC-CalDAV-No-Trashbin": "1"},
+        )
+
+    assert seen == [
+        ("1", ['"e1"'], ["*"], ["(<urn:uuid:new>)"]),
+        ("1", [], [], []),
+    ]
+
+
 @pytest.mark.parametrize(
     ("http_method", "call"),
     [
