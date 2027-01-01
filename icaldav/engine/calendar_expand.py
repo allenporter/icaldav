@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, tzinfo
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
-from ical.parse_context import retain_raw_properties
 from ical.parsing.component import ParsedComponent
 from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
 from ical.todo import Todo
@@ -180,31 +179,6 @@ def _normalize_expanded_component(
     return ParsedComponent(name=comp.name, properties=props, components=sub_comps)
 
 
-# Preserves RFC 5545 §3.2 X-* parameters dropped by ical on typed fields (e.g. DTSTART, ATTENDEE).
-def _merge_x_params(
-    encoded: ParsedComponent,
-    raw_props: Mapping[str, tuple[ParsedProperty, ...]],
-) -> None:
-    """Preserve `X-*` property parameters retained via `ical.parse_context.retain_raw_properties`."""
-    seen: dict[str, int] = {}
-    for prop in encoded.properties:
-        pname = prop.name.lower()
-        idx = seen.get(pname, 0)
-        seen[pname] = idx + 1
-        candidates = raw_props.get(pname)
-        if not candidates or idx >= len(candidates):
-            continue
-        x_params = [
-            p for p in (candidates[idx].params or ()) if p.name.upper().startswith("X-")
-        ]
-        if not x_params:
-            continue
-        existing_names = {p.name.upper() for p in (prop.params or ())}
-        missing = [p for p in x_params if p.name.upper() not in existing_names]
-        if missing:
-            prop.params = [*(prop.params or ()), *missing]
-
-
 def _is_excluded_standalone(item: RecurringItem, default_tz: tzinfo) -> bool:
     if item.dtstart is None or not item.exdate:
         return False
@@ -231,8 +205,6 @@ def _expand_dated_items(
             if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
                 continue
             encoded = inst.__encode_component__(comp_name)
-            if inst.raw_properties:
-                _merge_x_params(encoded, inst.raw_properties)
             out.append(
                 _normalize_expanded_component(encoded, inst, vtimezones, default_tz)
             )
@@ -367,8 +339,7 @@ def apply_expand(
     )
     vtimezones = resolve_vtimezones(root_comp)
     try:
-        with retain_raw_properties():
-            calendar = IcsCalendarStream.calendar_from_ics(ics_data)
+        calendar = IcsCalendarStream.calendar_from_ics(ics_data)
     except (CalendarError, ValueError):
         return root_comp
     grouped = _group_components(root_comp, calendar)
