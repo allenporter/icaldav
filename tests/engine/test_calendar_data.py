@@ -266,6 +266,39 @@ def test_expand_non_recurring_preserves_x_params_and_drops_exrule() -> None:
     assert "BEGIN:VLOCATION" in out
 
 
+def test_expand_recurring_preserves_x_params() -> None:
+    ics = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:rec-xparam\r\n"
+        "DTSTAMP:20260101T000000Z\r\n"
+        "DTSTART;TZID=America/New_York;X-FOO=bar:20260101T100000\r\n"
+        "DURATION:PT1H\r\n"
+        "RRULE:FREQ=DAILY;COUNT=2\r\n"
+        "SUMMARY;X-TAG=hello:Standup\r\n"
+        "ATTENDEE;CN=Alice;X-ROLE=lead:mailto:alice@example.com\r\n"
+        "BEGIN:VALARM\r\n"
+        "ACTION:DISPLAY\r\n"
+        "DESCRIPTION;X-NOTE=1:Reminder\r\n"
+        "TRIGGER;X-TRIG=2:-PT15M\r\n"
+        "END:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    spec = CalendarDataSpec(
+        expand=TimeRange(start="20260101T000000Z", end="20260103T000000Z")
+    )
+    out = apply_calendar_data_spec(ics, spec)
+    assert "DTSTART;X-FOO=bar:20260101T150000Z" in out
+    assert "DTSTART;X-FOO=bar:20260102T150000Z" in out
+    assert out.count("SUMMARY;X-TAG=hello:Standup") == 2
+    assert out.count("ATTENDEE;CN=Alice;X-ROLE=lead:mailto:alice@example.com") == 2
+    assert out.count("DESCRIPTION;X-NOTE=1:Reminder") == 2
+    assert out.count("TRIGGER;X-TRIG=2:-PT15M") == 2
+
+
 def test_expand_range_this_and_future_and_custom_vtimezone() -> None:
     ics = (
         "BEGIN:VCALENDAR\r\n"
