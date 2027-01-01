@@ -24,6 +24,7 @@ from icaldav.client.exceptions import (
     CalDavConstraintError,
     CalDavError,
     CalDavInvalidDataError,
+    CalDavMkcolError,
     CalDavPreconditionError,
     CalDavResponseTooLargeError,
     CalDavSyncTokenError,
@@ -1713,6 +1714,89 @@ async def test_client_mkcalendar_validates_arguments() -> None:
         await client.mkcalendar(
             "http://example.test/cal/", supported_components=[" VEVENT "]
         )
+
+
+async def test_client_mkcalendar_extended_mkcol_round_trip() -> None:
+    """mkcalendar(use_extended_mkcol=True) creates calendars via RFC 5689 MKCOL and surfaces errors."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        bare_url = str(server.make_url("/bare/"))
+        work_url = str(server.make_url("/work/"))
+        bad_url = str(server.make_url("/bad/"))
+
+        assert await client.mkcalendar(bare_url, use_extended_mkcol=True) == 201
+        assert (
+            await client.mkcalendar(
+                work_url,
+                displayname="Work",
+                description="Work events",
+                supported_components=["vevent", "VTODO"],
+                timezone_id="America/New_York",
+                set_props={PropertyTag("urn:example:ns", "color"): "#00ff00"},
+                use_extended_mkcol=True,
+            )
+            == 201
+        )
+        items = await client.propfind(
+            work_url,
+            depth=0,
+            props=[
+                f"{{{DAV}}}resourcetype",
+                f"{{{DAV}}}displayname",
+                f"{{{CALDAV}}}calendar-description",
+                "{urn:example:ns}color",
+            ],
+        )
+        stored_props = await store.get_properties("/work")
+        tz_url = str(server.make_url("/tz/"))
+        sample_tz = (
+            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Test//Test//EN\n"
+            "BEGIN:VTIMEZONE\nTZID:UTC\nBEGIN:STANDARD\n"
+            "DTSTART:19700101T000000\nTZOFFSETFROM:+0000\nTZOFFSETTO:+0000\n"
+            "END:STANDARD\nEND:VTIMEZONE\nEND:VCALENDAR\n"
+        )
+        assert (
+            await client.mkcalendar(tz_url, timezone=sample_tz, use_extended_mkcol=True)
+            == 201
+        )
+        tz_props = await store.get_properties("/tz")
+        with pytest.raises(ValueError, match="both resourcetypes and set_props"):
+            await client.mkcalendar(
+                bad_url,
+                set_props={PropertyTag(DAV, "resourcetype"): "x"},
+                use_extended_mkcol=True,
+            )
+        with pytest.raises(CalDavMkcolError) as exc_info:
+            await client.mkcalendar(
+                bad_url,
+                displayname="Bad",
+                timezone_id="Not/A_Real_Zone",
+                use_extended_mkcol=True,
+            )
+        bad_exists = await store.collection_exists("/bad")
+
+    assert len(items) == 1
+    assert items[0].is_calendar
+    assert items[0].displayname == "Work"
+    props = items[0].propstats[0].properties
+    assert props[PropertyTag(CALDAV, "calendar-description")] == "Work events"
+    assert props[PropertyTag("urn:example:ns", "color")] == "#00ff00"
+    assert parse_supported_calendar_component_set(
+        stored_props[PropertyTag(CALDAV, "supported-calendar-component-set")]
+    ) == ("VEVENT", "VTODO")
+    assert "America/New_York" in stored_props[PropertyTag(CALDAV, "calendar-timezone")]
+    assert tz_props[PropertyTag(CALDAV, "calendar-timezone")] == sample_tz
+    assert exc_info.value.status == 403
+    assert any(
+        ps.props == (PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID),)
+        for ps in exc_info.value.propstats
+    )
+    assert bad_exists is False
 
 
 async def test_client_put_if_none_match_star_loopback() -> None:

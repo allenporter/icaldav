@@ -32,6 +32,7 @@ from icaldav.webdav.client.lock import (
     refresh_lock_resource,
     unlock_resource,
 )
+from icaldav.webdav.client.mkcol import mkcol_resource
 from icaldav.webdav.client.redirects import has_header, set_header
 from icaldav.webdav.client.sync import paginate_sync_collection
 from icaldav.webdav.client.transport import (
@@ -247,27 +248,29 @@ class WebDavClient(WebDavTransport):
         self,
         url: str,
         *,
+        resourcetypes: Sequence[PropertyTag] | None = None,
+        set_props: Mapping[PropertyTag, str] | None = None,
         body: bytes | None = None,
         content_type: str | None = None,
         if_header: str | None = None,
     ) -> int:
-        """Create a new collection via MKCOL (RFC 4918 §9.3), returning HTTP 201.
+        """Create a collection via plain (RFC 4918 §9.3) or Extended MKCOL (RFC 5689), returning HTTP 201.
 
-        Callers supplying an entity body (e.g. Extended MKCOL XML) should also pass
-        `content_type` so servers do not reject the request with 415.
+        Include `PropertyTag(DAV, DavTag.COLLECTION)` in `resourcetypes` when creating
+        a collection. `set_props` accepts plain text values or encoded XML Infoset
+        payloads. Cannot combine raw `body` with `resourcetypes` or `set_props`; callers
+        passing a raw `body` should also supply `content_type` so servers do not return
+        415. Raises `WebDavMkcolError` on `<DAV:mkcol-response>` failure bodies.
         """
-        headers: dict[str, str] = {}
-        if content_type is not None:
-            headers[HttpHeader.CONTENT_TYPE] = content_type
-        apply_precondition_headers(headers, if_header=if_header)
-        async with self.request(
-            HttpMethod.MKCOL,
+        return await mkcol_resource(
+            self,
             url,
-            data=body,
-            headers=headers,
-            expected_status=201,
-        ) as resp:
-            return resp.status
+            resourcetypes=resourcetypes,
+            set_props=set_props,
+            body=body,
+            content_type=content_type,
+            if_header=if_header,
+        )
 
     @asynccontextmanager
     async def open_get(

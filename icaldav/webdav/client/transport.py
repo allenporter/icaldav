@@ -29,7 +29,7 @@ from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavPreconditionError,
     WebDavResponseTooLargeError,
-    classify_dav_error,
+    classify_error_body,
 )
 from icaldav.webdav.client.redirects import (
     effective_request_url,
@@ -39,7 +39,6 @@ from icaldav.webdav.client.redirects import (
 )
 from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType, format_etag
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.error import parse_dav_error
 
 DEFAULT_MAX_XML_RESPONSE_BYTES = 32 * 1024 * 1024
 """Default maximum allowed XML response body size in bytes (32 MiB)."""
@@ -265,7 +264,7 @@ async def _check_precondition_error(
     resp: aiohttp.ClientResponse,
     error_classes: Mapping[PropertyTag, type[WebDavPreconditionError]] | None,
 ) -> None:
-    """Raise a typed WebDAV/CalDAV exception when `resp` carries a `<DAV:error>` body."""
+    """Raise on `<DAV:error>` (precondition statuses) or `<DAV:mkcol-response>` (MKCOL)."""
     # RFC 6750 insufficient_scope returns 403 with WWW-Authenticate; treat as auth.
     if resp.status == 403 and HttpHeader.WWW_AUTHENTICATE in resp.headers:
         return
@@ -275,13 +274,12 @@ async def _check_precondition_error(
         return
     if not body:
         return
-    details = parse_dav_error(body)
-    if not details:
-        return
-    exc = classify_dav_error(
-        url=str(resp.url),
-        status=resp.status,
-        details=details,
+    exc = classify_error_body(
+        resp.method,
+        str(resp.url),
+        resp.status,
+        body,
+        is_precondition_status=(resp.status in _PRECONDITION_STATUSES),
         error_classes=error_classes,
     )
     if exc is not None:
@@ -586,13 +584,19 @@ class WebDavTransport:
         Raises:
             WebDavNeedPrivilegesError: On HTTP 403 carrying `<DAV:need-privileges>`
                 (subclass of `WebDavAuthError`).
+            WebDavMkcolError: On non-401 `MKCOL` error responses (HTTP >= 400)
+                carrying a valid `<DAV:mkcol-response>` body.
             WebDavPreconditionError: On HTTP 412 (with or without a `<DAV:error>` body),
                 and on HTTP 400/403/409/415/422/423/507 carrying a matching `<DAV:error>`
                 body (unrecognized 403 bodies stay `WebDavAuthError`).
             WebDavAuthError: If HTTP status is 401 or any remaining 403.
             aiohttp.ClientResponseError: For other 4xx/5xx or mismatched status codes.
         """
-        if resp.status in _PRECONDITION_STATUSES:
+        if resp.status in _PRECONDITION_STATUSES or (
+            resp.status >= 400
+            and resp.status != 401
+            and resp.method == HttpMethod.MKCOL
+        ):
             await _check_precondition_error(resp, self._error_classes)
         if resp.status == 412:
             url = str(resp.url)

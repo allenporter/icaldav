@@ -7,17 +7,11 @@ from collections.abc import Mapping, Sequence
 
 from icaldav.protocol import CALDAV, CalDavAttr, CalDavDataTag, CalDavProp, CalDavTag
 from icaldav.webdav.protocol import DAV, DavTag
-from icaldav.webdav.protocol.infoset import is_infoset_value
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.codec import (
-    decode_infoset,
-    encode_infoset,
-    qname_tag,
-    serialize_xml,
-)
+from icaldav.webdav.xml.codec import encode_infoset, serialize_xml
 from icaldav.webdav.xml.dom import Ns, el
 from icaldav.webdav.xml.namespaces import DAV_PROP
-from icaldav.webdav.xml.proppatch import parse_property_update
+from icaldav.webdav.xml.proppatch import build_property_element, parse_property_update
 
 _C = Ns(CALDAV)
 _D = Ns(DAV)
@@ -39,16 +33,7 @@ def build_mkcalendar_xml(set_props: Mapping[PropertyTag, str]) -> bytes:
             raise ValueError(
                 f"CALDAV:mkcalendar property tag must have a namespace: {tag!r}"
             )
-        expected_tag = qname_tag(tag)
-        if is_infoset_value(val):
-            decoded = decode_infoset(val)
-            if decoded.tag != expected_tag:
-                raise ValueError(
-                    f"Infoset root tag {decoded.tag!r} does not match {expected_tag!r}"
-                )
-            children.append(decoded)
-        else:
-            children.append(el(expected_tag, text=val))
+        children.append(build_property_element(tag, val))
     return serialize_xml(
         el(_C(CalDavTag.MKCALENDAR), el(_D(DavTag.SET), el(DAV_PROP, *children)))
     )

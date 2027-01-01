@@ -43,6 +43,7 @@ from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavError,
     WebDavLockError,
+    WebDavMkcolError,
     WebDavMultiStatusError,
     WebDavNeedPrivilegesError,
     WebDavPreconditionError,
@@ -59,10 +60,21 @@ from icaldav.webdav.client.redirects import (
     resolve_http_location,
 )
 from icaldav.webdav.client.transport import DEFAULT_HTTP_TIMEOUT, parse_retry_after
-from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
+from icaldav.webdav.protocol import (
+    DAV,
+    DavError,
+    DavProp,
+    DavTag,
+    Depth,
+    LockScope,
+    LockType,
+    Overwrite,
+)
 from icaldav.webdav.server.router import WebDavRouter
+from icaldav.webdav.server.router import create_app as create_webdav_app
+from icaldav.webdav.store import MemoryPropertyStore, WebDavStorage
 from icaldav.webdav.store.memory import MemoryWebDavStore
-from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
 from icaldav.webdav.xml.error import (
     MultiStatusErrorEntry,
     MultiStatusErrorItem,
@@ -2036,3 +2048,222 @@ async def test_webdav_client_proppatch_accepts_mapping() -> None:
             url, set_props=MappingProxyType({PropertyTag(DAV, "displayname"): "Note"})
         )
         assert statuses == {PropertyTag(DAV, "displayname"): 200}
+
+
+async def test_mkcol_extended_round_trip_with_webdav_router(
+    serve_app: WebDavClientFactory,
+) -> None:
+    """WebDavClient.mkcol creates typed collections and raises WebDavMkcolError on failure."""
+    files = MemoryWebDavStore()
+    props = MemoryPropertyStore()
+    app = create_webdav_app(WebDavStorage(files=files, properties=props))
+    client, http = await serve_app(app)
+
+    ok_url = str(http.make_url("/typed/"))
+    status = await client.mkcol(
+        ok_url,
+        resourcetypes=(PropertyTag(DAV, DavTag.COLLECTION),),
+        set_props={
+            PropertyTag(DAV, DavProp.DISPLAYNAME): "Typed",
+            PropertyTag("urn:example:ns", "tag"): "blue",
+        },
+    )
+    assert status == 201
+    items = await client.propfind(
+        ok_url,
+        depth=0,
+        props=[f"{{{DAV}}}displayname", "{urn:example:ns}tag"],
+    )
+    assert items[0].displayname == "Typed"
+    assert (
+        items[0].propstats[0].properties[PropertyTag("urn:example:ns", "tag")] == "blue"
+    )
+
+    bad_url = str(http.make_url("/bad/"))
+    with pytest.raises(WebDavMkcolError) as exc_info:
+        await client.mkcol(
+            bad_url,
+            resourcetypes=(
+                PropertyTag(DAV, DavTag.COLLECTION),
+                PropertyTag("urn:example:ns", "unsupported"),
+            ),
+            set_props={PropertyTag(DAV, DavProp.DISPLAYNAME): "Never"},
+        )
+    err = exc_info.value
+    assert isinstance(err, WebDavPreconditionError)
+    assert err.status == 403
+    assert err.conditions == (PropertyTag(DAV, DavError.VALID_RESOURCETYPE),)
+    assert [(ps.status, ps.props) for ps in err.propstats] == [
+        (403, (PropertyTag(DAV, DavProp.RESOURCETYPE),)),
+        (424, (PropertyTag(DAV, DavProp.DISPLAYNAME),)),
+    ]
+    assert await files.get_collection_meta(CollectionPath(path="/bad")) is None
+
+
+@pytest.mark.parametrize("status_code", [409, 422, 424, 507])
+async def test_mkcol_raises_mkcol_error_on_non_403_mkcol_response(
+    serve_app: WebDavClientFactory, status_code: int
+) -> None:
+    """Non-403 4xx/5xx MKCOL responses carrying <DAV:mkcol-response> raise WebDavMkcolError."""
+    body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:mkcol-response xmlns:D="DAV:">'
+        b"<D:propstat><D:prop><D:displayname/></D:prop>"
+        b"<D:status>HTTP/1.1 409 Conflict</D:status>"
+        b"<D:responsedescription>Conflict setting name</D:responsedescription>"
+        b"</D:propstat></D:mkcol-response>"
+    )
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=status_code, body=body, content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("MKCOL", "/col/", handle)
+    client, http = await serve_app(app)
+
+    with pytest.raises(WebDavMkcolError) as exc_info:
+        await client.mkcol(
+            str(http.make_url("/col/")),
+            set_props={PropertyTag(DAV, DavProp.DISPLAYNAME): "Name"},
+        )
+    assert exc_info.value.status == status_code
+    assert exc_info.value.propstats[0].description == "Conflict setting name"
+
+
+@pytest.mark.parametrize(
+    ("headers", "body", "expected_exc"),
+    [
+        (
+            {"WWW-Authenticate": 'Basic realm="test"'},
+            b'<D:mkcol-response xmlns:D="DAV:"><D:propstat><D:prop><D:displayname/></D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:mkcol-response>',
+            WebDavAuthError,
+        ),
+        (
+            {"Content-Type": "application/xml"},
+            build_need_privileges_xml([("/col/", PropertyTag(DAV, "bind"))]),
+            WebDavNeedPrivilegesError,
+        ),
+        (
+            {"Content-Type": "application/xml"},
+            build_dav_error_xml("urn:example:ns", "custom-error"),
+            WebDavAuthError,
+        ),
+        (
+            {"Content-Type": "application/xml"},
+            b'<D:mkcol-response xmlns:D="DAV:"/>',
+            WebDavAuthError,
+        ),
+    ],
+)
+async def test_mkcol_preserves_auth_and_dav_error_precedence_on_403(
+    serve_app: WebDavClientFactory,
+    headers: dict[str, str],
+    body: bytes,
+    expected_exc: type[Exception],
+) -> None:
+    """HTTP 403 auth challenges, <DAV:error>, and malformed <DAV:mkcol-response> are not masked."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(status=403, body=body, headers=headers)
+
+    app = web.Application()
+    app.router.add_route("MKCOL", "/col/", handle)
+    client, http = await serve_app(app)
+
+    with pytest.raises(expected_exc):
+        await client.mkcol(
+            str(http.make_url("/col/")),
+            set_props={PropertyTag(DAV, DavProp.DISPLAYNAME): "Name"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "content_type"),
+    [
+        (
+            405,
+            build_dav_error_xml(DAV, DavError.RESOURCE_MUST_BE_NULL),
+            "application/xml",
+        ),
+        (405, b"Method Not Allowed", "text/plain"),
+        (500, b"Internal Server Error", "text/plain"),
+        (409, b'<D:mkcol-response xmlns:D="DAV:"/>', "application/xml"),
+    ],
+)
+async def test_mkcol_non_mkcol_response_errors_raise_client_response_error(
+    serve_app: WebDavClientFactory,
+    status_code: int,
+    body: bytes,
+    content_type: str,
+) -> None:
+    """Non-precondition DAV:error, plain-text errors, and malformed mkcol-response stay ClientResponseError."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(status=status_code, body=body, content_type=content_type)
+
+    app = web.Application()
+    app.router.add_route("MKCOL", "/col/", handle)
+    client, http = await serve_app(app)
+
+    with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+        await client.mkcol(
+            str(http.make_url("/col/")),
+            set_props={PropertyTag(DAV, DavProp.DISPLAYNAME): "Name"},
+        )
+    assert exc_info.value.status == status_code
+
+
+async def test_mkcol_accepts_201_with_mkcol_response_body_and_forwards_if_header(
+    serve_app: WebDavClientFactory,
+) -> None:
+    """HTTP 201 with an optional <DAV:mkcol-response> body succeeds and sends If header."""
+    seen_if: list[str | None] = []
+    ok_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:mkcol-response xmlns:D="DAV:">'
+        b"<D:propstat><D:prop><D:displayname/></D:prop>"
+        b"<D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+        b"</D:mkcol-response>"
+    )
+
+    async def handle(request: web.Request) -> web.Response:
+        seen_if.append(request.headers.get("If"))
+        return web.Response(status=201, body=ok_body, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("MKCOL", "/col/", handle)
+    client, http = await serve_app(app)
+
+    assert (
+        await client.mkcol(
+            str(http.make_url("/col/")),
+            set_props={PropertyTag(DAV, DavProp.DISPLAYNAME): "Name"},
+            if_header="(<urn:uuid:9>)",
+        )
+        == 201
+    )
+    assert seen_if == ["(<urn:uuid:9>)"]
+
+
+@pytest.mark.parametrize(
+    ("resourcetypes", "set_props"),
+    [
+        ((PropertyTag(DAV, DavTag.COLLECTION),), None),
+        (None, {PropertyTag(DAV, DavProp.DISPLAYNAME): "Name"}),
+    ],
+)
+async def test_mkcol_rejects_raw_body_with_typed_args(
+    resourcetypes: tuple[PropertyTag, ...] | None,
+    set_props: dict[PropertyTag, str] | None,
+) -> None:
+    """WebDavClient.mkcol rejects combining raw body with resourcetypes or set_props."""
+    client = WebDavClient()
+    with pytest.raises(ValueError, match="Cannot combine raw body"):
+        await client.mkcol(
+            "http://example.test/col/",
+            body=b"<x/>",
+            resourcetypes=resourcetypes,
+            set_props=set_props,
+        )
