@@ -7,7 +7,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from icaldav.webdav.client.auth import KNOWN_OAUTH_ISSUERS, probe_auth
+from icaldav.webdav.client.auth import (
+    KNOWN_BASIC_HOSTS,
+    KNOWN_OAUTH_ISSUERS,
+    probe_auth,
+)
 from icaldav.webdav.client.exceptions import WebDavError
 
 
@@ -146,11 +150,15 @@ async def test_probe_multiple_challenges() -> None:
     assert "bearer" in schemes or "oauth" in schemes
 
 
-async def test_probe_no_www_authenticate() -> None:
-    """Test 401 with no WWW-Authenticate header returns scheme='unknown'."""
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"WWW-Authenticate": "   "}, {"WWW-Authenticate": ", ,"}],
+)
+async def test_probe_no_www_authenticate(headers: dict[str, str]) -> None:
+    """Test bare 401 (missing, blank, or comma-only WWW-Authenticate) sets missing_challenge."""
 
     async def handle_propfind(request: web.Request) -> web.Response:
-        return web.Response(status=401)
+        return web.Response(status=401, headers=headers)
 
     app = web.Application()
     app.router.add_route("PROPFIND", "/dav/", handle_propfind)
@@ -161,6 +169,125 @@ async def test_probe_no_www_authenticate() -> None:
 
     assert len(methods) == 1
     assert methods[0].scheme == "unknown"
+    assert methods[0].missing_challenge is True
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "expected_scheme", "expected_realm"),
+    [
+        (
+            401,
+            [("WWW-Authenticate", "   "), ("WWW-Authenticate", 'Basic realm="Valid"')],
+            "basic",
+            "Valid",
+        ),
+        (401, [("WWW-Authenticate", 'X-Custom realm="X"')], "unknown", "X"),
+        (401, [("WWW-Authenticate", "Basic/bad")], "unknown", None),
+        (403, [], "unknown", None),
+        (500, [], "unknown", None),
+    ],
+)
+async def test_probe_non_bare_responses_keep_missing_challenge_false(
+    status: int,
+    headers: list[tuple[str, str]],
+    expected_scheme: str,
+    expected_realm: str | None,
+) -> None:
+    """Mixed valid, unrecognized, malformed challenges and non-401 statuses keep missing_challenge=False."""
+
+    async def handle_propfind(request: web.Request) -> web.Response:
+        return web.Response(status=status, headers=headers)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handle_propfind)
+
+    async with TestServer(app) as server:
+        methods = await probe_auth(str(server.make_url("/dav/")))
+
+    assert len(methods) == 1
+    assert methods[0].scheme == expected_scheme
+    assert methods[0].realm == expected_realm
+    assert methods[0].missing_challenge is False
+
+
+def test_known_basic_hosts_mapping() -> None:
+    """KNOWN_BASIC_HOSTS includes Yahoo Calendar."""
+    assert "caldav.calendar.yahoo.com" in KNOWN_BASIC_HOSTS
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_scheme", "expected_realm", "expected_missing"),
+    [
+        ({}, "basic", None, True),
+        ({"WWW-Authenticate": "   "}, "basic", None, True),
+        ({"WWW-Authenticate": ", ,"}, "basic", None, True),
+        ({"WWW-Authenticate": 'Digest realm="Yahoo"'}, "digest", "Yahoo", False),
+        ({"WWW-Authenticate": "Basic/bad"}, "unknown", None, False),
+    ],
+)
+async def test_probe_known_basic_host_challenge_matrix(
+    headers: dict[str, str],
+    expected_scheme: str,
+    expected_realm: str | None,
+    expected_missing: bool,
+) -> None:
+    """KNOWN_BASIC_HOSTS falls back only on bare 401; real headers win and malformed ones stay unknown."""
+
+    async def handle_propfind(request: web.Request) -> web.Response:
+        return web.Response(status=401, headers=headers)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handle_propfind)
+
+    async with TestServer(app) as server:
+        with patch(
+            "icaldav.webdav.client.auth.negotiator.KNOWN_BASIC_HOSTS",
+            frozenset({server.host}),
+        ):
+            methods = await probe_auth(str(server.make_url("/dav/")))
+
+    assert len(methods) == 1
+    assert methods[0].scheme == expected_scheme
+    assert methods[0].realm == expected_realm
+    assert methods[0].missing_challenge is expected_missing
+
+
+@pytest.mark.parametrize(
+    ("start_host", "target_host", "expected_scheme"),
+    [
+        ("localhost", "127.0.0.1", "basic"),
+        ("127.0.0.1", "localhost", "unknown"),
+    ],
+)
+async def test_probe_redirect_matches_final_host_for_known_basic_hosts(
+    start_host: str, target_host: str, expected_scheme: str
+) -> None:
+    """Cross-host redirect checks KNOWN_BASIC_HOSTS against the final host, not the initial host."""
+
+    async def handle_start(req: web.Request) -> web.Response:
+        port = req.url.port
+        return web.Response(
+            status=302, headers={"Location": f"http://{target_host}:{port}/final/"}
+        )
+
+    async def handle_final(_req: web.Request) -> web.Response:
+        return web.Response(status=401)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/start", handle_start)
+    app.router.add_route("PROPFIND", "/final/", handle_final)
+
+    async with TestServer(app) as server:
+        start_url = f"http://{start_host}:{server.port}/start"
+        with patch(
+            "icaldav.webdav.client.auth.negotiator.KNOWN_BASIC_HOSTS",
+            frozenset({"127.0.0.1"}),
+        ):
+            methods = await probe_auth(start_url)
+
+    assert len(methods) == 1
+    assert methods[0].scheme == expected_scheme
+    assert methods[0].missing_challenge is True
 
 
 def test_known_oauth_issuers_mapping() -> None:
@@ -224,6 +351,7 @@ async def test_probe_bearer_missing_header_known_provider() -> None:
 
     assert len(methods) == 1
     assert methods[0].scheme == "oauth"
+    assert methods[0].missing_challenge is True
     assert methods[0].oauth_config is not None
     assert methods[0].oauth_config.auth_uri == "https://auth.example.com/authorize"
 
