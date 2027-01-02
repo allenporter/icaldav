@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 from icaldav.webdav.protocol import DAV, DavError, DavProp, DavTag
 from icaldav.webdav.protocol.infoset import is_infoset_value
@@ -17,20 +18,98 @@ from icaldav.webdav.xml.codec import (
     decode_infoset,
     effective_xml_lang,
     parse_clark_tag,
+    parse_http_status,
+    parse_prop_tag_list,
     parse_property_tag,
     parse_xml,
     qname_tag,
     serialize_xml,
 )
 from icaldav.webdav.xml.dom import Ns, XmlReader, el, snapshot_element_infoset
+from icaldav.webdav.xml.error import DavErrorCondition, parse_error_element
 from icaldav.webdav.xml.multistatus import (
     build_multistatus_xml,
     build_response_element,
     parse_multistatus,
 )
-from icaldav.webdav.xml.namespaces import DAV_PROP
+from icaldav.webdav.xml.namespaces import DAV_ERROR, DAV_PROP, DAV_STATUS
 
 _D = Ns(DAV)
+_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
+
+
+@dataclass(frozen=True)
+class MkcolPropstat:
+    """Parsed `<DAV:propstat>` entry from an RFC 5689 `<DAV:mkcol-response>` body."""
+
+    status: int
+    props: tuple[PropertyTag, ...]
+    error_conditions: tuple[DavErrorCondition, ...] = ()
+    description: str | None = None
+
+
+def build_property_element(tag: PropertyTag, value: str) -> ET.Element:
+    """Build a property XML element from plain text or an encoded XML Infoset payload."""
+    if not tag.name:
+        raise ValueError(f"XML property tag must have a non-empty name: {tag!r}")
+    if "}" in tag.namespace:
+        raise ValueError(f"XML namespace URI must not contain '}}': {tag!r}")
+    expected_tag = qname_tag(tag)
+    if is_infoset_value(value):
+        decoded = decode_infoset(value)
+        if decoded.tag != expected_tag:
+            raise ValueError(
+                f"Infoset root tag {decoded.tag!r} does not match {expected_tag!r}"
+            )
+        return decoded
+    return el(expected_tag, text=value)
+
+
+def _build_resourcetype_element(resourcetypes: Sequence[PropertyTag]) -> ET.Element:
+    """Validate `resourcetypes` tags and build `<DAV:resourcetype>`."""
+    seen: set[PropertyTag] = set()
+    rt_children: list[ET.Element] = []
+    for rt in resourcetypes:
+        if not rt.namespace or not rt.name:
+            raise ValueError(
+                f"DAV:resourcetype entry must have non-empty namespace and name: {rt!r}"
+            )
+        if "}" in rt.namespace:
+            raise ValueError(f"XML namespace URI must not contain '}}': {rt!r}")
+        if rt in seen:
+            raise ValueError(f"Duplicate DAV:resourcetype entry: {rt!r}")
+        seen.add(rt)
+        rt_children.append(el(qname_tag(rt)))
+    return el(_D(DavProp.RESOURCETYPE), *rt_children)
+
+
+def build_mkcol_xml(
+    *,
+    resourcetypes: Sequence[PropertyTag] | None = None,
+    set_props: Mapping[PropertyTag, str] | None = None,
+) -> bytes:
+    """Build an RFC 5689 §3, §5.1 `<DAV:mkcol>` XML request body.
+
+    Include `PropertyTag(DAV, DavTag.COLLECTION)` in `resourcetypes` when creating
+    a collection. `set_props` accepts plain text values or encoded XML Infoset
+    payloads whose root tag matches the corresponding `PropertyTag`.
+    """
+    if resourcetypes is None and not set_props:
+        raise ValueError("DAV:mkcol requires at least one property in DAV:set")
+    children: list[ET.Element] = []
+    if resourcetypes is not None:
+        if set_props and _RESOURCETYPE_TAG in set_props:
+            raise ValueError(
+                "DAV:resourcetype cannot be specified in both resourcetypes and set_props"
+            )
+        children.append(_build_resourcetype_element(resourcetypes))
+    if set_props:
+        children.extend(
+            build_property_element(tag, val) for tag, val in set_props.items()
+        )
+    return serialize_xml(
+        el(_D(DavTag.MKCOL), el(_D(DavTag.SET), el(DAV_PROP, *children)))
+    )
 
 
 def build_proppatch_xml(
@@ -155,9 +234,6 @@ def parse_proppatch_request(
     )
 
 
-_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
-
-
 def _extract_resourcetype_tags(raw_value: str) -> tuple[str, ...]:
     """Extract unique empty child Clark tags from a stored `DAV:resourcetype` Infoset value."""
     if not is_infoset_value(raw_value):
@@ -248,6 +324,50 @@ def build_mkcol_response_xml(
     root = el(_D(DavTag.MKCOL_RESPONSE))
     _append_propstat_results(root, ok_props, failed_props, error_conditions)
     return serialize_xml(root)
+
+
+def parse_mkcol_response(xml_bytes: bytes) -> tuple[MkcolPropstat, ...]:
+    """Parse an RFC 5689 §3, §5.2 `<DAV:mkcol-response>` XML body into `MkcolPropstat` entries.
+
+    Raises:
+        ValueError: If the XML is empty, malformed, unsafe, has a root other than
+            `<DAV:mkcol-response>`, contains no `<DAV:propstat>`, or violates
+            RFC 4918 §14.22 `<DAV:propstat>` structure.
+    """
+    root = parse_xml(xml_bytes, expected_root=_D(DavTag.MKCOL_RESPONSE))
+    propstat_tag = _D(DavTag.PROPSTAT)
+    desc_tag = _D(DavTag.RESPONSEDESCRIPTION)
+    propstat_elems = XmlReader(
+        root, "DAV:mkcol-response", allowed=(propstat_tag,)
+    ).many(propstat_tag)
+    if not propstat_elems:
+        raise ValueError(
+            "DAV:mkcol-response must contain at least one DAV:propstat element"
+        )
+    results: list[MkcolPropstat] = []
+    for propstat_elem in propstat_elems:
+        reader = XmlReader(
+            propstat_elem,
+            "DAV:propstat",
+            allowed=(DAV_PROP, DAV_STATUS, DAV_ERROR, desc_tag),
+        )
+        prop_elem = reader.one(DAV_PROP, "DAV:prop")
+        props = parse_prop_tag_list(prop_elem, "DAV:prop", allow_null_namespace=True)
+        status_code = parse_http_status(
+            reader.text(DAV_STATUS, label="DAV:status"), default=0
+        )
+        err_elem = reader.opt(DAV_ERROR, "DAV:error")
+        error_conditions = parse_error_element(err_elem) if err_elem is not None else ()
+        description = reader.opt_text(desc_tag, label="DAV:responsedescription") or None
+        results.append(
+            MkcolPropstat(
+                status=status_code,
+                props=props,
+                error_conditions=error_conditions,
+                description=description,
+            )
+        )
+    return tuple(results)
 
 
 def parse_proppatch_response(xml_bytes: bytes) -> dict[PropertyTag, int]:

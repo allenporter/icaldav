@@ -12,6 +12,9 @@ from icaldav.webdav.client.exceptions import (
     WebDavLockError as CalDavLockError,
 )
 from icaldav.webdav.client.exceptions import (
+    WebDavMkcolError as CalDavMkcolError,
+)
+from icaldav.webdav.client.exceptions import (
     WebDavMultiStatusError as CalDavMultiStatusError,
 )
 from icaldav.webdav.client.exceptions import (
@@ -79,6 +82,7 @@ __all__ = [
     "CalDavError",
     "CalDavInvalidDataError",
     "CalDavLockError",
+    "CalDavMkcolError",
     "CalDavMultiStatusError",
     "CalDavNeedPrivilegesError",
     "CalDavNotFoundError",

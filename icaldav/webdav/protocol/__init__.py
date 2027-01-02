@@ -287,6 +287,9 @@ class DavTag(StrEnum):
     MKCOL_RESPONSE = "mkcol-response"
     """Extended MKCOL response root element. RFC 5689 §5.2."""
 
+    RESPONSEDESCRIPTION = "responsedescription"
+    """Human-readable description inside DAV:propstat or DAV:response. RFC 4918 §14.25."""
+
 
 class DavError(StrEnum):
     """Standard WebDAV precondition/postcondition error element names (RFC 4918 §16, RFC 3253, RFC 3744, RFC 6578)."""

@@ -3,15 +3,22 @@
 from collections.abc import Mapping, Sequence
 
 from icaldav.webdav.auth import parse_www_authenticate
-from icaldav.webdav.protocol import DAV
+from icaldav.webdav.protocol import DAV, DavTag, HttpMethod, qname
 from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import peek_root_tag
 from icaldav.webdav.xml.error import (
     DAV_NEED_PRIVILEGES,
     DAV_SUPPORTED_REPORT,
     DAV_VALID_SYNC_TOKEN,
     DavErrorCondition,
     MultiStatusErrorItem,
+    looks_like_xml,
+    parse_dav_error,
 )
+from icaldav.webdav.xml.namespaces import DAV_ERROR
+from icaldav.webdav.xml.proppatch import MkcolPropstat, parse_mkcol_response
+
+_DAV_MKCOL_RESPONSE = qname(DAV, DavTag.MKCOL_RESPONSE)
 
 
 class WebDavError(Exception):
@@ -115,6 +122,39 @@ class WebDavUnsupportedReportError(WebDavPreconditionError):
 
 class WebDavPropfindDepthError(WebDavPreconditionError):
     """Precondition error when infinite-depth PROPFIND is disallowed (RFC 4918 §16)."""
+
+
+class WebDavMkcolError(WebDavPreconditionError):
+    """Error raised when Extended MKCOL fails with a `<DAV:mkcol-response>` body (RFC 5689 §3, §5.2)."""
+
+    def __init__(
+        self,
+        url: str,
+        status: int,
+        propstats: Sequence[MkcolPropstat],
+    ) -> None:
+        """Initialize with target URL, HTTP status code, and parsed `<DAV:propstat>` entries."""
+        self.propstats = tuple(propstats)
+        details = tuple(
+            cond for propstat in self.propstats for cond in propstat.error_conditions
+        )
+        parts = [
+            f"{{{tag.namespace}}}{tag.name} ({propstat.status})"
+            for propstat in self.propstats
+            for tag in propstat.props
+        ]
+        summary = ", ".join(parts) or ", ".join(
+            f"HTTP {propstat.status}" for propstat in self.propstats
+        )
+        descriptions = "; ".join(
+            propstat.description for propstat in self.propstats if propstat.description
+        )
+        detail_suffix = f" ({descriptions})" if descriptions else ""
+        message = (
+            f"Extended MKCOL failed for {url} (HTTP {status}): "
+            f"{summary or 'no property details'}{detail_suffix}"
+        )
+        super().__init__(url=url, status=status, details=details, message=message)
 
 
 class WebDavAuthError(WebDavError):
@@ -239,11 +279,41 @@ def classify_dav_error(
     return WebDavPreconditionError(url=url, status=status, details=details)
 
 
+def classify_error_body(
+    method: str,
+    url: str,
+    status: int,
+    body: bytes,
+    *,
+    is_precondition_status: bool,
+    error_classes: Mapping[PropertyTag, type[WebDavPreconditionError]] | None = None,
+) -> WebDavPreconditionError | WebDavNeedPrivilegesError | None:
+    """Dispatch an XML error body once by root tag into a typed WebDAV/MKCOL exception."""
+    if not body or not looks_like_xml(body):
+        return None
+    root_tag = peek_root_tag(body)
+    if is_precondition_status and root_tag == DAV_ERROR:
+        details = parse_dav_error(body)
+        if not details:
+            return None
+        return classify_dav_error(
+            url=url, status=status, details=details, error_classes=error_classes
+        )
+    if method == HttpMethod.MKCOL and root_tag == _DAV_MKCOL_RESPONSE:
+        try:
+            propstats = parse_mkcol_response(body)
+        except ValueError:
+            return None
+        return WebDavMkcolError(url=url, status=status, propstats=propstats)
+    return None
+
+
 __all__ = [
     "WEBDAV_ERROR_CLASSES",
     "WebDavAuthError",
     "WebDavError",
     "WebDavLockError",
+    "WebDavMkcolError",
     "WebDavMultiStatusError",
     "WebDavNeedPrivilegesError",
     "WebDavPreconditionError",
@@ -254,4 +324,5 @@ __all__ = [
     "WebDavSyncTokenError",
     "WebDavUnsupportedReportError",
     "classify_dav_error",
+    "classify_error_body",
 ]

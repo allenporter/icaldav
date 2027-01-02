@@ -24,6 +24,7 @@ from typing import Self
 import aiohttp
 
 from icaldav.client import discovery
+from icaldav.client.collection import CALENDAR_RESOURCETYPES, build_mkcalendar_props
 from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CALDAV_ERROR_CLASSES, CalDavError
 from icaldav.client.resources import coerce_query_timestamp
@@ -47,7 +48,6 @@ from icaldav.webdav.client.transport import (
     read_bounded_body,
 )
 from icaldav.webdav.protocol import (
-    DAV,
     DavProp,
     Depth,
     HttpHeader,
@@ -57,12 +57,8 @@ from icaldav.webdav.protocol import (
     unquote_etag,
 )
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.xml.codec import normalize_component_name
 from icaldav.xml.propfind import CALDAV_HREF_SET_PROPS, PropfindItem
-from icaldav.xml.proppatch import (
-    build_mkcalendar_xml,
-    encode_supported_calendar_component_set,
-)
+from icaldav.xml.proppatch import build_mkcalendar_xml
 from icaldav.xml.report import (
     DEFAULT_MAX_MULTIGET_HREFS,
     SyncCollectionPage,
@@ -75,24 +71,6 @@ from icaldav.xml.report import (
 __all__ = ["CalDavClient"]
 
 _CALDAV_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
-_CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
-_CALDAV_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)
-_CALDAV_TIMEZONE_ID_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE_ID)
-_CALDAV_COMPONENT_SET_TAG = PropertyTag(
-    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
-)
-_DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
-
-
-def _normalize_supported_components(components: Sequence[str]) -> tuple[str, ...]:
-    """Validate and uppercase non-empty ASCII calendar component names preserving order."""
-    if isinstance(components, (str, bytes)):
-        raise TypeError(
-            "supported_components must be a sequence of strings, not str or bytes"
-        )
-    if not components:
-        raise ValueError("supported_components must contain at least one component")
-    return tuple(dict.fromkeys(normalize_component_name(raw) for raw in components))
 
 
 def _parse_report_response_or_raise(content: bytes) -> list[ReportResource]:
@@ -108,49 +86,6 @@ def _apply_timezones_header(
 ) -> None:
     if include_timezones is not None:
         headers[CALDAV_TIMEZONES_HEADER] = "T" if include_timezones else "F"
-
-
-def _build_mkcalendar_props(
-    *,
-    displayname: str | None,
-    description: str | None,
-    supported_components: Sequence[str] | None,
-    timezone: str | None,
-    timezone_id: str | None,
-    set_props: Mapping[PropertyTag, str] | None,
-) -> dict[PropertyTag, str]:
-    """Merge convenience MKCALENDAR properties with `set_props`, rejecting duplicates."""
-    if timezone_id is not None and (
-        not timezone_id or timezone_id != timezone_id.strip()
-    ):
-        raise ValueError(
-            "timezone_id must be non-empty without leading or trailing whitespace"
-        )
-    convenience: dict[PropertyTag, str] = {
-        tag: value
-        for tag, value in (
-            (_DAV_DISPLAYNAME_TAG, displayname),
-            (_CALDAV_DESCRIPTION_TAG, description),
-            (_CALDAV_TIMEZONE_TAG, timezone),
-            (_CALDAV_TIMEZONE_ID_TAG, timezone_id),
-        )
-        if value is not None
-    }
-    if supported_components is not None:
-        convenience[_CALDAV_COMPONENT_SET_TAG] = (
-            encode_supported_calendar_component_set(
-                _normalize_supported_components(supported_components)
-            )
-        )
-    merged = convenience if set_props is None else {**convenience, **set_props}
-    if set_props is not None and (overlap := convenience.keys() & set_props.keys()):
-        tags = ", ".join(f"{{{t.namespace}}}{t.name}" for t in overlap)
-        raise ValueError(
-            f"Duplicate MKCALENDAR properties in kwargs and set_props: {tags}"
-        )
-    if {_CALDAV_TIMEZONE_TAG, _CALDAV_TIMEZONE_ID_TAG} <= merged.keys():
-        raise ValueError("Cannot specify both timezone and timezone_id on MKCALENDAR")
-    return merged
 
 
 class CalDavClient:
@@ -232,13 +167,18 @@ class CalDavClient:
         timezone_id: str | None = None,
         set_props: Mapping[PropertyTag, str] | None = None,
         if_header: str | None = None,
+        use_extended_mkcol: bool = False,
     ) -> int:
-        """Create a new calendar collection via MKCALENDAR (RFC 4791 §5.3.1), returning HTTP 201.
+        """Create a calendar collection via MKCALENDAR (RFC 4791 §5.3.1) or Extended MKCOL (RFC 5689 §4.1).
 
-        Omits the request body when no properties are provided. Expects HTTP 201 so
-        a `207 Multi-Status` failure response (collection not created) raises loudly.
+        Omits the request body on bodyless MKCALENDAR. When `use_extended_mkcol=True`,
+        sends `MKCOL` with `DAV:collection` and `CALDAV:calendar` resource types
+        (rejecting `DAV:resourcetype` in `set_props`, while allowing null-namespace
+        custom tags that `MKCALENDAR` forbids) and raises `CalDavMkcolError` on
+        `<DAV:mkcol-response>` failure bodies. Expects HTTP 201 so a `207 Multi-Status`
+        failure response raises loudly.
         """
-        props = _build_mkcalendar_props(
+        props = build_mkcalendar_props(
             displayname=displayname,
             description=description,
             supported_components=supported_components,
@@ -246,6 +186,13 @@ class CalDavClient:
             timezone_id=timezone_id,
             set_props=set_props,
         )
+        if use_extended_mkcol:
+            return await self.webdav.mkcol(
+                url,
+                resourcetypes=CALENDAR_RESOURCETYPES,
+                set_props=props or None,
+                if_header=if_header,
+            )
         headers: dict[str, str] = {}
         body: bytes | None = None
         if props:

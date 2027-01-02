@@ -176,7 +176,7 @@ def _extract_condition_hrefs(elem: ET.Element, tag: PropertyTag) -> tuple[str, .
     return tuple(text for node in candidates if (text := (node.text or "").strip()))
 
 
-def _parse_error_element(error_elem: ET.Element) -> tuple[DavErrorCondition, ...]:
+def parse_error_element(error_elem: ET.Element) -> tuple[DavErrorCondition, ...]:
     """Parse direct Clark-notation child conditions from a `<DAV:error>` element."""
     conditions: list[DavErrorCondition] = []
     for child in error_elem:
@@ -190,7 +190,8 @@ def _parse_error_element(error_elem: ET.Element) -> tuple[DavErrorCondition, ...
     return tuple(conditions)
 
 
-def _looks_like_xml(xml_bytes: bytes) -> bool:
+def looks_like_xml(xml_bytes: bytes) -> bool:
+    """Return True if `xml_bytes` starts with `<` or a UTF-8/UTF-16 BOM after whitespace."""
     stripped = xml_bytes.lstrip()
     return bool(stripped) and stripped.startswith(
         (b"<", b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
@@ -199,15 +200,15 @@ def _looks_like_xml(xml_bytes: bytes) -> bool:
 
 def parse_dav_error(xml_bytes: bytes) -> tuple[DavErrorCondition, ...]:
     """Parse direct child condition elements and `<DAV:href>` values from `<DAV:error>`."""
-    if not _looks_like_xml(xml_bytes):
+    if not looks_like_xml(xml_bytes):
         return ()
     root = parse_xml_tolerant(xml_bytes, expected_root=DAV_ERROR)
-    return _parse_error_element(root) if root is not None else ()
+    return parse_error_element(root) if root is not None else ()
 
 
 def parse_error_multistatus(xml_bytes: bytes) -> tuple[MultiStatusErrorItem, ...]:
     """Parse per-href error entries from a 207 Multi-Status `<DAV:multistatus>` body."""
-    if not _looks_like_xml(xml_bytes):
+    if not looks_like_xml(xml_bytes):
         return ()
     # HTTP 207 on COPY/MOVE already signals failure, so preserve WebDavMultiStatusError
     # even when the error body itself cannot be parsed as `<DAV:multistatus>`.
@@ -223,7 +224,7 @@ def parse_error_multistatus(xml_bytes: bytes) -> tuple[MultiStatusErrorItem, ...
             else 0
         )
         conditions = tuple(
-            cond for err_el in resp.errors for cond in _parse_error_element(err_el)
+            cond for err_el in resp.errors for cond in parse_error_element(err_el)
         )
         hrefs = resp.hrefs or (("",) if status or conditions else ())
         items.extend(
