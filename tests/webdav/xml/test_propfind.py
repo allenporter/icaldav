@@ -6,6 +6,11 @@ import pytest
 from syrupy.assertion import SnapshotAssertion
 
 from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    PrincipalMatchKind,
+    SupportedPrivilege,
+)
 from icaldav.webdav.engine.models import (
     PropfindMode,
     PropfindRequest,
@@ -13,11 +18,12 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.protocol import DAV, DavProp, DavTag, qname
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavTag, qname
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.propfind import (
     build_propfind_response_xml,
     build_propfind_xml,
+    parse_multistatus_xml,
     parse_propfind_request,
 )
 
@@ -296,3 +302,88 @@ def test_build_propfind_response_xml_supported_live_property_set() -> None:
         qname(DAV, DavProp.ADD_MEMBER),
         qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
     ]
+
+
+def test_parse_multistatus_xml_acl_properties_200() -> None:
+    """PropfindItem exposes typed owner, privilege sets, and ACL entries on 200 OK."""
+    xml = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:multistatus xmlns:D="DAV:">'
+        b"  <D:response>"
+        b"    <D:href>/work/</D:href>"
+        b"    <D:propstat>"
+        b"      <D:prop>"
+        b"        <D:owner><D:href>/principals/alice/</D:href></D:owner>"
+        b"        <D:current-user-privilege-set>"
+        b"          <D:privilege><D:read/></D:privilege>"
+        b"        </D:current-user-privilege-set>"
+        b"        <D:supported-privilege-set>"
+        b"          <D:supported-privilege>"
+        b"            <D:privilege><D:read/></D:privilege>"
+        b'            <D:description xml:lang="en">Read</D:description>'
+        b"          </D:supported-privilege>"
+        b"        </D:supported-privilege-set>"
+        b"        <D:acl>"
+        b"          <D:ace>"
+        b"            <D:principal><D:all/></D:principal>"
+        b"            <D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+        b"            <D:protected/>"
+        b"          </D:ace>"
+        b"        </D:acl>"
+        b"      </D:prop>"
+        b"      <D:status>HTTP/1.1 200 OK</D:status>"
+        b"    </D:propstat>"
+        b"  </D:response>"
+        b"</D:multistatus>"
+    )
+    items = parse_multistatus_xml(xml)
+    assert len(items) == 1
+    item = items[0]
+    assert item.owner == "/principals/alice/"
+    assert item.current_user_privilege_set == [PropertyTag(DAV, DavPrivilege.READ)]
+    assert item.supported_privilege_set == [
+        SupportedPrivilege(tag=PropertyTag(DAV, DavPrivilege.READ), description="Read")
+    ]
+    assert item.acl == [
+        AccessControlEntry(
+            principal_kind=PrincipalMatchKind.ALL,
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            protected=True,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "status_line",
+    ["HTTP/1.1 403 Forbidden", "HTTP/1.1 404 Not Found"],
+    ids=["403", "404"],
+)
+def test_parse_multistatus_xml_acl_properties_non_200_and_empty_owner(
+    status_line: str,
+) -> None:
+    """Non-200 ACL propstats and empty `<DAV:owner/>` yield None on PropfindItem."""
+    xml = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:multistatus xmlns:D="DAV:">'
+        b"  <D:response>"
+        b"    <D:href>/work/</D:href>"
+        b"    <D:propstat>"
+        b"      <D:prop><D:owner/></D:prop>"
+        b"      <D:status>HTTP/1.1 200 OK</D:status>"
+        b"    </D:propstat>"
+        b"    <D:propstat>"
+        b"      <D:prop>"
+        b"        <D:current-user-privilege-set/>"
+        b"        <D:supported-privilege-set/>"
+        b"        <D:acl/>"
+        b"      </D:prop>"
+        b"      <D:status>" + status_line.encode("ascii") + b"</D:status>"
+        b"    </D:propstat>"
+        b"  </D:response>"
+        b"</D:multistatus>"
+    )
+    item = parse_multistatus_xml(xml)[0]
+    assert item.owner is None
+    assert item.current_user_privilege_set is None
+    assert item.supported_privilege_set is None
+    assert item.acl is None

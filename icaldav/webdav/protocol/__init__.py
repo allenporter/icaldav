@@ -333,6 +333,20 @@ class DavError(StrEnum):
     VALID_RESOURCETYPE = "valid-resourcetype"
     """Extended MKCOL requested an unsupported DAV:resourcetype value. RFC 5689 §3.3."""
 
+    # RFC 3744 §8.1.1 ACL method preconditions
+    NO_ACE_CONFLICT = "no-ace-conflict"
+    NO_PROTECTED_ACE_CONFLICT = "no-protected-ace-conflict"
+    NO_INHERITED_ACE_CONFLICT = "no-inherited-ace-conflict"
+    LIMITED_NUMBER_OF_ACES = "limited-number-of-aces"
+    DENY_BEFORE_GRANT = "deny-before-grant"
+    GRANT_ONLY = "grant-only"
+    NO_INVERT = "no-invert"
+    NO_ABSTRACT = "no-abstract"
+    NOT_SUPPORTED_PRIVILEGE = "not-supported-privilege"
+    MISSING_REQUIRED_PRINCIPAL = "missing-required-principal"
+    RECOGNIZED_PRINCIPAL = "recognized-principal"
+    ALLOWED_PRINCIPAL = "allowed-principal"
+
 
 class DavAttr(StrEnum):
     """Standard WebDAV XML attribute names (RFC 3253 §3.8)."""

@@ -30,11 +30,13 @@ from icaldav.client.exceptions import (
     CalDavUidConflictError,
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
-from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.protocol import CALDAV, CalDavPrivilege, CalDavProp
 from icaldav.protocol import CalDavError as CalDavErrorTag
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import CollectionKind
+from icaldav.store.principal import MemoryPrincipalStore
+from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.auth import AuthChallenge, parse_www_authenticate
 from icaldav.webdav.client.auth import (
     AuthProfile,
@@ -44,8 +46,20 @@ from icaldav.webdav.client.auth import (
     OAuthAuth,
 )
 from icaldav.webdav.client.transport import RetryPolicy
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    flatten_non_abstract_privileges,
+)
 from icaldav.webdav.engine.paths import format_origin
-from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
+from icaldav.webdav.protocol import (
+    DAV,
+    DavPrivilege,
+    DavProp,
+    Depth,
+    LockScope,
+    LockType,
+    Overwrite,
+)
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.lock import LockEntry
@@ -2202,3 +2216,90 @@ async def test_client_rfc7809_headers_reports_and_validation() -> None:
             PropertyTag(CALDAV, CalDavErrorTag.VALID_TIMEZONE)
             in exc_info.value.conditions
         )
+
+
+async def test_caldav_client_acl_round_trip() -> None:
+    """CalDavClient reads CalDAV ACL properties and shares a calendar read-only."""
+    store = MemoryStore()
+    await store.create_collection("/shared", kind=CollectionKind.CALENDAR)
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        display_name="Alice",
+        calendar_home_path="/",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        display_name="Bob",
+        calendar_home_path="/",
+    )
+    app = create_app(
+        store,
+        principal_store=MemoryPrincipalStore([alice, bob]),
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "pw", "bob": "pw"}),
+            require_tls_for_basic=False,
+        ),
+        owner_href="/principals/alice/",
+    )
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(
+            session=test_client.session,
+            auth=BasicAuth("alice", "pw", require_tls=False),
+        ) as alice_client,
+        CalDavClient(
+            session=test_client.session,
+            auth=BasicAuth("bob", "pw", require_tls=False),
+        ) as bob_client,
+    ):
+        cal_url = str(server.make_url("/shared/"))
+        assert await alice_client.get_owner(cal_url) == "/principals/alice/"
+
+        supported = await alice_client.get_supported_privilege_set(cal_url)
+        read_free_busy = PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY)
+        assert read_free_busy in flatten_non_abstract_privileges(tuple(supported))
+        alice_privs = await alice_client.get_current_user_privilege_set(cal_url)
+        assert read_free_busy in alice_privs
+        assert PropertyTag(DAV, DavPrivilege.WRITE_CONTENT) in alice_privs
+
+        desired = [
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+            ),
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(
+                    PropertyTag(DAV, DavPrivilege.READ),
+                    read_free_busy,
+                    PropertyTag(DAV, DavPrivilege.READ_CURRENT_USER_PRIVILEGE_SET),
+                ),
+            ),
+        ]
+        assert await alice_client.set_acl(cal_url, desired) == 200
+        assert await alice_client.get_acl(cal_url) == desired
+
+        bob_privs = await bob_client.get_current_user_privilege_set(cal_url)
+        assert PropertyTag(DAV, DavPrivilege.READ) in bob_privs
+        assert read_free_busy in bob_privs
+        assert PropertyTag(DAV, DavPrivilege.WRITE) not in bob_privs
+
+        items = await alice_client.propfind(
+            cal_url,
+            depth=0,
+            props=[
+                DavProp.OWNER,
+                DavProp.CURRENT_USER_PRIVILEGE_SET,
+                DavProp.SUPPORTED_PRIVILEGE_SET,
+                DavProp.ACL,
+            ],
+        )
+        assert len(items) == 1
+        assert items[0].owner == "/principals/alice/"
+        assert items[0].acl == desired
+        assert items[0].current_user_privilege_set == alice_privs
+        assert items[0].supported_privilege_set == supported
