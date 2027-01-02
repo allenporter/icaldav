@@ -6,7 +6,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.webdav.client import WebDavClient
+from icaldav.webdav.client import AccessControlEntry, WebDavClient
 from icaldav.webdav.client.auth import BasicAuth
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
@@ -15,7 +15,6 @@ from icaldav.webdav.client.exceptions import (
     WebDavPreconditionError,
     classify_dav_error,
 )
-from icaldav.webdav.engine.acl import AccessControlEntry
 from icaldav.webdav.protocol import (
     DAV,
     DavError,
@@ -321,6 +320,19 @@ async def test_acl_getters_handle_redirect_empty_owner_and_error_propstats() -> 
             b"<D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
             b"</D:response></D:multistatus>"
         ),
+        "/relative-href/": (
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:multistatus xmlns:D="DAV:"><D:response><D:href>./</D:href>'
+            b"<D:propstat><D:prop><D:owner><D:href>/principals/alice/</D:href></D:owner></D:prop>"
+            b"<D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+            b"</D:response></D:multistatus>"
+        ),
+        "/response-403/": (
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:multistatus xmlns:D="DAV:"><D:response><D:href>/response-403/</D:href>'
+            b"<D:status>HTTP/1.1 403 Forbidden</D:status>"
+            b"</D:response></D:multistatus>"
+        ),
     }
 
     async def handle_propfind(request: web.Request) -> web.Response:
@@ -349,3 +361,10 @@ async def test_acl_getters_handle_redirect_empty_owner_and_error_propstats() -> 
             await client.get_owner(str(server.make_url("/duplicate/")))
         with pytest.raises(WebDavError, match="matched 0 responses"):
             await client.get_owner(str(server.make_url("/wrong-href/")))
+        assert (
+            await client.get_owner(str(server.make_url("/relative-href/")))
+            == "/principals/alice/"
+        )
+        with pytest.raises(WebDavAuthError) as resp_auth_exc:
+            await client.get_acl(str(server.make_url("/response-403/")))
+        assert resp_auth_exc.value.status == 403

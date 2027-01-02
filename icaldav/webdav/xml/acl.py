@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from typing import Any, Literal
@@ -21,6 +22,7 @@ from icaldav.webdav.xml.namespaces import DAV_HREF, XML_LANG
 
 _MAX_SUPPORTED_PRIVILEGE_DEPTH = 32
 _MAX_SUPPORTED_PRIVILEGE_NODES = 10_000
+_BARE_PCT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 _D = Ns(DAV)
 _EMPTY_PRINCIPAL_MAP: dict[str, PrincipalMatchKind] = {
@@ -169,8 +171,9 @@ def _parse_supported_privilege(
     )
     tag = XmlReader(reader.one(priv_tag, "DAV:privilege"), "DAV:privilege").prop_tag()
     abstract = reader.opt_empty(abstract_tag, "DAV:abstract")
-    description = reader.text(
-        desc_tag, strip=True, non_empty=False, label="DAV:description"
+    description = (
+        reader.opt_text(desc_tag, strip=True, non_empty=False, label="DAV:description")
+        or ""
     )
     children = tuple(
         _parse_supported_privilege(child, budget=budget, depth=depth + 1)
@@ -245,15 +248,18 @@ def _build_optional_href_element(
 
 
 def _client_href_el(href: str) -> ET.Element:
-    """Build a client `<DAV:href>` preserving existing `%XX` escapes without double-encoding."""
-    if not href or not href.strip():
-        raise ValueError(f"ACE principal_href must be non-empty, got {href!r}")
+    """Build a client `<DAV:href>` preserving valid `%XX` escapes while encoding bare `%`."""
+    if not href or href != href.strip():
+        raise ValueError(
+            f"ACE principal_href must be non-empty without surrounding whitespace, got {href!r}"
+        )
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in href):
         raise ValueError(
             f"ACE principal_href must not contain control characters: {href!r}"
         )
-    # Keep `%` safe so wire hrefs returned by get_acl() round-trip without `%20` -> `%2520`.
-    return el(DAV_HREF, text=quote(href, safe="/:@!$&'()*+,;=-._~%?#[]"))
+    # Escape bare `%` not followed by two hex digits, then keep valid `%XX` escapes intact.
+    escaped = _BARE_PCT_RE.sub("%25", href)
+    return el(DAV_HREF, text=quote(escaped, safe="/:@!$&'()*+,;=-._~%?#[]"))
 
 
 def _build_ace_principal(

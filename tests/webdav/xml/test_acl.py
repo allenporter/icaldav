@@ -280,11 +280,16 @@ def test_build_acl_request_xml_encodes_spaces_and_unicode_without_double_encodin
             principal_href="/principals/ren%C3%A9%20user/",
             grant=(PropertyTag(DAV, DavPrivilege.READ),),
         ),
+        AccessControlEntry(
+            principal_href="/principals/100%/",
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        ),
     ]
     xml_bytes = build_acl_request_xml(aces)
     parsed = parse_acl_request(xml_bytes)
     assert parsed[0].principal_href == "/principals/ren%C3%A9%20user/"
     assert parsed[1].principal_href == "/principals/ren%C3%A9%20user/"
+    assert parsed[2].principal_href == "/principals/100%25/"
 
 
 @pytest.mark.parametrize(
@@ -323,6 +328,13 @@ def test_build_acl_request_xml_encodes_spaces_and_unicode_without_double_encodin
         ),
         (
             AccessControlEntry(
+                principal_href=" /principals/alice/ ",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            "surrounding whitespace",
+        ),
+        (
+            AccessControlEntry(
                 principal_href="/principals/alice\r\n/",
                 grant=(PropertyTag(DAV, DavPrivilege.READ),),
             ),
@@ -334,6 +346,7 @@ def test_build_acl_request_xml_encodes_spaces_and_unicode_without_double_encodin
         "inherited",
         "inherited-empty",
         "whitespace-href",
+        "padded-href",
         "control-char-href",
     ],
 )
@@ -380,6 +393,9 @@ def test_parse_supported_privilege_set_element_handles_order_and_empty() -> None
         b"      <D:privilege><D:read/></D:privilege>"
         b'      <D:description xml:lang="en"/>'
         b"    </D:supported-privilege>"
+        b"    <D:supported-privilege>"
+        b"      <D:privilege><D:unlock/></D:privilege>"
+        b"    </D:supported-privilege>"
         b"  </D:supported-privilege>"
         b"</D:supported-privilege-set>"
     )
@@ -391,6 +407,10 @@ def test_parse_supported_privilege_set_element_handles_order_and_empty() -> None
             children=(
                 SupportedPrivilege(
                     tag=PropertyTag(DAV, DavPrivilege.READ),
+                    description="",
+                ),
+                SupportedPrivilege(
+                    tag=PropertyTag(DAV, DavPrivilege.UNLOCK),
                     description="",
                 ),
             ),

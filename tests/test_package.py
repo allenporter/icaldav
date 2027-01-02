@@ -49,6 +49,11 @@ def test_store_type_exports() -> None:
                 ),
                 "icaldav.client.synced_calendar": ("SyncedCalDavCalendar",),
                 "icaldav.webdav.client.transport": ("RetryPolicy",),
+                "icaldav.webdav.engine.acl": (
+                    "AccessControlEntry",
+                    "PrincipalMatchKind",
+                    "SupportedPrivilege",
+                ),
             },
             ("exceptions", "srv", "sync"),
             id="client",
@@ -106,6 +111,11 @@ def test_store_type_exports() -> None:
                 "icaldav.webdav.client.lock": ("LockResult",),
                 "icaldav.webdav.client.options": ("OptionsResult",),
                 "icaldav.webdav.client.transport": ("RetryPolicy",),
+                "icaldav.webdav.engine.acl": (
+                    "AccessControlEntry",
+                    "PrincipalMatchKind",
+                    "SupportedPrivilege",
+                ),
             },
             ("auth", "exceptions"),
             id="webdav_client",

@@ -568,7 +568,7 @@ class CalDavClient:
 
         Filter out entries with `protected=True` or `inherited_href is not None`
         before submitting. To avoid overwriting concurrent updates, acquire a
-        WebDAV lock via `self.webdav.lock()` first and pass its token via `if_header`.
+        WebDAV lock via `WebDavClient.lock()` first and pass its token via `if_header`.
         """
         return await self.webdav.set_acl(url, aces, if_header=if_header)
 

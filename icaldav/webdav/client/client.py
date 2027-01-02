@@ -2,7 +2,7 @@
 
 RFC References:
   - RFC 4918: WebDAV Core (PROPFIND, PROPPATCH, MKCOL, GET/PUT, DELETE, COPY, MOVE, LOCK, UNLOCK).
-  - RFC 3744 Section 9.4: DAV:principal-property-search REPORT.
+  - RFC 3744 Sections 5, 8.1 & 9.4: ACL properties, ACL method, and DAV:principal-property-search REPORT.
   - RFC 6578: WebDAV Collection Synchronization (sync-collection REPORT).
   - RFC 9110 Section 14.2: HTTP Range requests and 206 Partial Content.
 """

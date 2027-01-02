@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urljoin
 
 from icaldav.webdav.client.exceptions import WebDavAuthError, WebDavError
 from icaldav.webdav.client.transport import WebDavTransport, apply_precondition_headers
 from icaldav.webdav.engine.acl import AccessControlEntry, SupportedPrivilege
-from icaldav.webdav.engine.paths import matches_target_hrefs, parse_href_target
+from icaldav.webdav.engine.paths import (
+    HrefTarget,
+    matches_target_hrefs,
+    parse_href_target,
+)
 from icaldav.webdav.protocol import (
     DAV,
     DavProp,
@@ -19,6 +24,8 @@ from icaldav.webdav.protocol import (
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.acl import build_acl_request_xml
+from icaldav.webdav.xml.codec import parse_http_status
+from icaldav.webdav.xml.multistatus import parse_multistatus
 from icaldav.webdav.xml.propfind import build_propfind_xml, parse_multistatus_xml
 
 __all__ = [
@@ -34,6 +41,36 @@ _CUPS_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)
 _SPS_TAG = PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET)
 _ACL_TAG = PropertyTag(DAV, DavProp.ACL)
 _ACL_OK_STATUSES = frozenset({200, 204})
+
+
+def _raise_for_response_status(
+    content: bytes,
+    final_url: str,
+    expected_target: HrefTarget,
+    tag: PropertyTag,
+) -> None:
+    """Raise `WebDavAuthError` or `WebDavError` if a response-level `<DAV:status>` is present."""
+    for raw_resp in parse_multistatus(content).responses:
+        if not raw_resp.href or not matches_target_hrefs(
+            [urljoin(final_url, raw_resp.href)], expected_target
+        ):
+            continue
+        if len(raw_resp.status_texts) != 1:
+            break
+        status_code = parse_http_status(raw_resp.status_texts[0], default=0)
+        if status_code == 403:
+            raise WebDavAuthError(
+                url=final_url,
+                status=403,
+                message=(
+                    f"Forbidden reading {{{tag.namespace}}}{tag.name} on {final_url}"
+                ),
+            )
+        if status_code:
+            raise WebDavError(
+                f"Failed reading {{{tag.namespace}}}{tag.name} on {final_url} "
+                f"(HTTP {status_code})"
+            )
 
 
 async def _fetch_acl_prop(
@@ -53,8 +90,12 @@ async def _fetch_acl_prop(
         raise WebDavError(f"Invalid Multi-Status response XML: {err}") from err
 
     expected_target = parse_href_target(final_url)
+    if expected_target is None:
+        raise WebDavError(f"Invalid target URL in PROPFIND response: {final_url!r}")
     target_items = [
-        item for item in items if matches_target_hrefs([item.href], expected_target)
+        item
+        for item in items
+        if matches_target_hrefs([urljoin(final_url, item.href)], expected_target)
     ]
     if len(target_items) != 1:
         raise WebDavError(
@@ -67,6 +108,8 @@ async def _fetch_acl_prop(
         for ps in target_items[0].propstats
         if tag in ps.properties
     ]
+    if not matches and not target_items[0].propstats:
+        _raise_for_response_status(content, final_url, expected_target, tag)
     if len(matches) != 1:
         raise WebDavError(
             f"PROPFIND for {{{tag.namespace}}}{tag.name} on {final_url} "
